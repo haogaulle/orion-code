@@ -483,7 +483,7 @@ fn dated_twin(id: &str, ids: &HashSet<&str>) -> bool {
 
 // ---------------------------------------------------------------- Codex
 
-fn codex_home() -> Option<PathBuf> {
+pub(crate) fn codex_home() -> Option<PathBuf> {
     std::env::var_os("CODEX_HOME").map(PathBuf::from).filter(|p| !p.as_os_str().is_empty()).or_else(|| dirs::home_dir().map(|h| h.join(".codex")))
 }
 

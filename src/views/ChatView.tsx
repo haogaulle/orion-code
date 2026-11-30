@@ -12,6 +12,7 @@ import { promptDialog } from "../components/Dialogs";
 import { Loading } from "../components/Loading";
 import { Icon } from "../components/Icon";
 import { Picker, type PickerOption } from "../components/Picker";
+import { McpStatus } from "../components/McpStatus";
 import { Elapsed, liveStatus, Odometer, turnStart, turnSummaries, useMotion } from "../components/ChatMotion";
 
 const EMPTY: never[] = [];
@@ -374,6 +375,8 @@ export function ChatView({ session }: { session: SessionMeta }) {
         >
           {session.title}
         </span>
+        <div className="grow" />
+        <McpStatus session={session} />
       </div>
 
       <div

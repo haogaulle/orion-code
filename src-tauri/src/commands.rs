@@ -298,6 +298,11 @@ pub async fn agent_models(app: AppHandle, agent: String, refresh: Option<bool>) 
 }
 
 #[tauri::command]
+pub async fn session_mcp_check(app: AppHandle, id: String) -> Result<SessionMeta> {
+    agent::mcp_check(app, id).await
+}
+
+#[tauri::command]
 pub fn session_clear_files(store: S<'_>, id: String) -> Result<SessionMeta> {
     agent::clear_files(&store, &id)
 }

@@ -60,5 +60,6 @@ export const api = {
     invoke<string>("commit_message_generate", { taskId, path, agent: agent ?? null, model: model ?? null }),
   commitMessageCancel: (taskId: string) => invoke<boolean>("commit_message_cancel", { taskId }),
   commitMessageDefaultPrompt: () => invoke<string>("commit_message_default_prompt"),
+  sessionMcpCheck: (id: string) => invoke<T.SessionMeta>("session_mcp_check", { id }),
   sessionClearFiles: (id: string) => invoke<T.SessionMeta>("session_clear_files", { id }),
 };

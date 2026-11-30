@@ -72,6 +72,8 @@ pub enum Out {
     /// (absolute path, kind)
     Touch(Vec<(String, String)>),
     Stats(TurnStats),
+    /// MCP server status reported by the CLI.
+    Mcp(super::mcp::McpUpdate),
 }
 
 pub trait Parser: Send {

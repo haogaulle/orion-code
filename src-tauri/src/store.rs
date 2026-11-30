@@ -99,6 +99,9 @@ pub struct SessionMeta {
     pub input_tokens: u64,
     #[serde(default)]
     pub output_tokens: u64,
+    /// MCP servers and their connection status, as of the last turn or check.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mcp: Option<crate::agent::mcp::McpState>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -82,17 +82,25 @@ impl CodexParser {
                 let title = files.iter().map(|f| f.rsplit('/').next().unwrap_or(f)).collect::<Vec<_>>().join(", ");
                 tool("Edit", title, Value::Array(changes), None, status_of(s("status") != "failed"), files)
             }
-            "mcp_tool_call" => tool(
+            "mcp_tool_call" => {
+                if completed && s("status") != "failed" && item.get("error").map_or(true, Value::is_null) {
+                    out.push(Out::Mcp(super::mcp::McpUpdate::Status { name: s("server"), status: Some("connected".into()), error: None, tool: Some(s("tool")) }));
+                }
+                tool(
                 &format!("mcp:{}", s("server")),
                 s("tool"),
                 clip_value(item.get("arguments").unwrap_or(&Value::Null), MAX_OUTPUT),
                 item.get("result").map(|r| clip(&r.to_string(), MAX_OUTPUT)).or_else(|| item.get("error").map(|e| e.to_string())),
                 status_of(s("status") != "failed"),
                 vec![],
-            ),
+            )
+            }
             "web_search" => tool("WebSearch", s("query"), item.clone(), None, status_of(true), vec![]),
             "todo_list" => tool("TodoWrite", "更新任务列表".into(), item.get("items").cloned().unwrap_or(Value::Null), None, status_of(true), vec![]),
-            "error" => Item::notice(notice_level(&s("message")), s("message")),
+            "error" => {
+                push_failure(&s("message"), out);
+                Item::notice(notice_level(&s("message")), s("message"))
+            }
             _ => {
                 if ty.is_empty() {
                     return;
@@ -108,6 +116,13 @@ impl CodexParser {
             }
         }
         out.push(Out::Item(built));
+    }
+}
+
+/// "MCP client for `x` failed to start" marks that server failed.
+fn push_failure(msg: &str, out: &mut Vec<Out>) {
+    if let Some((name, error)) = super::mcp::codex_failure(msg) {
+        out.push(Out::Mcp(super::mcp::McpUpdate::Status { name, status: Some("failed".into()), error: Some(error), tool: None }));
     }
 }
 
@@ -156,6 +171,7 @@ impl Parser for CodexParser {
             }
             "error" => {
                 let msg = v.get("message").and_then(Value::as_str).unwrap_or("error");
+                push_failure(msg, &mut out);
                 out.push(Out::Item(Item::notice(notice_level(msg), msg)));
             }
             _ => {}

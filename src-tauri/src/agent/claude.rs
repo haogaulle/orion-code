@@ -75,6 +75,9 @@ impl Parser for ClaudeParser {
                     if let Some(m) = v.get("model").and_then(Value::as_str).filter(|m| !m.is_empty()) {
                         out.push(Out::Model(m.to_string()));
                     }
+                    if let Some(servers) = super::mcp::from_claude_init(&v) {
+                        out.push(Out::Mcp(super::mcp::McpUpdate::Snapshot(servers)));
+                    }
                 }
             }
             "assistant" => {
@@ -142,6 +145,15 @@ impl Parser for ClaudeParser {
                             let err = b.get("is_error").and_then(Value::as_bool).unwrap_or(false);
                             t.status = if err { "error" } else { "ok" }.into();
                             t.output = Some(clip(&result_text(b.get("content").unwrap_or(&Value::Null)), MAX_OUTPUT));
+                            // A successful MCP tool call proves its server is connected.
+                            if let (false, Some((server, tool))) = (err, super::mcp::split_tool_name(&t.name)) {
+                                out.push(Out::Mcp(super::mcp::McpUpdate::Status {
+                                    name: server.to_string(),
+                                    status: Some("connected".into()),
+                                    error: None,
+                                    tool: Some(tool.to_string()),
+                                }));
+                            }
                         }
                         out.push(Out::Item(item));
                     }

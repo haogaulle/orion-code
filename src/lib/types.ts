@@ -53,6 +53,27 @@ export interface SessionMeta {
   costUsd: number;
   inputTokens: number;
   outputTokens: number;
+  /** MCP servers and their connection status, as of the last turn or check. */
+  mcp?: McpState | null;
+}
+
+export type McpStatus = "connected" | "failed" | "needs-auth" | "pending" | "disabled" | "configured";
+
+export interface McpServer {
+  name: string;
+  status: McpStatus | string;
+  /** Tool names without the `mcp__<server>__` prefix. */
+  tools?: string[];
+  error?: string;
+  /** Command or URL. */
+  detail?: string;
+}
+
+export interface McpState {
+  servers: McpServer[];
+  /** "turn": reported during a turn; "config": Codex config before any report; "check": explicit check. */
+  source: "turn" | "config" | "check" | string;
+  updatedAt: number;
 }
 
 export interface Opener {

@@ -6,6 +6,7 @@ pub mod claude;
 pub mod codex;
 pub mod commitmsg;
 pub mod item;
+pub mod mcp;
 pub mod models;
 pub mod skills;
 
@@ -139,6 +140,7 @@ pub fn create(store: &Store, input: CreateSession) -> Result<SessionMeta> {
         cost_usd: 0.0,
         input_tokens: 0,
         output_tokens: 0,
+        mcp: None,
     };
     store.write(|d| {
         d.sessions.push(meta.clone());
@@ -304,7 +306,23 @@ pub async fn send(app: AppHandle, session_id: String, text: String, attachments:
 
     let user_item = Item { attachments: attachments.clone(), ..Item::text(new_id(), "user", text.trim().to_string()) };
     emit_item(&app, &store, &session_id, &user_item);
+    // Codex doesn't report its MCP servers: start the turn from its config.
+    let codex_mcp = if meta.agent == "codex" { Some(tauri::async_runtime::spawn_blocking(mcp::codex_configured).await.unwrap_or_default()) } else { None };
     let meta = update_meta(&store, &session_id, |m| {
+        if let Some(servers) = codex_mcp {
+            let prev = m.mcp.take().unwrap_or_default();
+            let servers = servers
+                .into_iter()
+                .map(|mut s| {
+                    // Tools seen in earlier turns are still useful to show.
+                    if let Some(p) = prev.servers.iter().find(|p| p.name == s.name) {
+                        s.tools = p.tools.clone();
+                    }
+                    s
+                })
+                .collect();
+            m.mcp = Some(mcp::McpState { servers, source: "config".into(), updated_at: now_ms() });
+        }
         m.status = "running".into();
         m.updated_at = now_ms();
         if m.title == "新会话" {
@@ -368,6 +386,7 @@ async fn run_turn(
     before: Fingerprint,
 ) {
     let store = app.state::<Store>();
+    let is_codex = store.read(|d| d.sessions.iter().any(|s| s.id == session_id && s.agent == "codex"));
     let stdout = child.stdout.take().unwrap();
     let mut stderr = child.stderr.take().unwrap();
     let stderr_task = tokio::spawn(async move {
@@ -411,6 +430,11 @@ async fn run_turn(
                         emit_meta(&app, &m);
                     }
                 }
+                Out::Mcp(u) => {
+                    if let Ok(m) = update_meta(&store, &session_id, |m| m.mcp.get_or_insert_with(Default::default).apply(u, now_ms())) {
+                        emit_meta(&app, &m);
+                    }
+                }
                 Out::Stats(s) => {
                     if let Ok(m) = update_meta(&store, &session_id, |m| {
                         m.cost_usd += s.cost_usd.unwrap_or(0.0);
@@ -444,6 +468,14 @@ async fn run_turn(
     let status = child.wait().await;
     let stderr_tail = stderr_task.await.unwrap_or_default();
     handle(parser.finish(cancelled));
+    if is_codex {
+        handle(
+            mcp::codex_failures(&stderr_tail)
+                .into_iter()
+                .map(|(name, error)| Out::Mcp(mcp::McpUpdate::Status { name, status: Some("failed".into()), error: Some(error), tool: None }))
+                .collect(),
+        );
+    }
     let after = tauri::async_runtime::spawn_blocking(move || snapshot(&targets)).await.unwrap_or_default();
     let touched = snapshot_diff(&before, &after);
     if !touched.is_empty() {
@@ -580,6 +612,23 @@ fn toml_top_level_string(text: &str, key: &str) -> Option<String> {
         return (!val.is_empty()).then(|| val.to_string());
     }
     None
+}
+
+/// Ask the session's CLI for its MCP servers (Claude also health-checks them).
+pub async fn mcp_check(app: AppHandle, id: String) -> Result<SessionMeta> {
+    let store = app.state::<Store>();
+    let meta = store.read(|d| d.sessions.iter().find(|s| s.id == id).cloned()).ok_or("会话不存在")?;
+    if !Path::new(&meta.cwd).is_dir() {
+        bail!("工作目录不存在: {}", meta.cwd);
+    }
+    let bin = store.read(|d| if meta.agent == "claude" { d.settings.claude_bin.clone() } else { d.settings.codex_bin.clone() });
+    if crate::proc::resolve(&bin).is_none() {
+        bail!("找不到 {} 命令行（{}），请先安装或在设置中指定路径", meta.agent, bin);
+    }
+    let servers = mcp::check(&meta.agent, &bin, &meta.cwd, meta.mcp.as_ref()).await?;
+    let m = update_meta(&store, &id, |m| m.mcp = Some(mcp::McpState { servers, source: "check".into(), updated_at: now_ms() }))?;
+    emit_meta(&app, &m);
+    Ok(m)
 }
 
 pub fn clear_files(store: &Store, id: &str) -> Result<SessionMeta> {

@@ -23,6 +23,15 @@
 1. 解析 Agent 的结构化输出：Claude 的 `Edit/Write/MultiEdit/NotebookEdit`，Codex 的 `file_change`；
 2. 每轮对话前后对作用域内所有工作树做 `git status` 指纹快照（状态 + mtime + 大小），把通过 shell 命令（`sed`、`printf >>` 等）改动的文件也归入本会话。
 
+### MCP 连接状态
+
+会话标题栏右侧的「MCP x/y」显示该会话的 MCP 服务器及连接状态（绿：全部已连接；黄：连接中/需要认证/未知；红：有失败），点开可查看每个服务器的状态、错误、启动命令/URL 与工具列表。每轮对话都会重新启动 CLI，因此显示的是最近一轮（或最近一次检测）的结果：
+
+| | 来源 |
+|---|---|
+| Claude Code | `stream-json` 的 `system/init` 事件中的 `mcp_servers`（状态）与 `tools`（`mcp__<服务器>__<工具>`）；本轮成功调用过工具的服务器标记为已连接。「检测」在会话目录下运行 `claude mcp list`，逐个检测连接 |
+| Codex | `codex exec --json` 不报告 MCP 启动结果：先读取 `config.toml` 的 `[mcp_servers.*]`（状态未知），本轮成功调用过工具的标记为已连接，出现 ``MCP client for `x` failed to start`` 的标记为失败。「检测」读取 `codex mcp list --json` |
+
 ### 附件如何传给 Agent
 
 粘贴/拖入的数据保存到应用数据目录 `attachments/<会话>/`（删除会话时一并清理），从磁盘选择的文件直接引用原路径。提示词末尾附上 `<attachments>` 块列出各文件的绝对路径；Claude Code 额外以 `--add-dir` 授权读取附件所在目录（图片由 Read 工具查看），Codex 的图片额外通过 `--image` 原生传入。
