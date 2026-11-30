@@ -437,3 +437,7 @@ textarea.input { height: auto; padding: 8px 10px; resize: vertical; }
 .branch-select-group:disabled { cursor: default; }
 .branch-select-group .caret { flex: none; transition: transform .12s; }
 .branch-select-group .caret.open { transform: rotate(90deg); }
+.branch-group.toggle { display: flex; align-items: center; gap: 4px; padding-left: 6px; cursor: pointer; user-select: none; }
+.branch-group.toggle:hover { color: var(--fg2); }
+.branch-group.toggle .caret { flex: none; transition: transform .12s; }
+.branch-group.toggle .caret.open { transform: rotate(90deg); }

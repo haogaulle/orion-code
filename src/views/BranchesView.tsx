@@ -64,6 +64,25 @@ export function BranchesView({ path: initialPath }: { path: string }) {
   const [selected, setSelected] = useState<Commit | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [branchFilter, setBranchFilter] = useState("");
+  // Remote groups start collapsed; the expanded set is remembered across sessions.
+  const [openRemotes, setOpenRemotes] = useState<Set<string>>(() => {
+    try {
+      return new Set(JSON.parse(localStorage.getItem("branches.openRemotes") ?? "[]"));
+    } catch {
+      return new Set();
+    }
+  });
+  const toggleRemote = (r: string) => {
+    const next = new Set(openRemotes);
+    if (next.has(r)) next.delete(r);
+    else next.add(r);
+    setOpenRemotes(next);
+    try {
+      localStorage.setItem("branches.openRemotes", JSON.stringify([...next]));
+    } catch {
+      /* ignore */
+    }
+  };
   const [wtDialog, setWtDialog] = useState<WorktreePreset | null>(null);
   const [adopting, setAdopting] = useState<WorktreeEntry | null>(null);
   const openers = useStore((s) => s.settings?.openers ?? []);
@@ -458,8 +477,11 @@ export function BranchesView({ path: initialPath }: { path: string }) {
           {grouped.local.map((b) => branchRow(b, localMenu))}
           {grouped.remotes.map(([remote, list]) => (
             <div key={remote}>
-              <div className="branch-group">远程 · {remote} <span className="muted">{list.length}</span></div>
-              {list.map((b) => branchRow(b, remoteMenu))}
+              <div className="branch-group row toggle" onClick={() => toggleRemote(remote)}>
+                <Icon name="chevron" size={10} className={`caret ${branchFilter || openRemotes.has(remote) ? "open" : ""}`} />
+                <span className="grow">远程 · {remote} <span className="muted">{list.length}</span></span>
+              </div>
+              {(branchFilter || openRemotes.has(remote)) && list.map((b) => branchRow(b, remoteMenu))}
             </div>
           ))}
           {grouped.tags.length > 0 && (
