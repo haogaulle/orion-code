@@ -64,6 +64,8 @@ impl Item {
 pub enum Out {
     Item(Item),
     SessionId(String),
+    /// The model the CLI reports it is running with.
+    Model(String),
     /// (absolute path, kind)
     Touch(Vec<(String, String)>),
     Stats(TurnStats),

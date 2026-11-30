@@ -42,6 +42,8 @@ export interface SessionMeta {
   cwd: string;
   agentSessionId?: string | null;
   model?: string | null;
+  /** Model the CLI reported running with on the last turn. */
+  activeModel?: string | null;
   access: Access;
   createdAt: number;
   updatedAt: number;

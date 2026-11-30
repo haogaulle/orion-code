@@ -80,6 +80,9 @@ pub struct SessionMeta {
     pub agent_session_id: Option<String>,
     #[serde(default)]
     pub model: Option<String>,
+    /// The model the CLI reported it actually ran with on the last turn.
+    #[serde(default)]
+    pub active_model: Option<String>,
     /// "readonly" | "edit" | "full"
     pub access: String,
     pub created_at: i64,
