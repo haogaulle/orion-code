@@ -1,0 +1,465 @@
+//! AI agent sessions backed by local CLIs (Claude Code, Codex). Each user turn
+//! spawns one non-interactive CLI process that resumes the agent's own session.
+
+pub mod claude;
+pub mod codex;
+pub mod item;
+
+use crate::bail;
+use crate::error::Result;
+use crate::store::{now_ms, new_id, Scope, SessionMeta, Store, TouchedFile};
+use item::{Item, Out, Parser};
+use parking_lot::Mutex;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::Arc;
+use tauri::{AppHandle, Emitter, Manager};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+
+#[derive(Default)]
+pub struct Agents {
+    running: Mutex<HashMap<String, tokio::sync::oneshot::Sender<()>>>,
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct ItemEvent<'a> {
+    session_id: &'a str,
+    item: &'a Item,
+}
+
+#[derive(Deserialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateSession {
+    pub scope: Scope,
+    pub agent: String,
+    pub title: Option<String>,
+    pub model: Option<String>,
+    pub access: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionDetail {
+    pub meta: SessionMeta,
+    pub items: Vec<serde_json::Value>,
+}
+
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentStatus {
+    pub agent: String,
+    pub path: Option<String>,
+    pub version: Option<String>,
+}
+
+pub fn scope_cwd(store: &Store, scope: &Scope) -> Result<String> {
+    store
+        .read(|d| match scope {
+            Scope::Repo(id) => d.repos.iter().find(|r| &r.id == id).map(|r| r.path.clone()),
+            Scope::Workspace(id) => d.workspaces.iter().find(|w| &w.id == id).map(|w| w.path.clone()),
+        })
+        .ok_or_else(|| "仓库或工作区不存在".into())
+}
+
+/// (name, path) of every git working tree inside a scope.
+pub fn scope_targets(store: &Store, scope: &Scope) -> Vec<(String, String)> {
+    store.read(|d| match scope {
+        Scope::Repo(id) => d.repos.iter().filter(|r| &r.id == id).map(|r| (r.name.clone(), r.path.clone())).collect(),
+        Scope::Workspace(id) => d
+            .workspaces
+            .iter()
+            .filter(|w| &w.id == id)
+            .flat_map(|w| w.items.iter().map(|i| (i.name.clone(), i.path.clone())))
+            .collect(),
+    })
+}
+
+type Fingerprint = HashMap<String, (String, Option<std::time::SystemTime>, u64)>;
+
+/// Fingerprint of every changed file (abs path -> status, mtime, size), used to
+/// attribute edits made through shell commands to the session.
+fn snapshot(targets: &[String]) -> Fingerprint {
+    let mut out = HashMap::new();
+    for t in targets {
+        if let Ok(files) = crate::git::status::status(Path::new(t)) {
+            for f in files {
+                let meta = std::fs::metadata(&f.abs).ok();
+                out.insert(f.abs, (f.status, meta.as_ref().and_then(|m| m.modified().ok()), meta.map(|m| m.len()).unwrap_or(0)));
+            }
+        }
+    }
+    out
+}
+
+fn snapshot_diff(before: &Fingerprint, after: &Fingerprint) -> Vec<(String, String)> {
+    let kind = |status: &str| match status {
+        "added" | "untracked" => "write",
+        "deleted" => "delete",
+        _ => "edit",
+    };
+    let mut out: Vec<(String, String)> = after
+        .iter()
+        .filter(|(p, fp)| before.get(*p) != Some(*fp))
+        .map(|(p, fp)| (p.clone(), kind(&fp.0).to_string()))
+        .collect();
+    // Changes that disappeared during the turn (committed or reverted by the agent).
+    out.extend(before.keys().filter(|p| !after.contains_key(*p)).map(|p| (p.clone(), "edit".to_string())));
+    out.sort();
+    out
+}
+
+pub fn create(store: &Store, input: CreateSession) -> Result<SessionMeta> {
+    if input.agent != "claude" && input.agent != "codex" {
+        bail!("不支持的 Agent: {}", input.agent);
+    }
+    let cwd = scope_cwd(store, &input.scope)?;
+    let now = now_ms();
+    let meta = SessionMeta {
+        id: new_id(),
+        title: input.title.filter(|t| !t.trim().is_empty()).unwrap_or_else(|| "新会话".into()),
+        agent: input.agent,
+        scope: input.scope,
+        cwd,
+        agent_session_id: None,
+        model: input.model.filter(|m| !m.trim().is_empty()),
+        access: input.access.unwrap_or_else(|| store.read(|d| d.settings.default_access.clone())),
+        created_at: now,
+        updated_at: now,
+        status: "idle".into(),
+        files: vec![],
+        turns: 0,
+        cost_usd: 0.0,
+        input_tokens: 0,
+        output_tokens: 0,
+    };
+    store.write(|d| {
+        d.sessions.push(meta.clone());
+        Ok(())
+    })?;
+    Ok(meta)
+}
+
+fn update_meta(store: &Store, id: &str, f: impl FnOnce(&mut SessionMeta)) -> Result<SessionMeta> {
+    store.write(|d| {
+        let m = d.sessions.iter_mut().find(|s| s.id == id).ok_or("会话不存在")?;
+        f(m);
+        Ok(m.clone())
+    })
+}
+
+fn emit_item(app: &AppHandle, store: &Store, session_id: &str, item: &Item) {
+    if let Ok(v) = serde_json::to_value(item) {
+        if let Err(e) = store.append_transcript(session_id, &v) {
+            log::error!("transcript write failed: {e}");
+        }
+    }
+    let _ = app.emit("session-item", ItemEvent { session_id, item });
+}
+
+fn emit_meta(app: &AppHandle, meta: &SessionMeta) {
+    let _ = app.emit("session-meta", meta);
+}
+
+fn build_command(meta: &SessionMeta, bin: &str) -> (tokio::process::Command, bool) {
+    let mut cmd = crate::proc::tokio_command(bin);
+    cmd.current_dir(&meta.cwd);
+    // Avoid nested-session detection if the app itself was launched from an agent.
+    cmd.env_remove("CLAUDECODE").env_remove("CLAUDE_CODE_ENTRYPOINT");
+    let model = meta.model.as_deref().filter(|m| !m.is_empty());
+    if meta.agent == "claude" {
+        let mode = match meta.access.as_str() {
+            "readonly" => "plan",
+            "full" => "bypassPermissions",
+            _ => "acceptEdits",
+        };
+        cmd.args(["-p", "--output-format", "stream-json", "--verbose", "--permission-mode", mode]);
+        if let Some(m) = model {
+            cmd.args(["--model", m]);
+        }
+        if let Some(id) = &meta.agent_session_id {
+            cmd.args(["--resume", id]);
+        }
+        (cmd, true)
+    } else {
+        cmd.arg("exec");
+        if let Some(id) = &meta.agent_session_id {
+            cmd.args(["resume", id]);
+        }
+        cmd.args(["--json", "--skip-git-repo-check"]);
+        match meta.access.as_str() {
+            "full" => {
+                cmd.arg("--dangerously-bypass-approvals-and-sandbox");
+            }
+            "readonly" => {
+                cmd.args(["-c", "sandbox_mode=\"read-only\"", "-c", "approval_policy=\"never\""]);
+            }
+            _ => {
+                cmd.args(["-c", "sandbox_mode=\"workspace-write\"", "-c", "approval_policy=\"never\""]);
+            }
+        }
+        if let Some(m) = model {
+            cmd.args(["-m", m]);
+        }
+        cmd.arg("-");
+        (cmd, true)
+    }
+}
+
+pub async fn send(app: AppHandle, session_id: String, text: String) -> Result<()> {
+    let store = app.state::<Store>();
+    let agents = app.state::<Arc<Agents>>();
+    if text.trim().is_empty() {
+        bail!("消息不能为空");
+    }
+    if agents.running.lock().contains_key(&session_id) {
+        bail!("会话正在运行中");
+    }
+    let meta = store.read(|d| d.sessions.iter().find(|s| s.id == session_id).cloned()).ok_or("会话不存在")?;
+    if !Path::new(&meta.cwd).is_dir() {
+        bail!("工作目录不存在: {}", meta.cwd);
+    }
+    let bin = store.read(|d| if meta.agent == "claude" { d.settings.claude_bin.clone() } else { d.settings.codex_bin.clone() });
+    if crate::proc::resolve(&bin).is_none() {
+        bail!("找不到 {} 命令行（{}），请先安装或在设置中指定路径", meta.agent, bin);
+    }
+
+    emit_item(&app, &store, &session_id, &Item::text(new_id(), "user", text.clone()));
+    let meta = update_meta(&store, &session_id, |m| {
+        m.status = "running".into();
+        m.updated_at = now_ms();
+        if m.title == "新会话" {
+            let t: String = text.trim().lines().next().unwrap_or("").chars().take(40).collect();
+            if !t.is_empty() {
+                m.title = t;
+            }
+        }
+    })?;
+    emit_meta(&app, &meta);
+
+    let targets: Vec<String> = scope_targets(&store, &meta.scope).into_iter().map(|t| t.1).collect();
+    let before = {
+        let t = targets.clone();
+        tauri::async_runtime::spawn_blocking(move || snapshot(&t)).await.unwrap_or_default()
+    };
+    let (mut cmd, stdin_prompt) = build_command(&meta, &bin);
+    cmd.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).kill_on_drop(true);
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            emit_item(&app, &store, &session_id, &Item::notice("error", format!("启动 {} 失败: {e}", meta.agent)));
+            let m = update_meta(&store, &session_id, |m| m.status = "error".into())?;
+            emit_meta(&app, &m);
+            return Err(e.into());
+        }
+    };
+    if stdin_prompt {
+        if let Some(mut stdin) = child.stdin.take() {
+            let t = text.clone();
+            tokio::spawn(async move {
+                let _ = stdin.write_all(t.as_bytes()).await;
+                let _ = stdin.shutdown().await;
+            });
+        }
+    }
+
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    agents.running.lock().insert(session_id.clone(), tx);
+    let parser: Box<dyn Parser> = if meta.agent == "claude" {
+        Box::new(claude::ClaudeParser::new(meta.cwd.clone()))
+    } else {
+        Box::new(codex::CodexParser::new(meta.cwd.clone()))
+    };
+    let app2 = app.clone();
+    tauri::async_runtime::spawn(async move {
+        run_turn(app2, session_id, child, parser, rx, targets, before).await;
+    });
+    Ok(())
+}
+
+async fn run_turn(
+    app: AppHandle,
+    session_id: String,
+    mut child: tokio::process::Child,
+    mut parser: Box<dyn Parser>,
+    mut cancel: tokio::sync::oneshot::Receiver<()>,
+    targets: Vec<String>,
+    before: Fingerprint,
+) {
+    let store = app.state::<Store>();
+    let stdout = child.stdout.take().unwrap();
+    let mut stderr = child.stderr.take().unwrap();
+    let stderr_task = tokio::spawn(async move {
+        let mut buf = Vec::new();
+        let _ = stderr.read_to_end(&mut buf).await;
+        let s = String::from_utf8_lossy(&buf).into_owned();
+        let tail: String = s.chars().rev().take(4000).collect::<Vec<_>>().into_iter().rev().collect();
+        tail
+    });
+    let mut lines = BufReader::new(stdout).lines();
+    let mut cancelled = false;
+    let handle = |outs: Vec<Out>| {
+        for o in outs {
+            match o {
+                Out::Item(item) => emit_item(&app, &store, &session_id, &item),
+                Out::SessionId(id) => {
+                    if let Ok(m) = update_meta(&store, &session_id, |m| m.agent_session_id = Some(id)) {
+                        emit_meta(&app, &m);
+                    }
+                }
+                Out::Touch(files) => {
+                    let now = now_ms();
+                    if let Ok(m) = update_meta(&store, &session_id, |m| {
+                        for (path, kind) in files {
+                            match m.files.iter_mut().find(|f| f.path == path) {
+                                Some(f) => {
+                                    f.updated_at = now;
+                                    if kind == "delete" || f.kind != "write" {
+                                        f.kind = kind;
+                                    }
+                                }
+                                None => m.files.push(TouchedFile { path, kind, updated_at: now }),
+                            }
+                        }
+                    }) {
+                        emit_meta(&app, &m);
+                    }
+                }
+                Out::Stats(s) => {
+                    if let Ok(m) = update_meta(&store, &session_id, |m| {
+                        m.cost_usd += s.cost_usd.unwrap_or(0.0);
+                        m.input_tokens += s.input_tokens;
+                        m.output_tokens += s.output_tokens;
+                    }) {
+                        emit_meta(&app, &m);
+                    }
+                }
+            }
+        }
+    };
+    loop {
+        tokio::select! {
+            line = lines.next_line() => match line {
+                Ok(Some(l)) => {
+                    let l = l.trim();
+                    if !l.is_empty() {
+                        handle(parser.feed(l));
+                    }
+                }
+                _ => break,
+            },
+            _ = &mut cancel => {
+                cancelled = true;
+                let _ = child.start_kill();
+                break;
+            }
+        }
+    }
+    let status = child.wait().await;
+    let stderr_tail = stderr_task.await.unwrap_or_default();
+    handle(parser.finish(cancelled));
+    let after = tauri::async_runtime::spawn_blocking(move || snapshot(&targets)).await.unwrap_or_default();
+    let touched = snapshot_diff(&before, &after);
+    if !touched.is_empty() {
+        handle(vec![Out::Touch(touched)]);
+    }
+    let failed = !cancelled && (!parser.completed() || status.as_ref().map(|s| !s.success()).unwrap_or(true));
+    if cancelled {
+        emit_item(&app, &store, &session_id, &Item::notice("warn", "已停止"));
+    } else if failed && !parser.completed() {
+        let code = status.as_ref().ok().and_then(|s| s.code()).map(|c| c.to_string()).unwrap_or_else(|| "?".into());
+        let msg = if stderr_tail.trim().is_empty() { format!("进程异常退出 (exit {code})") } else { format!("进程异常退出 (exit {code}):\n{}", stderr_tail.trim()) };
+        emit_item(&app, &store, &session_id, &Item::notice("error", msg));
+    }
+    app.state::<Arc<Agents>>().running.lock().remove(&session_id);
+    if let Ok(m) = update_meta(&store, &session_id, |m| {
+        m.status = if failed && !parser.completed() { "error" } else { "idle" }.into();
+        m.turns += 1;
+        m.updated_at = now_ms();
+    }) {
+        emit_meta(&app, &m);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn snapshot_diff_detects_new_changed_and_vanished() {
+        let t = Some(std::time::SystemTime::UNIX_EPOCH);
+        let mut before: Fingerprint = HashMap::new();
+        before.insert("/r/a".into(), ("modified".into(), t, 1));
+        before.insert("/r/b".into(), ("modified".into(), t, 1));
+        before.insert("/r/gone".into(), ("modified".into(), t, 1));
+        let mut after = before.clone();
+        after.remove("/r/gone");
+        after.insert("/r/b".into(), ("modified".into(), t, 2));
+        after.insert("/r/new".into(), ("untracked".into(), t, 3));
+        let d = snapshot_diff(&before, &after);
+        assert_eq!(d, vec![
+            ("/r/b".to_string(), "edit".to_string()),
+            ("/r/gone".to_string(), "edit".to_string()),
+            ("/r/new".to_string(), "write".to_string()),
+        ]);
+    }
+}
+
+pub fn stop(agents: &Agents, session_id: &str) -> bool {
+    match agents.running.lock().remove(session_id) {
+        Some(tx) => tx.send(()).is_ok(),
+        None => false,
+    }
+}
+
+pub fn is_running(agents: &Agents, session_id: &str) -> bool {
+    agents.running.lock().contains_key(session_id)
+}
+
+pub fn detail(store: &Store, id: &str) -> Result<SessionDetail> {
+    let meta = store.read(|d| d.sessions.iter().find(|s| s.id == id).cloned()).ok_or("会话不存在")?;
+    Ok(SessionDetail { items: store.read_transcript(id), meta })
+}
+
+pub fn delete(store: &Store, agents: &Agents, id: &str) -> Result<()> {
+    stop(agents, id);
+    store.write(|d| {
+        d.sessions.retain(|s| s.id != id);
+        Ok(())
+    })?;
+    store.delete_transcript(id);
+    Ok(())
+}
+
+pub fn patch(store: &Store, id: &str, title: Option<String>, model: Option<String>, access: Option<String>) -> Result<SessionMeta> {
+    update_meta(store, id, |m| {
+        if let Some(t) = title.filter(|t| !t.trim().is_empty()) {
+            m.title = t.trim().to_string();
+        }
+        if let Some(model) = model {
+            m.model = Some(model).filter(|x| !x.trim().is_empty());
+        }
+        if let Some(a) = access {
+            m.access = a;
+        }
+    })
+}
+
+pub fn clear_files(store: &Store, id: &str) -> Result<SessionMeta> {
+    update_meta(store, id, |m| m.files.clear())
+}
+
+pub fn check(bin: &str, agent: &str) -> AgentStatus {
+    let path = crate::proc::resolve(bin);
+    let version = path.as_ref().and_then(|p| {
+        crate::proc::command(&p.to_string_lossy())
+            .arg("--version")
+            .stdin(std::process::Stdio::null())
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+    });
+    AgentStatus { agent: agent.into(), path: path.map(|p| p.to_string_lossy().into_owned()), version }
+}

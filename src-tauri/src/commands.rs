@@ -1,0 +1,243 @@
+use crate::agent::{self, Agents};
+use crate::error::{blocking, Result};
+use crate::git::{self, branches::GitAction};
+use crate::store::{Repo, Scope, SessionMeta, Settings, Store, Workspace};
+use crate::{open, repos, workspace};
+use serde::Serialize;
+use std::path::PathBuf;
+use std::sync::Arc;
+use tauri::{AppHandle, Manager, State};
+
+type S<'a> = State<'a, Store>;
+
+fn store(app: &AppHandle) -> State<'_, Store> {
+    app.state::<Store>()
+}
+
+// ---------- app state ----------
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Snapshot {
+    repos: Vec<Repo>,
+    workspaces: Vec<Workspace>,
+    sessions: Vec<SessionMeta>,
+    settings: Settings,
+    running: Vec<String>,
+}
+
+#[tauri::command]
+pub async fn app_snapshot(app: AppHandle) -> Result<Snapshot> {
+    let a = app.clone();
+    blocking(move || workspace::refresh(&store(&a))).await?;
+    let st = store(&app);
+    let agents = app.state::<Arc<Agents>>();
+    Ok(st.read(|d| Snapshot {
+        repos: d.repos.clone(),
+        workspaces: d.workspaces.clone(),
+        sessions: d.sessions.clone(),
+        settings: d.settings.clone(),
+        running: d.sessions.iter().filter(|s| agent::is_running(&agents, &s.id)).map(|s| s.id.clone()).collect(),
+    }))
+}
+
+#[tauri::command]
+pub fn settings_update(store: S<'_>, settings: Settings) -> Result<Settings> {
+    store.write(|d| {
+        d.settings = settings;
+        Ok(d.settings.clone())
+    })
+}
+
+#[tauri::command]
+pub async fn agents_check(app: AppHandle) -> Result<Vec<agent::AgentStatus>> {
+    let (c, x) = store(&app).read(|d| (d.settings.claude_bin.clone(), d.settings.codex_bin.clone()));
+    blocking(move || Ok(vec![agent::check(&c, "claude"), agent::check(&x, "codex")])).await
+}
+
+// ---------- repos ----------
+
+#[tauri::command]
+pub async fn repo_add_local(app: AppHandle, path: String, init: bool) -> Result<Repo> {
+    blocking(move || repos::add_local(&store(&app), &path, init)).await
+}
+
+#[tauri::command]
+pub async fn repo_clone(app: AppHandle, task_id: String, url: String, parent: Option<String>, name: Option<String>) -> Result<Repo> {
+    let a = app.clone();
+    repos::clone(a, &store(&app), task_id, url, parent, name).await
+}
+
+#[tauri::command]
+pub fn repo_remove(store: S<'_>, id: String) -> Result<()> {
+    repos::remove(&store, &id)
+}
+
+#[tauri::command]
+pub async fn repo_overview(path: String) -> Result<repos::RepoOverview> {
+    blocking(move || repos::overview(&PathBuf::from(path))).await
+}
+
+// ---------- workspaces ----------
+
+#[tauri::command]
+pub async fn workspace_create(app: AppHandle, input: workspace::CreateWorkspace) -> Result<Workspace> {
+    blocking(move || workspace::create(&store(&app), input)).await
+}
+
+#[tauri::command]
+pub async fn workspace_add_item(app: AppHandle, id: String, item: workspace::ItemSpec) -> Result<Workspace> {
+    blocking(move || workspace::add_item(&store(&app), &id, item)).await
+}
+
+#[tauri::command]
+pub async fn workspace_remove_item(app: AppHandle, id: String, path: String, delete_branch: bool) -> Result<Workspace> {
+    blocking(move || workspace::remove_item(&store(&app), &id, &path, delete_branch)).await
+}
+
+#[tauri::command]
+pub async fn workspace_delete(app: AppHandle, id: String, delete_branches: bool) -> Result<()> {
+    blocking(move || workspace::delete(&store(&app), &id, delete_branches)).await
+}
+
+#[tauri::command]
+pub fn workspace_rename(store: S<'_>, id: String, name: String) -> Result<Workspace> {
+    store.write(|d| {
+        let w = d.workspaces.iter_mut().find(|w| w.id == id).ok_or("工作区不存在")?;
+        if !name.trim().is_empty() {
+            w.name = name.trim().to_string();
+        }
+        Ok(w.clone())
+    })
+}
+
+// ---------- open with ----------
+
+/// `target`: "explorer" or an opener id. For workspaces opened in VS Code,
+/// the generated .code-workspace file is used so every worktree is a root.
+#[tauri::command]
+pub fn open_path(store: S<'_>, path: String, target: String, workspace_id: Option<String>) -> Result<()> {
+    if target == "explorer" {
+        return open::reveal(&path);
+    }
+    let opener = store
+        .read(|d| d.settings.openers.iter().find(|o| o.id == target).cloned())
+        .ok_or("未找到打开方式")?;
+    let mut p = path;
+    if opener.id == "vscode" {
+        if let Some(ws) = workspace_id.and_then(|id| store.read(|d| d.workspaces.iter().find(|w| w.id == id).cloned())) {
+            let f = workspace::code_workspace_file(&ws);
+            if f.exists() {
+                p = f.to_string_lossy().into_owned();
+            }
+        }
+    }
+    open::open_with(&opener, &p)
+}
+
+// ---------- git ----------
+
+#[tauri::command]
+pub async fn git_branches(path: String) -> Result<git::branches::BranchList> {
+    blocking(move || git::branches::list(&PathBuf::from(path))).await
+}
+
+#[tauri::command]
+pub async fn git_log(path: String, rev: Option<String>, limit: usize, search: Option<String>) -> Result<git::log::LogResult> {
+    blocking(move || git::log::log(&PathBuf::from(path), rev.as_deref(), limit.clamp(1, 50_000), search.as_deref())).await
+}
+
+#[tauri::command]
+pub async fn git_commit_detail(path: String, hash: String) -> Result<git::log::CommitDetail> {
+    blocking(move || git::log::detail(&PathBuf::from(path), &hash)).await
+}
+
+#[tauri::command]
+pub async fn git_commit_file_diff(path: String, hash: String, file: String) -> Result<String> {
+    blocking(move || git::diff::commit_file_diff(&PathBuf::from(path), &hash, &file)).await
+}
+
+#[tauri::command]
+pub async fn git_status(path: String) -> Result<Vec<git::status::ChangedFile>> {
+    blocking(move || git::status::status(&PathBuf::from(path))).await
+}
+
+#[tauri::command]
+pub async fn git_file_diff(path: String, file: String) -> Result<String> {
+    blocking(move || git::diff::working_file_diff(&PathBuf::from(path), &file)).await
+}
+
+#[tauri::command]
+pub async fn git_action(path: String, action: GitAction) -> Result<String> {
+    blocking(move || git::branches::run(&PathBuf::from(path), action)).await
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RepoChanges {
+    name: String,
+    path: String,
+    branch: Option<String>,
+    files: Vec<git::status::ChangedFile>,
+    error: Option<String>,
+}
+
+/// Working-tree changes for every repo/worktree within a scope.
+#[tauri::command]
+pub async fn scope_changes(app: AppHandle, scope: Scope) -> Result<Vec<RepoChanges>> {
+    let targets = agent::scope_targets(&store(&app), &scope);
+    blocking(move || {
+        let handles: Vec<_> = targets
+            .into_iter()
+            .map(|(name, path)| {
+                std::thread::spawn(move || {
+                    let p = PathBuf::from(&path);
+                    let (files, error) = match git::status::status(&p) {
+                        Ok(f) => (f, None),
+                        Err(e) => (vec![], Some(e.to_string())),
+                    };
+                    RepoChanges { branch: git::current_branch(&p), name, path, files, error }
+                })
+            })
+            .collect();
+        Ok(handles.into_iter().filter_map(|h| h.join().ok()).collect())
+    })
+    .await
+}
+
+// ---------- sessions ----------
+
+#[tauri::command]
+pub fn session_create(store: S<'_>, input: agent::CreateSession) -> Result<SessionMeta> {
+    agent::create(&store, input)
+}
+
+#[tauri::command]
+pub fn session_detail(store: S<'_>, id: String) -> Result<agent::SessionDetail> {
+    agent::detail(&store, &id)
+}
+
+#[tauri::command]
+pub async fn session_send(app: AppHandle, id: String, text: String) -> Result<()> {
+    agent::send(app, id, text).await
+}
+
+#[tauri::command]
+pub fn session_stop(agents: State<'_, Arc<Agents>>, id: String) -> bool {
+    agent::stop(&agents, &id)
+}
+
+#[tauri::command]
+pub fn session_delete(store: S<'_>, agents: State<'_, Arc<Agents>>, id: String) -> Result<()> {
+    agent::delete(&store, &agents, &id)
+}
+
+#[tauri::command]
+pub fn session_patch(store: S<'_>, id: String, title: Option<String>, model: Option<String>, access: Option<String>) -> Result<SessionMeta> {
+    agent::patch(&store, &id, title, model, access)
+}
+
+#[tauri::command]
+pub fn session_clear_files(store: S<'_>, id: String) -> Result<SessionMeta> {
+    agent::clear_files(&store, &id)
+}

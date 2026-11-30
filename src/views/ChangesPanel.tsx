@@ -1,0 +1,153 @@
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { api } from "../lib/api";
+import { run, useStore } from "../lib/store";
+import type { ChangedFile, RepoChanges, Scope, SessionMeta } from "../lib/types";
+import { baseName, normPath, relTo, STATUS_LETTER } from "../lib/util";
+import { openMenu } from "../components/ContextMenu";
+import { confirmOk, promptDialog } from "../components/Dialogs";
+import { showDiff } from "../components/DiffModal";
+import { Icon } from "../components/Icon";
+
+export function useScopeChanges(scope: Scope, pollWhile = false) {
+  const gitTick = useStore((s) => s.gitTick);
+  const [changes, setChanges] = useState<RepoChanges[] | null>(null);
+  const load = useCallback(() => {
+    api.scopeChanges(scope).then(setChanges).catch(() => setChanges([]));
+  }, [scope.kind, scope.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(load, [load, gitTick]);
+  useEffect(() => {
+    if (!pollWhile) return;
+    const t = setInterval(load, 3000);
+    return () => clearInterval(t);
+  }, [pollWhile, load]);
+  useEffect(() => {
+    const onFocus = () => load();
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, [load]);
+  return { changes, reload: load };
+}
+
+export async function commitRepo(repo: RepoChanges, after: () => void) {
+  const msg = await promptDialog({ title: `提交 ${repo.name} 的全部改动`, label: `分支 ${repo.branch ?? "(detached)"} · ${repo.files.length} 个文件`, multiline: true, placeholder: "提交信息", okText: "提交" });
+  if (!msg) return;
+  if ((await run(() => api.gitAction(repo.path, { op: "commitAll", message: msg }), "已提交")) !== undefined) after();
+}
+
+export async function discardFiles(repoPath: string, files: string[], after: () => void) {
+  if (!(await confirmOk({ title: "放弃修改", message: `将还原 ${files.length === 1 ? files[0] : `${files.length} 个文件`} 的所有修改（未跟踪文件会被删除），无法撤销。`, danger: true, okText: "放弃修改" }))) return;
+  if ((await run(() => api.gitAction(repoPath, { op: "discard", files }), "已放弃修改")) !== undefined) after();
+}
+
+export function FileRow({ f, repoPath, onChanged, dim }: { f: ChangedFile; repoPath: string; onChanged: () => void; dim?: boolean }) {
+  const dir = f.path.includes("/") ? f.path.slice(0, f.path.lastIndexOf("/")) : "";
+  const openers = useStore((s) => s.settings?.openers ?? []);
+  return (
+    <div
+      className={`file-row ${dim ? "dim" : ""}`}
+      title={f.path}
+      onClick={() => showDiff(repoPath, f.path)}
+      onContextMenu={(e) =>
+        openMenu(e, [
+          { label: "查看差异", onClick: () => showDiff(repoPath, f.path) },
+          ...openers.filter((o) => o.id === "vscode").map((o) => ({ label: `用 ${o.name} 打开`, onClick: () => run(() => api.openPath(f.abs, o.id)) })),
+          { separator: true },
+          { label: "放弃修改", danger: true, disabled: dim, onClick: () => discardFiles(repoPath, [f.path], onChanged) },
+        ])
+      }
+    >
+      <span className={`st st-${f.status}`}>{STATUS_LETTER[f.status] ?? "?"}</span>
+      <span className="file-name ellipsis">{baseName(f.path)}</span>
+      <span className="file-dir ellipsis">{dir}</span>
+      {!dim && (
+        <span className="file-stat">
+          {f.additions > 0 && <span className="add">+{f.additions}</span>}
+          {f.deletions > 0 && <span className="del">-{f.deletions}</span>}
+        </span>
+      )}
+    </div>
+  );
+}
+
+export function ChangesPanel({ scope, session }: { scope: Scope; session?: SessionMeta }) {
+  const [tab, setTab] = useState<"session" | "all">("session");
+  const running = session?.status === "running";
+  const { changes, reload } = useScopeChanges(scope, running);
+
+  useEffect(() => {
+    reload();
+  }, [session?.files.length, session?.status, reload]);
+
+  // Session-touched files grouped by repo, joined with live git status.
+  const sessionGroups = useMemo(() => {
+    if (!session || !changes) return [];
+    const groups = new Map<string, { repo: RepoChanges; files: { f: ChangedFile; live: boolean }[] }>();
+    const sorted = [...changes].sort((a, b) => b.path.length - a.path.length);
+    for (const t of session.files) {
+      const repo = sorted.find((r) => relTo(r.path, t.path) !== null);
+      if (!repo) continue;
+      const rel = relTo(repo.path, t.path)!;
+      const live = repo.files.find((f) => normPath(f.path) === rel);
+      const f: ChangedFile = live ?? { path: rel, abs: t.path, status: t.kind === "delete" ? "deleted" : "modified", staged: false, additions: 0, deletions: 0 };
+      if (!groups.has(repo.path)) groups.set(repo.path, { repo, files: [] });
+      groups.get(repo.path)!.files.push({ f, live: !!live });
+    }
+    return [...groups.values()];
+  }, [session, changes]);
+
+  const total = changes?.reduce((n, r) => n + r.files.length, 0) ?? 0;
+  const sessionCount = session?.files.length ?? 0;
+
+  return (
+    <aside className="changes-panel">
+      <div className="panel-tabs">
+        <button className={tab === "session" ? "on" : ""} onClick={() => setTab("session")}>本会话 <span className="count">{sessionCount}</span></button>
+        <button className={tab === "all" ? "on" : ""} onClick={() => setTab("all")}>全部改动 <span className="count">{total}</span></button>
+        <div className="grow" />
+        <button className="icon-btn" title="刷新" onClick={reload}><Icon name="refresh" size={13} /></button>
+      </div>
+      <div className="panel-body">
+        {changes === null && <div className="empty">加载中…</div>}
+        {changes && tab === "session" && (
+          <>
+            {!session && <div className="empty">选择一个会话</div>}
+            {session && sessionCount === 0 && <div className="empty">该会话还没有修改文件</div>}
+            {sessionGroups.map(({ repo, files }) => (
+              <div key={repo.path} className="repo-group">
+                {(changes.length > 1 || scope.kind === "workspace") && (
+                  <div className="repo-group-head"><Icon name="repo" size={12} /> {repo.name} <span className="muted">{repo.branch}</span></div>
+                )}
+                {files.map(({ f, live }) => <FileRow key={f.path} f={f} repoPath={repo.path} onChanged={reload} dim={!live} />)}
+              </div>
+            ))}
+            {session && sessionCount > 0 && (
+              <div className="panel-foot">
+                <span className="muted small">灰色表示已提交或已还原</span>
+                <div className="grow" />
+                <button className="btn sm ghost" onClick={async () => { const m = await run(() => api.sessionClearFiles(session.id)); if (m) useStore.getState().upsertSession(m); }}>清空列表</button>
+              </div>
+            )}
+          </>
+        )}
+        {changes && tab === "all" && (
+          <>
+            {changes.map((repo) => (
+              <div key={repo.path} className="repo-group">
+                <div className="repo-group-head">
+                  <Icon name="repo" size={12} /> {repo.name} <span className="muted">{repo.branch}</span>
+                  <div className="grow" />
+                  {repo.files.length > 0 && (
+                    <button className="btn xs" onClick={() => commitRepo(repo, () => { reload(); useStore.getState().bumpGit(); })}>提交</button>
+                  )}
+                </div>
+                {repo.error && <div className="error-box small">{repo.error}</div>}
+                {repo.files.map((f) => <FileRow key={f.path} f={f} repoPath={repo.path} onChanged={reload} />)}
+                {!repo.error && repo.files.length === 0 && <div className="muted small pad">工作区干净</div>}
+              </div>
+            ))}
+          </>
+        )}
+      </div>
+    </aside>
+  );
+}

@@ -1,0 +1,263 @@
+export type Scope = { kind: "repo"; id: string } | { kind: "workspace"; id: string };
+
+export interface Repo {
+  id: string;
+  name: string;
+  path: string;
+  originUrl?: string | null;
+  addedAt: number;
+}
+
+export interface WorkspaceItem {
+  repoId: string;
+  name: string;
+  path: string;
+  branch: string;
+  base?: string | null;
+  createdBranch: boolean;
+}
+
+export interface Workspace {
+  id: string;
+  name: string;
+  path: string;
+  createdAt: number;
+  items: WorkspaceItem[];
+}
+
+export interface TouchedFile {
+  path: string;
+  kind: "edit" | "write" | "delete" | string;
+  updatedAt: number;
+}
+
+export type AgentKind = "claude" | "codex";
+export type Access = "readonly" | "edit" | "full";
+
+export interface SessionMeta {
+  id: string;
+  title: string;
+  agent: AgentKind;
+  scope: Scope;
+  cwd: string;
+  agentSessionId?: string | null;
+  model?: string | null;
+  access: Access;
+  createdAt: number;
+  updatedAt: number;
+  status: "idle" | "running" | "error";
+  files: TouchedFile[];
+  turns: number;
+  costUsd: number;
+  inputTokens: number;
+  outputTokens: number;
+}
+
+export interface Opener {
+  id: string;
+  name: string;
+  program: string;
+  args: string[];
+}
+
+export interface Settings {
+  workspaceRoot: string;
+  cloneRoot: string;
+  claudeBin: string;
+  codexBin: string;
+  defaultAgent: AgentKind;
+  defaultAccess: Access;
+  openers: Opener[];
+}
+
+export interface Snapshot {
+  repos: Repo[];
+  workspaces: Workspace[];
+  sessions: SessionMeta[];
+  settings: Settings;
+  running: string[];
+}
+
+export interface ToolCall {
+  name: string;
+  title: string;
+  input: any;
+  output?: string;
+  status: "running" | "ok" | "error" | "cancelled";
+  files?: string[];
+}
+
+export interface TurnStats {
+  ok: boolean;
+  durationMs?: number;
+  costUsd?: number;
+  inputTokens: number;
+  outputTokens: number;
+}
+
+export interface ChatItem {
+  id: string;
+  kind: "user" | "assistant" | "reasoning" | "tool" | "notice" | "turn";
+  ts: number;
+  text?: string;
+  tool?: ToolCall;
+  level?: "info" | "warn" | "error";
+  stats?: TurnStats;
+}
+
+export interface WorktreeInfo {
+  path: string;
+  branch?: string | null;
+  head?: string | null;
+  isMain: boolean;
+  locked: boolean;
+  prunable: boolean;
+}
+
+export interface RepoOverview {
+  path: string;
+  exists: boolean;
+  branch?: string | null;
+  head?: string | null;
+  upstream?: string | null;
+  ahead: number;
+  behind: number;
+  changes: number;
+  state?: string | null;
+  lastSubject?: string | null;
+  lastTime?: number | null;
+  remotes: string[];
+  worktrees: WorktreeInfo[];
+}
+
+export interface BranchInfo {
+  name: string;
+  fullRef: string;
+  kind: "local" | "remote" | "tag";
+  remote?: string | null;
+  head: string;
+  upstream?: string | null;
+  ahead: number;
+  behind: number;
+  gone: boolean;
+  isCurrent: boolean;
+  worktree?: string | null;
+  date: number;
+  subject: string;
+}
+
+export interface BranchList {
+  current?: string | null;
+  head?: string | null;
+  branches: BranchInfo[];
+  remotes: string[];
+}
+
+export interface Seg {
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  c: number;
+}
+
+export interface RefLabel {
+  name: string;
+  kind: "head" | "local" | "remote" | "tag";
+}
+
+export interface Commit {
+  hash: string;
+  short: string;
+  parents: string[];
+  author: string;
+  email: string;
+  time: number;
+  refs: RefLabel[];
+  subject: string;
+  graph: { col: number; color: number; segs: Seg[] };
+}
+
+export interface LogResult {
+  commits: Commit[];
+  lanes: number;
+  hasMore: boolean;
+  head?: string | null;
+}
+
+export interface CommitFile {
+  path: string;
+  oldPath?: string | null;
+  status: string;
+  additions?: number | null;
+  deletions?: number | null;
+}
+
+export interface CommitDetail {
+  hash: string;
+  parents: string[];
+  author: string;
+  email: string;
+  authorTime: number;
+  committer: string;
+  commitTime: number;
+  message: string;
+  files: CommitFile[];
+}
+
+export interface ChangedFile {
+  path: string;
+  abs: string;
+  status: "added" | "modified" | "deleted" | "renamed" | "untracked" | "conflicted";
+  staged: boolean;
+  additions: number;
+  deletions: number;
+  oldPath?: string;
+}
+
+export interface RepoChanges {
+  name: string;
+  path: string;
+  branch?: string | null;
+  files: ChangedFile[];
+  error?: string | null;
+}
+
+export interface AgentStatus {
+  agent: AgentKind;
+  path?: string | null;
+  version?: string | null;
+}
+
+export type GitAction =
+  | { op: "checkout"; branch: string }
+  | { op: "checkoutRemote"; remoteBranch: string; localName: string }
+  | { op: "checkoutCommit"; hash: string }
+  | { op: "createBranch"; name: string; start?: string | null; checkout: boolean }
+  | { op: "renameBranch"; old: string; new: string }
+  | { op: "deleteBranch"; name: string; force: boolean }
+  | { op: "deleteRemoteBranch"; remote: string; name: string }
+  | { op: "setUpstream"; branch: string; upstream: string }
+  | { op: "merge"; branch: string; noFf: boolean }
+  | { op: "rebase"; onto: string }
+  | { op: "cherryPick"; hash: string }
+  | { op: "revert"; hash: string }
+  | { op: "reset"; hash: string; mode: "soft" | "mixed" | "hard" }
+  | { op: "createTag"; name: string; hash: string; message?: string | null }
+  | { op: "deleteTag"; name: string }
+  | { op: "fetch"; prune: boolean }
+  | { op: "pull"; rebase: boolean }
+  | { op: "push"; branch?: string | null; setUpstream: boolean; force: boolean }
+  | { op: "abortMerge" }
+  | { op: "abortRebase" }
+  | { op: "stash"; message?: string | null }
+  | { op: "stashPop" }
+  | { op: "commitAll"; message: string }
+  | { op: "discard"; files: string[] };
+
+export interface ItemSpec {
+  repoId: string;
+  branch: string;
+  createBranch: boolean;
+  base?: string | null;
+}

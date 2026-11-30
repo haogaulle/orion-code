@@ -1,0 +1,258 @@
+//! Persistent application state (repos, workspaces, session metadata, settings)
+//! kept in a single JSON file, plus per-session JSONL transcripts.
+
+use crate::error::Result;
+use parking_lot::Mutex;
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+pub fn now_ms() -> i64 {
+    chrono::Utc::now().timestamp_millis()
+}
+
+pub fn new_id() -> String {
+    uuid::Uuid::new_v4().simple().to_string()[..12].to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Repo {
+    pub id: String,
+    pub name: String,
+    pub path: String,
+    #[serde(default)]
+    pub origin_url: Option<String>,
+    pub added_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceItem {
+    pub repo_id: String,
+    /// Folder name inside the workspace.
+    pub name: String,
+    pub path: String,
+    pub branch: String,
+    #[serde(default)]
+    pub base: Option<String>,
+    /// Whether the branch was created by us (so it can be cleaned up).
+    #[serde(default)]
+    pub created_branch: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Workspace {
+    pub id: String,
+    pub name: String,
+    pub path: String,
+    pub created_at: i64,
+    pub items: Vec<WorkspaceItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "kind", content = "id", rename_all = "camelCase")]
+pub enum Scope {
+    Repo(String),
+    Workspace(String),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TouchedFile {
+    pub path: String,
+    pub kind: String,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionMeta {
+    pub id: String,
+    pub title: String,
+    /// "claude" | "codex"
+    pub agent: String,
+    pub scope: Scope,
+    pub cwd: String,
+    #[serde(default)]
+    pub agent_session_id: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    /// "readonly" | "edit" | "full"
+    pub access: String,
+    pub created_at: i64,
+    pub updated_at: i64,
+    /// "idle" | "running" | "error"
+    pub status: String,
+    #[serde(default)]
+    pub files: Vec<TouchedFile>,
+    #[serde(default)]
+    pub turns: u32,
+    #[serde(default)]
+    pub cost_usd: f64,
+    #[serde(default)]
+    pub input_tokens: u64,
+    #[serde(default)]
+    pub output_tokens: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Opener {
+    pub id: String,
+    pub name: String,
+    pub program: String,
+    /// `{path}` is replaced with the target path.
+    pub args: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Settings {
+    pub workspace_root: String,
+    pub clone_root: String,
+    pub claude_bin: String,
+    pub codex_bin: String,
+    pub default_agent: String,
+    pub default_access: String,
+    pub openers: Vec<Opener>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
+        let base = home.join("OrionCode");
+        Settings {
+            workspace_root: base.join("workspaces").to_string_lossy().into(),
+            clone_root: base.join("repos").to_string_lossy().into(),
+            claude_bin: "claude".into(),
+            codex_bin: "codex".into(),
+            default_agent: "claude".into(),
+            default_access: "edit".into(),
+            openers: default_openers(),
+        }
+    }
+}
+
+pub fn default_openers() -> Vec<Opener> {
+    let o = |id: &str, name: &str, program: &str, args: &[&str]| Opener {
+        id: id.into(),
+        name: name.into(),
+        program: program.into(),
+        args: args.iter().map(|s| s.to_string()).collect(),
+    };
+    let chatgpt = if cfg!(target_os = "macos") {
+        o("chatgpt", "ChatGPT", "open", &["-a", "ChatGPT", "{path}"])
+    } else if cfg!(windows) {
+        o("chatgpt", "ChatGPT", "cmd", &["/c", "start", "", "ChatGPT", "{path}"])
+    } else {
+        o("chatgpt", "ChatGPT", "chatgpt", &["{path}"])
+    };
+    vec![o("vscode", "VS Code", "code", &["{path}"]), chatgpt]
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Data {
+    pub repos: Vec<Repo>,
+    pub workspaces: Vec<Workspace>,
+    pub sessions: Vec<SessionMeta>,
+    pub settings: Settings,
+}
+
+pub struct Store {
+    dir: PathBuf,
+    data: Mutex<Data>,
+}
+
+impl Store {
+    pub fn load(dir: PathBuf) -> Result<Self> {
+        fs::create_dir_all(dir.join("sessions"))?;
+        let file = dir.join("state.json");
+        let mut data: Data = match fs::read(&file) {
+            Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|e| {
+                log::error!("state.json unreadable ({e}); backing up and starting fresh");
+                let _ = fs::copy(&file, dir.join("state.json.bak"));
+                Data::default()
+            }),
+            Err(_) => Data::default(),
+        };
+        // Sessions can't be running across restarts.
+        for s in &mut data.sessions {
+            if s.status == "running" {
+                s.status = "idle".into();
+            }
+        }
+        if data.settings.openers.is_empty() {
+            data.settings.openers = default_openers();
+        }
+        Ok(Store { dir, data: Mutex::new(data) })
+    }
+
+    /// Read access.
+    pub fn read<T>(&self, f: impl FnOnce(&Data) -> T) -> T {
+        f(&self.data.lock())
+    }
+
+    /// Mutate and persist.
+    pub fn write<T>(&self, f: impl FnOnce(&mut Data) -> Result<T>) -> Result<T> {
+        let mut guard = self.data.lock();
+        let out = f(&mut guard)?;
+        self.persist(&guard)?;
+        Ok(out)
+    }
+
+    fn persist(&self, data: &Data) -> Result<()> {
+        let tmp = self.dir.join("state.json.tmp");
+        fs::write(&tmp, serde_json::to_vec_pretty(data)?)?;
+        fs::rename(&tmp, self.dir.join("state.json"))?;
+        Ok(())
+    }
+
+    pub fn transcript_path(&self, session_id: &str) -> PathBuf {
+        self.dir.join("sessions").join(format!("{session_id}.jsonl"))
+    }
+
+    pub fn append_transcript(&self, session_id: &str, value: &serde_json::Value) -> Result<()> {
+        let mut f = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.transcript_path(session_id))?;
+        let mut line = serde_json::to_vec(value)?;
+        line.push(b'\n');
+        f.write_all(&line)?;
+        Ok(())
+    }
+
+    /// Replay a transcript: later records with the same `id` replace earlier ones
+    /// but keep their original position.
+    pub fn read_transcript(&self, session_id: &str) -> Vec<serde_json::Value> {
+        let Ok(text) = fs::read_to_string(self.transcript_path(session_id)) else {
+            return vec![];
+        };
+        let mut order: Vec<serde_json::Value> = Vec::new();
+        let mut index: std::collections::HashMap<String, usize> = Default::default();
+        for line in text.lines() {
+            let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else { continue };
+            let id = v.get("id").and_then(|x| x.as_str()).unwrap_or_default().to_string();
+            if let Some(&i) = index.get(&id) {
+                order[i] = v;
+            } else {
+                index.insert(id, order.len());
+                order.push(v);
+            }
+        }
+        order
+    }
+
+    pub fn delete_transcript(&self, session_id: &str) {
+        let _ = fs::remove_file(self.transcript_path(session_id));
+    }
+}
+
+pub fn ensure_dir(p: &Path) -> Result<()> {
+    fs::create_dir_all(p)?;
+    Ok(())
+}

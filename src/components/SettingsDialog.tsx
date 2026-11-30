@@ -1,0 +1,118 @@
+import { useEffect, useState } from "react";
+import { api } from "../lib/api";
+import { run, useStore } from "../lib/store";
+import type { AgentStatus, Opener, Settings } from "../lib/types";
+import { uid } from "../lib/util";
+import { Icon } from "./Icon";
+import { Modal } from "./Modal";
+
+export function SettingsDialog({ onClose }: { onClose: () => void }) {
+  const { settings, setSettings } = useStore();
+  const [s, setS] = useState<Settings | null>(settings);
+  const [agents, setAgents] = useState<AgentStatus[] | null>(null);
+
+  const check = () => {
+    setAgents(null);
+    api.agentsCheck().then(setAgents).catch(() => setAgents([]));
+  };
+  useEffect(check, []);
+  if (!s) return null;
+
+  const setOpener = (i: number, o: Partial<Opener>) => setS({ ...s, openers: s.openers.map((x, j) => (j === i ? { ...x, ...o } : x)) });
+
+  const save = async () => {
+    const r = await run(() => api.settingsUpdate(s), "设置已保存");
+    if (r) {
+      setSettings(r);
+      onClose();
+    }
+  };
+
+  return (
+    <Modal
+      title="设置"
+      width={720}
+      onClose={onClose}
+      footer={
+        <>
+          <button className="btn" onClick={onClose}>取消</button>
+          <button className="btn primary" onClick={save}>保存</button>
+        </>
+      }
+    >
+      <h4 className="section-title">目录</h4>
+      <div className="grid2">
+        <div className="field">
+          <div className="field-label">工作区默认位置</div>
+          <input className="input" value={s.workspaceRoot} onChange={(e) => setS({ ...s, workspaceRoot: e.target.value })} />
+        </div>
+        <div className="field">
+          <div className="field-label">克隆仓库默认位置</div>
+          <input className="input" value={s.cloneRoot} onChange={(e) => setS({ ...s, cloneRoot: e.target.value })} />
+        </div>
+      </div>
+
+      <h4 className="section-title row">
+        <span className="grow">AI 工具</span>
+        <button className="btn sm" onClick={check}><Icon name="refresh" size={13} /> 检测</button>
+      </h4>
+      <div className="grid2">
+        {(["claude", "codex"] as const).map((a) => {
+          const st = agents?.find((x) => x.agent === a);
+          const key = a === "claude" ? "claudeBin" : "codexBin";
+          return (
+            <div className="field" key={a}>
+              <div className="field-label">{a === "claude" ? "Claude Code 命令" : "Codex 命令"}</div>
+              <input className="input mono" value={s[key]} onChange={(e) => setS({ ...s, [key]: e.target.value })} />
+              <div className={`hint ${st?.path ? "ok" : "bad"}`}>
+                {agents === null ? "检测中…" : st?.path ? `✓ ${st.version ?? ""} — ${st.path}` : "✗ 未找到，请安装或填写完整路径"}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+      <div className="grid2">
+        <div className="field">
+          <div className="field-label">默认 Agent</div>
+          <select className="input" value={s.defaultAgent} onChange={(e) => setS({ ...s, defaultAgent: e.target.value as any })}>
+            <option value="claude">Claude Code</option>
+            <option value="codex">Codex</option>
+          </select>
+        </div>
+        <div className="field">
+          <div className="field-label">默认权限</div>
+          <select className="input" value={s.defaultAccess} onChange={(e) => setS({ ...s, defaultAccess: e.target.value as any })}>
+            <option value="readonly">只读 / 规划</option>
+            <option value="edit">可编辑文件</option>
+            <option value="full">完全访问（跳过所有确认）</option>
+          </select>
+        </div>
+      </div>
+
+      <h4 className="section-title row">
+        <span className="grow">打开方式</span>
+        <button className="btn sm" onClick={() => setS({ ...s, openers: [...s.openers, { id: uid(), name: "新打开方式", program: "", args: ["{path}"] }] })}>
+          <Icon name="plus" size={13} /> 添加
+        </button>
+      </h4>
+      <div className="hint">参数中的 <code>{"{path}"}</code> 会替换为仓库/工作区路径。VS Code 打开工作区时会使用生成的 .code-workspace 文件。</div>
+      <div className="openers">
+        {s.openers.map((o, i) => (
+          <div className="opener-row" key={o.id}>
+            <input className="input sm" style={{ width: 120 }} value={o.name} onChange={(e) => setOpener(i, { name: e.target.value })} />
+            <input className="input sm mono" style={{ width: 160 }} value={o.program} placeholder="程序" onChange={(e) => setOpener(i, { program: e.target.value })} />
+            <input
+              className="input sm mono grow"
+              value={o.args.join(" ")}
+              placeholder="参数（空格分隔）"
+              onChange={(e) => setOpener(i, { args: e.target.value.split(" ").filter((x, j, arr) => x !== "" || j === arr.length - 1) })}
+            />
+            <button className="icon-btn" title="删除" onClick={() => setS({ ...s, openers: s.openers.filter((_, j) => j !== i) })}>
+              <Icon name="trash" size={14} />
+            </button>
+          </div>
+        ))}
+      </div>
+    </Modal>
+  );
+}

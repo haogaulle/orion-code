@@ -1,0 +1,46 @@
+import { invoke } from "@tauri-apps/api/core";
+import type * as T from "./types";
+
+export const api = {
+  snapshot: () => invoke<T.Snapshot>("app_snapshot"),
+  settingsUpdate: (settings: T.Settings) => invoke<T.Settings>("settings_update", { settings }),
+  agentsCheck: () => invoke<T.AgentStatus[]>("agents_check"),
+
+  repoAddLocal: (path: string, init = false) => invoke<T.Repo>("repo_add_local", { path, init }),
+  repoClone: (taskId: string, url: string, parent?: string, name?: string) =>
+    invoke<T.Repo>("repo_clone", { taskId, url, parent: parent || null, name: name || null }),
+  repoRemove: (id: string) => invoke<void>("repo_remove", { id }),
+  repoOverview: (path: string) => invoke<T.RepoOverview>("repo_overview", { path }),
+
+  workspaceCreate: (input: { name: string; parentDir?: string | null; items: T.ItemSpec[] }) =>
+    invoke<T.Workspace>("workspace_create", { input }),
+  workspaceAddItem: (id: string, item: T.ItemSpec) => invoke<T.Workspace>("workspace_add_item", { id, item }),
+  workspaceRemoveItem: (id: string, path: string, deleteBranch: boolean) =>
+    invoke<T.Workspace>("workspace_remove_item", { id, path, deleteBranch }),
+  workspaceDelete: (id: string, deleteBranches: boolean) => invoke<void>("workspace_delete", { id, deleteBranches }),
+  workspaceRename: (id: string, name: string) => invoke<T.Workspace>("workspace_rename", { id, name }),
+
+  openPath: (path: string, target: string, workspaceId?: string) =>
+    invoke<void>("open_path", { path, target, workspaceId: workspaceId ?? null }),
+
+  gitBranches: (path: string) => invoke<T.BranchList>("git_branches", { path }),
+  gitLog: (path: string, limit: number, rev?: string | null, search?: string | null) =>
+    invoke<T.LogResult>("git_log", { path, limit, rev: rev ?? null, search: search ?? null }),
+  gitCommitDetail: (path: string, hash: string) => invoke<T.CommitDetail>("git_commit_detail", { path, hash }),
+  gitCommitFileDiff: (path: string, hash: string, file: string) =>
+    invoke<string>("git_commit_file_diff", { path, hash, file }),
+  gitStatus: (path: string) => invoke<T.ChangedFile[]>("git_status", { path }),
+  gitFileDiff: (path: string, file: string) => invoke<string>("git_file_diff", { path, file }),
+  gitAction: (path: string, action: T.GitAction) => invoke<string>("git_action", { path, action }),
+  scopeChanges: (scope: T.Scope) => invoke<T.RepoChanges[]>("scope_changes", { scope }),
+
+  sessionCreate: (input: { scope: T.Scope; agent: T.AgentKind; title?: string; model?: string; access?: T.Access }) =>
+    invoke<T.SessionMeta>("session_create", { input }),
+  sessionDetail: (id: string) => invoke<{ meta: T.SessionMeta; items: T.ChatItem[] }>("session_detail", { id }),
+  sessionSend: (id: string, text: string) => invoke<void>("session_send", { id, text }),
+  sessionStop: (id: string) => invoke<boolean>("session_stop", { id }),
+  sessionDelete: (id: string) => invoke<void>("session_delete", { id }),
+  sessionPatch: (id: string, patch: { title?: string; model?: string; access?: T.Access }) =>
+    invoke<T.SessionMeta>("session_patch", { id, title: patch.title ?? null, model: patch.model ?? null, access: patch.access ?? null }),
+  sessionClearFiles: (id: string) => invoke<T.SessionMeta>("session_clear_files", { id }),
+};

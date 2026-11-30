@@ -1,0 +1,61 @@
+mod agent;
+mod commands;
+mod error;
+mod git;
+mod open;
+mod proc;
+mod repos;
+mod store;
+mod workspace;
+
+use std::sync::Arc;
+use tauri::Manager;
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .setup(|app| {
+            // Resolve the login-shell PATH in the background so agent CLIs are found.
+            std::thread::spawn(|| {
+                let _ = proc::path_env();
+            });
+            let dir = app.path().app_data_dir()?;
+            let store = store::Store::load(dir)?;
+            app.manage(store);
+            app.manage(Arc::new(agent::Agents::default()));
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::app_snapshot,
+            commands::settings_update,
+            commands::agents_check,
+            commands::repo_add_local,
+            commands::repo_clone,
+            commands::repo_remove,
+            commands::repo_overview,
+            commands::workspace_create,
+            commands::workspace_add_item,
+            commands::workspace_remove_item,
+            commands::workspace_delete,
+            commands::workspace_rename,
+            commands::open_path,
+            commands::git_branches,
+            commands::git_log,
+            commands::git_commit_detail,
+            commands::git_commit_file_diff,
+            commands::git_status,
+            commands::git_file_diff,
+            commands::git_action,
+            commands::scope_changes,
+            commands::session_create,
+            commands::session_detail,
+            commands::session_send,
+            commands::session_stop,
+            commands::session_delete,
+            commands::session_patch,
+            commands::session_clear_files,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running Orion Code");
+}
