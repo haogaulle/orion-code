@@ -537,10 +537,10 @@ textarea.input { height: auto; padding: 8px 10px; resize: vertical; }
 .turn-fin.fresh .turn-pills span { animation: rise 0.4s cubic-bezier(0.2, 0.8, 0.2, 1) both; animation-delay: calc(0.25s + var(--k) * 90ms); }
 .confetti { position: fixed; inset: 0; width: 100vw; height: 100vh; pointer-events: none; z-index: 1000; }
 
+/* The turn finale (pop, pills, odometer, confetti) follows the "完成仪式" setting, not the OS. */
 @media (prefers-reduced-motion: reduce) {
-  .enter, .turn-fin-mark, .turn-pills span,
+  .enter,
   .tool.running.enter::after, .thinking.live .live-label { animation: none !important; }
   .ok-check path { animation: none; stroke-dashoffset: 0; }
   .thinking.live .live-label { color: var(--fg3); background: none; }
-  .odo-strip { transition: none; }
 }

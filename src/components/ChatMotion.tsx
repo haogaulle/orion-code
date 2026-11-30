@@ -1,5 +1,5 @@
 /** Animations for the AI session view: live status line, turn finale. */
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useStore } from "../lib/store";
 import type { ChatItem, MotionSettings } from "../lib/types";
 import { baseName } from "../lib/util";
@@ -11,14 +11,6 @@ export function useMotion(): MotionSettings {
   const m = useStore((s) => s.settings?.motion);
   if (!m || !m.enabled) return OFF;
   return m;
-}
-
-export function prefersReducedMotion() {
-  try {
-    return matchMedia("(prefers-reduced-motion: reduce)").matches;
-  } catch {
-    return false;
-  }
 }
 
 /* ---------- status line ---------- */
@@ -81,23 +73,46 @@ export function Elapsed({ since }: { since: number }) {
 
 /* ---------- finale ---------- */
 
-/** A number whose digits roll like an odometer when it changes. */
+/**
+ * A number whose digits roll like an odometer when it changes. Digits that appear after the
+ * first render (the number grew longer) roll up from 0 instead of popping in.
+ * Plays even when the OS asks for reduced motion: the "完成仪式" setting is the user's choice.
+ */
 export function Odometer({ value, animate }: { value: number; animate: boolean }) {
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+  }, []);
   const s = value.toLocaleString("en-US");
   if (!animate) return <>{s}</>;
   return (
     <span className="odo">
       {[...s].map((ch, i) =>
         /\d/.test(ch) ? (
-          <span className="odo-d" key={s.length - i}>
-            <span className="odo-strip" style={{ transform: `translateY(${-Number(ch) * 10}%)` }}>
-              {"0123456789".split("").map((d) => <span key={d}>{d}</span>)}
-            </span>
-          </span>
+          <OdoDigit key={s.length - i} d={Number(ch)} fromZero={mounted.current} />
         ) : (
           <span key={`c${s.length - i}`}>{ch}</span>
         ),
       )}
+    </span>
+  );
+}
+
+function OdoDigit({ d, fromZero }: { d: number; fromZero: boolean }) {
+  const [at, setAt] = useState(fromZero ? 0 : d);
+  useEffect(() => {
+    if (at === d) return;
+    // Two frames, so a freshly mounted strip is painted at its start position before it moves.
+    let id = requestAnimationFrame(() => {
+      id = requestAnimationFrame(() => setAt(d));
+    });
+    return () => cancelAnimationFrame(id);
+  }, [d, at]);
+  return (
+    <span className="odo-d">
+      <span className="odo-strip" style={{ transform: `translateY(${-at * 10}%)` }}>
+        {"0123456789".split("").map((n) => <span key={n}>{n}</span>)}
+      </span>
     </span>
   );
 }
@@ -128,9 +143,11 @@ export function turnSummaries(items: ChatItem[]): Record<string, TurnSummary> {
   return out;
 }
 
-/** A short burst of confetti from a point on screen, on a canvas that removes itself. */
+/**
+ * A short burst of confetti from a point on screen, on a canvas that removes itself.
+ * Ignores the OS reduced-motion preference: it only runs when "完成仪式" is switched on.
+ */
 export function confetti(x: number, y: number) {
-  if (prefersReducedMotion()) return;
   const c = document.createElement("canvas");
   c.className = "confetti";
   document.body.append(c);
