@@ -72,6 +72,9 @@ impl Parser for ClaudeParser {
                     if let Some(id) = v.get("session_id").and_then(Value::as_str) {
                         out.push(Out::SessionId(id.to_string()));
                     }
+                    if let Some(m) = v.get("model").and_then(Value::as_str).filter(|m| !m.is_empty()) {
+                        out.push(Out::Model(m.to_string()));
+                    }
                 }
             }
             "assistant" => {

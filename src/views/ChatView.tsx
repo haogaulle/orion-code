@@ -1,14 +1,51 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api } from "../lib/api";
 import { run, useStore } from "../lib/store";
-import type { Access, SessionMeta } from "../lib/types";
+import type { Access, AgentKind, SessionMeta } from "../lib/types";
 import { ChatItemView } from "../components/ChatItemView";
 import { promptDialog } from "../components/Dialogs";
 import { Icon } from "../components/Icon";
+import { Picker, type PickerOption } from "../components/Picker";
 
 const EMPTY: never[] = [];
 
 export const ACCESS_LABEL: Record<Access, string> = { readonly: "只读/规划", edit: "可编辑", full: "完全访问" };
+
+const ACCESS_DESC: Record<Access, string> = {
+  readonly: "只读取和规划，不修改文件",
+  edit: "自动接受文件修改",
+  full: "跳过所有确认，可执行任意命令",
+};
+
+const MODEL_PRESETS: Record<AgentKind, PickerOption[]> = {
+  claude: [
+    { value: "opus", label: "Opus", desc: "最强，适合复杂任务" },
+    { value: "sonnet", label: "Sonnet", desc: "均衡，日常编码" },
+    { value: "haiku", label: "Haiku", desc: "最快，简单任务" },
+  ],
+  codex: [
+    { value: "gpt-5.1-codex", label: "gpt-5.1-codex" },
+    { value: "gpt-5-codex", label: "gpt-5-codex" },
+    { value: "gpt-5", label: "gpt-5" },
+  ],
+};
+
+/** Value used in the picker for "no --model flag, use the CLI's own default". */
+const DEFAULT_VALUE = "";
+
+const defaultModelCache: Partial<Record<AgentKind, Promise<string | null>>> = {};
+function useCliDefaultModel(agent: AgentKind) {
+  const [model, setModel] = useState<string | null>(null);
+  useEffect(() => {
+    let live = true;
+    const p = (defaultModelCache[agent] ??= api.agentDefaultModel(agent).catch(() => null));
+    p.then((m) => live && setModel(m));
+    return () => {
+      live = false;
+    };
+  }, [agent]);
+  return model;
+}
 
 export function ChatView({ session }: { session: SessionMeta }) {
   const items = useStore((s) => s.transcripts[session.id]) ?? EMPTY;
@@ -49,6 +86,27 @@ export function ChatView({ session }: { session: SessionMeta }) {
     if (m) useStore.getState().upsertSession(m);
   };
 
+  // What the CLI runs when no model is chosen: its config file, else what a
+  // recent default-model session of the same agent reported.
+  const configDefault = useCliDefaultModel(session.agent);
+  const observedDefault = useStore((s) => {
+    let best: SessionMeta | undefined;
+    for (const x of s.sessions) {
+      if (x.agent === session.agent && !x.model && x.activeModel && (!best || x.updatedAt > best.updatedAt)) best = x;
+    }
+    return best?.activeModel ?? null;
+  });
+  const cliDefault = configDefault ?? observedDefault;
+  const presets = MODEL_PRESETS[session.agent];
+  const selected = session.model ?? DEFAULT_VALUE;
+  const modelOptions: PickerOption[] = [
+    { value: DEFAULT_VALUE, label: "默认", desc: cliDefault ? `跟随 CLI 配置 · ${cliDefault}` : "跟随 CLI 配置" },
+    ...presets,
+  ];
+  if (selected && !presets.some((o) => o.value === selected)) modelOptions.push({ value: selected, label: selected, desc: "自定义" });
+  const presetLabel = presets.find((o) => o.value === selected)?.label ?? selected;
+  const modelLabel = session.activeModel || (selected ? presetLabel : cliDefault) || "默认";
+
   return (
     <div className="chat">
       <div className="chat-head">
@@ -63,21 +121,6 @@ export function ChatView({ session }: { session: SessionMeta }) {
         >
           {session.title}
         </span>
-        <div className="grow" />
-        <select className="input sm" value={session.access} disabled={running} title="权限" onChange={(e) => patch({ access: e.target.value as Access })}>
-          {(Object.keys(ACCESS_LABEL) as Access[]).map((a) => <option key={a} value={a}>{ACCESS_LABEL[a]}</option>)}
-        </select>
-        <button
-          className="btn sm"
-          disabled={running}
-          title="模型（留空使用 CLI 默认）"
-          onClick={async () => {
-            const m = await promptDialog({ title: "设置模型", label: "模型名称，留空则使用 CLI 默认模型（例如 opus / sonnet / gpt-5-codex）", initial: session.model ?? " " });
-            if (m !== null) patch({ model: m.trim() });
-          }}
-        >
-          {session.model || "默认模型"}
-        </button>
       </div>
 
       <div
@@ -115,7 +158,33 @@ export function ChatView({ session }: { session: SessionMeta }) {
           rows={3}
         />
         <div className="composer-bar">
-          <span className="muted small">
+          <Picker
+            icon="spark"
+            label={modelLabel}
+            title={session.activeModel ? `当前模型：${session.activeModel}` : "选择模型"}
+            heading="模型"
+            options={modelOptions}
+            value={selected}
+            disabled={running}
+            onSelect={(v) => patch({ model: v })}
+            footer={{
+              label: "自定义模型…",
+              onClick: async () => {
+                const m = await promptDialog({ title: "自定义模型", label: "输入 CLI 支持的模型名称或别名", initial: session.model ?? "" });
+                if (m && m.trim()) patch({ model: m.trim() });
+              },
+            }}
+          />
+          <Picker
+            label={ACCESS_LABEL[session.access]}
+            title="操作权限"
+            heading="操作权限"
+            options={(Object.keys(ACCESS_LABEL) as Access[]).map((a) => ({ value: a, label: ACCESS_LABEL[a], desc: ACCESS_DESC[a] }))}
+            value={session.access}
+            disabled={running}
+            onSelect={(v) => patch({ access: v as Access })}
+          />
+          <span className="muted small stats">
             {session.turns} 轮 · {(session.inputTokens + session.outputTokens).toLocaleString()} tokens
             {session.costUsd > 0 && ` · $${session.costUsd.toFixed(3)}`}
           </span>

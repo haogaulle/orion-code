@@ -255,6 +255,11 @@ pub fn session_patch(store: S<'_>, id: String, title: Option<String>, model: Opt
 }
 
 #[tauri::command]
+pub async fn agent_default_model(agent: String) -> Option<String> {
+    tauri::async_runtime::spawn_blocking(move || agent::default_model(&agent)).await.ok().flatten()
+}
+
+#[tauri::command]
 pub fn session_clear_files(store: S<'_>, id: String) -> Result<SessionMeta> {
     agent::clear_files(&store, &id)
 }

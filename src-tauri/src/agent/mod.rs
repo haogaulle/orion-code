@@ -124,6 +124,7 @@ pub fn create(store: &Store, input: CreateSession) -> Result<SessionMeta> {
         cwd,
         agent_session_id: None,
         model: input.model.filter(|m| !m.trim().is_empty()),
+        active_model: None,
         access: input.access.unwrap_or_else(|| store.read(|d| d.settings.default_access.clone())),
         created_at: now,
         updated_at: now,
@@ -308,6 +309,11 @@ async fn run_turn(
                         emit_meta(&app, &m);
                     }
                 }
+                Out::Model(model) => {
+                    if let Ok(m) = update_meta(&store, &session_id, |m| m.active_model = Some(model)) {
+                        emit_meta(&app, &m);
+                    }
+                }
                 Out::Touch(files) => {
                     let now = now_ms();
                     if let Ok(m) = update_meta(&store, &session_id, |m| {
@@ -387,6 +393,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn reads_top_level_toml_model() {
+        let t = "# c\nmodel = \"gpt-5-codex\"\n[profiles.x]\nmodel = \"o3\"\n";
+        assert_eq!(toml_top_level_string(t, "model").as_deref(), Some("gpt-5-codex"));
+        assert_eq!(toml_top_level_string("[a]\nmodel = \"x\"", "model"), None);
+        assert_eq!(toml_top_level_string("model_provider = 'x'", "model"), None);
+    }
+
+    #[test]
     fn snapshot_diff_detects_new_changed_and_vanished() {
         let t = Some(std::time::SystemTime::UNIX_EPOCH);
         let mut before: Fingerprint = HashMap::new();
@@ -438,12 +452,55 @@ pub fn patch(store: &Store, id: &str, title: Option<String>, model: Option<Strin
             m.title = t.trim().to_string();
         }
         if let Some(model) = model {
-            m.model = Some(model).filter(|x| !x.trim().is_empty());
+            let model = Some(model.trim().to_string()).filter(|x| !x.is_empty());
+            if model != m.model {
+                // The reported model belongs to the old selection; refresh on the next turn.
+                m.active_model = None;
+            }
+            m.model = model;
         }
         if let Some(a) = access {
             m.access = a;
         }
     })
+}
+
+/// The model each CLI uses when none is passed, read from its own config.
+pub fn default_model(agent: &str) -> Option<String> {
+    let home = dirs::home_dir()?;
+    if agent == "claude" {
+        if let Some(m) = std::env::var("ANTHROPIC_MODEL").ok().filter(|m| !m.trim().is_empty()) {
+            return Some(m.trim().to_string());
+        }
+        let text = std::fs::read_to_string(home.join(".claude").join("settings.json")).ok()?;
+        let v: serde_json::Value = serde_json::from_str(&text).ok()?;
+        v.get("model").and_then(|m| m.as_str()).map(str::trim).filter(|m| !m.is_empty()).map(String::from)
+    } else {
+        let dir = std::env::var_os("CODEX_HOME").map(std::path::PathBuf::from).unwrap_or_else(|| home.join(".codex"));
+        let text = std::fs::read_to_string(dir.join("config.toml")).ok()?;
+        toml_top_level_string(&text, "model")
+    }
+}
+
+/// Reads `key = "value"` from the top-level table of a TOML document.
+fn toml_top_level_string(text: &str, key: &str) -> Option<String> {
+    for line in text.lines() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            break;
+        }
+        let Some((k, v)) = line.split_once('=') else { continue };
+        if k.trim() != key {
+            continue;
+        }
+        let v = v.trim();
+        let q = v.chars().next().filter(|c| *c == '"' || *c == '\'')?;
+        let rest = &v[1..];
+        let end = rest.find(q)?;
+        let val = rest[..end].trim();
+        return (!val.is_empty()).then(|| val.to_string());
+    }
+    None
 }
 
 pub fn clear_files(store: &Store, id: &str) -> Result<SessionMeta> {
