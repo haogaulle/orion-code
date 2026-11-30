@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { api } from "../lib/api";
 import type { BranchList, ItemSpec } from "../lib/types";
+import { BranchSelect } from "./BranchSelect";
 
 /** Choose how a repo's worktree is created: new branch from base, or existing branch. */
 export function BranchPicker({ path, value, onChange, defaultNew }: {
@@ -47,21 +48,10 @@ export function BranchPicker({ path, value, onChange, defaultNew }: {
         <>
           <input className="input sm" value={value.branch} placeholder="新分支名" onChange={(e) => onChange({ ...value, branch: e.target.value })} />
           <span className="muted">基于</span>
-          <select className="input sm" value={value.base ?? ""} onChange={(e) => onChange({ ...value, base: e.target.value })}>
-            {locals.map((b) => <option key={b.fullRef} value={b.name}>{b.name}</option>)}
-            {remotes.map((b) => <option key={b.fullRef} value={b.name}>{b.name}</option>)}
-          </select>
+          <BranchSelect locals={locals} localLabel="本地分支" remotes={remotes} value={value.base ?? ""} onChange={(base) => onChange({ ...value, base })} />
         </>
       ) : (
-        <select className="input sm grow" value={value.branch} onChange={(e) => onChange({ ...value, branch: e.target.value })}>
-          <option value="" disabled>选择分支</option>
-          <optgroup label="本地分支（未被检出）">
-            {freeLocals.map((b) => <option key={b.fullRef} value={b.name}>{b.name}</option>)}
-          </optgroup>
-          <optgroup label="远程分支">
-            {remotes.map((b) => <option key={b.fullRef} value={b.name}>{b.name}</option>)}
-          </optgroup>
-        </select>
+        <BranchSelect grow locals={freeLocals} localLabel="本地分支（未被检出）" remotes={remotes} value={value.branch} placeholder="选择分支" onChange={(branch) => onChange({ ...value, branch })} />
       )}
     </div>
   );
