@@ -70,6 +70,7 @@ export interface Settings {
   defaultAgent: AgentKind;
   defaultAccess: Access;
   openers: Opener[];
+  motion: MotionSettings;
   /** Extra folders scanned for skills / prompt commands. */
   skillDirs: string[];
   /** Agent for AI commit messages; "" follows `defaultAgent`. */
@@ -78,6 +79,14 @@ export interface Settings {
   commitModel: string;
   /** System prompt for AI commit messages; "" uses the built-in one. */
   commitPrompt: string;
+}
+
+export interface MotionSettings {
+  /** Master switch for AI-session animations. */
+  enabled: boolean;
+  shimmer: boolean;
+  orion: boolean;
+  finale: boolean;
 }
 
 export interface Snapshot {

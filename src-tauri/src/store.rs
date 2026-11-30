@@ -121,6 +121,7 @@ pub struct Settings {
     pub default_agent: String,
     pub default_access: String,
     pub openers: Vec<Opener>,
+    pub motion: MotionSettings,
     /// Extra folders scanned for skills / prompt commands.
     pub skill_dirs: Vec<String>,
     /// Agent that writes AI commit messages: "" (follow `default_agent`) | "claude" | "codex".
@@ -129,6 +130,26 @@ pub struct Settings {
     pub commit_model: String,
     /// System prompt for commit messages; empty uses the built-in one.
     pub commit_prompt: String,
+}
+
+/// Animations in the AI session view. Missing fields (older state.json) default to on.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct MotionSettings {
+    /// Master switch: off disables every effect below.
+    pub enabled: bool,
+    /// Live status line, tool-card sweep, check-mark drawing, streaming caret.
+    pub shimmer: bool,
+    /// Orion constellation in the chat header, one star per finished step.
+    pub orion: bool,
+    /// Rolling token counter, turn summary and confetti when a turn finishes.
+    pub finale: bool,
+}
+
+impl Default for MotionSettings {
+    fn default() -> Self {
+        MotionSettings { enabled: true, shimmer: true, orion: true, finale: true }
+    }
 }
 
 impl Default for Settings {
@@ -143,6 +164,7 @@ impl Default for Settings {
             default_agent: "claude".into(),
             default_access: "edit".into(),
             openers: default_openers(),
+            motion: MotionSettings::default(),
             skill_dirs: vec![],
             commit_agent: String::new(),
             commit_model: String::new(),

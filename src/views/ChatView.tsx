@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { api } from "../lib/api";
@@ -12,6 +12,7 @@ import { promptDialog } from "../components/Dialogs";
 import { Loading } from "../components/Loading";
 import { Icon } from "../components/Icon";
 import { Picker, type PickerOption } from "../components/Picker";
+import { Elapsed, liveStatus, Odometer, OrionStars, turnStart, turnSteps, turnSummaries, useJustFinished, useMotion } from "../components/ChatMotion";
 
 const EMPTY: never[] = [];
 
@@ -120,6 +121,19 @@ export function ChatView({ session }: { session: SessionMeta }) {
   const input = useRef<HTMLTextAreaElement>(null);
   const stick = useRef(true);
   const running = session.status === "running";
+  const motion = useMotion();
+  const justFinished = useJustFinished(running, session.id);
+
+  // Items already in the transcript when it was opened don't replay their entrance effects.
+  const base = useRef({ sid: "", n: 0, loaded: false });
+  if (base.current.sid !== session.id || (!base.current.loaded && loaded)) base.current = { sid: session.id, n: items.length, loaded };
+  const freshFrom = base.current.n;
+
+  const summaries = useMemo(() => (motion.finale ? turnSummaries(items) : {}), [items, motion.finale]);
+  const steps = useMemo(() => turnSteps(items), [items]);
+  // The reply is still streaming while it is the newest item of a running turn.
+  const streamingAt = running && items[items.length - 1]?.kind === "assistant" ? items.length - 1 : -1;
+  const since = running ? turnStart(items) : null;
 
   // ---------- attachments ----------
   const sid = useRef(session.id);
@@ -362,6 +376,9 @@ export function ChatView({ session }: { session: SessionMeta }) {
         >
           {session.title}
         </span>
+        {motion.orion && items.length > 0 && (
+          <OrionStars steps={steps.steps} complete={!running && steps.finished === "ok"} celebrate={justFinished} />
+        )}
       </div>
 
       <div
@@ -379,8 +396,22 @@ export function ChatView({ session }: { session: SessionMeta }) {
             <div className="muted">会话会通过本地 CLI 运行，修改的文件会显示在右侧。</div>
           </div>
         )}
-        {items.map((it) => <ChatItemView key={it.id} item={it} />)}
-        {running && <div className="thinking"><span className="spinner" /> 正在工作…</div>}
+        {items.map((it, i) => (
+          <ChatItemView
+            key={it.id}
+            item={it}
+            fresh={i >= freshFrom}
+            streaming={i === streamingAt}
+            motion={motion}
+            summary={summaries[it.id]}
+          />
+        ))}
+        {running &&
+          (motion.shimmer ? (
+            <LiveStatus text={liveStatus(items)} since={since} />
+          ) : (
+            <div className="thinking"><span className="spinner" /> 正在工作…</div>
+          ))}
       </div>
 
       <div className={`composer ${dragOver ? "drag-over" : ""}`}>
@@ -500,8 +531,11 @@ export function ChatView({ session }: { session: SessionMeta }) {
             disabled={running}
             onSelect={(v) => patch({ access: v as Access })}
           />
-          <span className="muted small stats">
-            {session.turns} 轮 · {(session.inputTokens + session.outputTokens).toLocaleString()} tokens
+          <span
+            className="muted small stats"
+            title={`${session.turns} 轮 · ${(session.inputTokens + session.outputTokens).toLocaleString()} tokens${session.costUsd > 0 ? ` · $${session.costUsd.toFixed(3)}` : ""}`}
+          >
+            {session.turns} 轮 · <Odometer value={session.inputTokens + session.outputTokens} animate={motion.finale} /> tokens
             {session.costUsd > 0 && ` · $${session.costUsd.toFixed(3)}`}
           </span>
           <div className="grow" />
@@ -512,6 +546,17 @@ export function ChatView({ session }: { session: SessionMeta }) {
           )}
         </div>
       </div>
+    </div>
+  );
+}
+
+/** "正在阅读 Login.tsx · 3.2s", with a sheen across the text; re-keyed so each new status slides in. */
+function LiveStatus({ text, since }: { text: string; since: number | null }) {
+  return (
+    <div className="thinking live">
+      <span className="spinner" />
+      <span className="live-label" key={text}>{text}…</span>
+      {since !== null && <Elapsed since={since} />}
     </div>
   );
 }
