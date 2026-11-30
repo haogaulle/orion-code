@@ -18,6 +18,9 @@ pub struct Item {
     pub level: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stats: Option<TurnStats>,
+    /// Files attached to a user message.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<super::attach::Attachment>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]

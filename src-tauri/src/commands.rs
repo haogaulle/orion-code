@@ -237,8 +237,36 @@ pub async fn session_detail(app: AppHandle, id: String) -> Result<agent::Session
 }
 
 #[tauri::command]
-pub async fn session_send(app: AppHandle, id: String, text: String) -> Result<()> {
-    agent::send(app, id, text).await
+pub async fn session_send(app: AppHandle, id: String, text: String, attachments: Option<Vec<agent::attach::Attachment>>) -> Result<()> {
+    agent::send(app, id, text, attachments.unwrap_or_default()).await
+}
+
+/// Save pasted/dropped data (base64) as an attachment of a session.
+#[tauri::command]
+pub async fn attachment_save(app: AppHandle, session_id: String, name: String, mime: String, data: String) -> Result<agent::attach::Attachment> {
+    blocking(move || {
+        let st = store(&app);
+        if !st.read(|d| d.sessions.iter().any(|s| s.id == session_id)) {
+            return Err("会话不存在".into());
+        }
+        agent::attach::save(&st.attachments_dir(&session_id), &name, &mime, &data)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn attachment_info(paths: Vec<String>) -> Result<Vec<agent::attach::Attachment>> {
+    blocking(move || agent::attach::info(&paths)).await
+}
+
+#[tauri::command]
+pub async fn attachment_preview(path: String) -> Result<String> {
+    blocking(move || agent::attach::preview(&path)).await
+}
+
+#[tauri::command]
+pub async fn skill_list(app: AppHandle, session_id: String) -> Result<Vec<agent::skills::Skill>> {
+    blocking(move || agent::session_skills(&store(&app), &session_id)).await
 }
 
 #[tauri::command]

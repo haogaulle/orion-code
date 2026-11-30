@@ -2,6 +2,7 @@ import { memo, useState } from "react";
 import type { ChatItem, ToolCall } from "../lib/types";
 import { baseName } from "../lib/util";
 import { InlineEdit } from "./DiffView";
+import { AttachmentChip } from "./Attachments";
 import { Icon } from "./Icon";
 import { Markdown } from "./Markdown";
 
@@ -43,11 +44,40 @@ function ToolBody({ tool }: { tool: ToolCall }) {
   );
 }
 
+function UserMessage({ item }: { item: ChatItem }) {
+  const text = item.text ?? "";
+  // A leading `/name` invoked a skill or prompt command.
+  const m = /^\/(\S+)/.exec(text);
+  return (
+    <div className="msg user">
+      <div className="user-stack">
+        {item.attachments?.length ? (
+          <div className="att-row end">
+            {item.attachments.map((a) => <AttachmentChip key={a.path} att={a} name={a.name} mime={a.mime} size={a.size} />)}
+          </div>
+        ) : null}
+        {text && (
+          <div className="bubble pre-wrap">
+            {m ? (
+              <>
+                <span className="skill-tag">/{m[1]}</span>
+                {text.slice(m[0].length)}
+              </>
+            ) : (
+              text
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
 export const ChatItemView = memo(function ChatItemView({ item }: { item: ChatItem }) {
   const [open, setOpen] = useState(false);
   switch (item.kind) {
     case "user":
-      return <div className="msg user"><div className="bubble pre-wrap">{item.text}</div></div>;
+      return <UserMessage item={item} />;
     case "assistant":
       return <div className="msg assistant"><Markdown text={item.text ?? ""} /></div>;
     case "reasoning":
