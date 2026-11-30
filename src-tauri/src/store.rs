@@ -121,6 +121,8 @@ pub struct Settings {
     pub default_agent: String,
     pub default_access: String,
     pub openers: Vec<Opener>,
+    /// Extra folders scanned for skills / prompt commands.
+    pub skill_dirs: Vec<String>,
 }
 
 impl Default for Settings {
@@ -135,6 +137,7 @@ impl Default for Settings {
             default_agent: "claude".into(),
             default_access: "edit".into(),
             openers: default_openers(),
+            skill_dirs: vec![],
         }
     }
 }
@@ -252,6 +255,12 @@ impl Store {
 
     pub fn delete_transcript(&self, session_id: &str) {
         let _ = fs::remove_file(self.transcript_path(session_id));
+        let _ = fs::remove_dir_all(self.attachments_dir(session_id));
+    }
+
+    /// Where pasted/dropped attachments of a session are saved.
+    pub fn attachments_dir(&self, session_id: &str) -> PathBuf {
+        self.dir.join("attachments").join(session_id)
     }
 }
 

@@ -70,6 +70,8 @@ export interface Settings {
   defaultAgent: AgentKind;
   defaultAccess: Access;
   openers: Opener[];
+  /** Extra folders scanned for skills / prompt commands. */
+  skillDirs: string[];
 }
 
 export interface Snapshot {
@@ -105,6 +107,26 @@ export interface ChatItem {
   tool?: ToolCall;
   level?: "info" | "warn" | "error";
   stats?: TurnStats;
+  attachments?: Attachment[];
+}
+
+export interface Attachment {
+  path: string;
+  name: string;
+  mime: string;
+  size: number;
+}
+
+export interface Skill {
+  /** Typed after `/`. */
+  name: string;
+  description: string;
+  path: string;
+  dir: string;
+  kind: "skill" | "command";
+  scope: "project" | "user" | "plugin" | "custom";
+  /** Where it was found, e.g. ".claude/skills". */
+  source: string;
 }
 
 export interface WorktreeInfo {

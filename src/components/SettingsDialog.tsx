@@ -21,7 +21,8 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
   const setOpener = (i: number, o: Partial<Opener>) => setS({ ...s, openers: s.openers.map((x, j) => (j === i ? { ...x, ...o } : x)) });
 
   const save = async () => {
-    const r = await run(() => api.settingsUpdate(s), "设置已保存");
+    const clean = { ...s, skillDirs: (s.skillDirs ?? []).map((d) => d.trim()).filter(Boolean) };
+    const r = await run(() => api.settingsUpdate(clean), "设置已保存");
     if (r) {
       setSettings(r);
       onClose();
@@ -88,6 +89,21 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
           </select>
         </div>
       </div>
+
+      <h4 className="section-title">技能目录</h4>
+      <div className="hint">
+        会话中输入 <code>/</code> 可调用技能（<code>&lt;目录&gt;/&lt;名称&gt;/SKILL.md</code>）和提示词命令（<code>&lt;目录&gt;/&lt;名称&gt;.md</code>）。已自动扫描：项目及其上级目录中的
+        <code>.claude/skills</code>、<code>.claude/commands</code>、<code>.agents/skills</code>、<code>.codex/skills</code>、<code>.github/skills</code>、<code>.github/prompts</code>、<code>.cursor/skills</code>、<code>.opencode/skill</code>、<code>.gemini/commands</code>；用户目录下的
+        <code>~/.claude/skills</code>、<code>~/.claude/commands</code>、<code>~/.agents/skills</code>、<code>~/.codex/skills</code>、<code>~/.codex/prompts</code>、<code>~/.copilot/skills</code>、<code>~/.cursor/skills</code>、<code>~/.config/opencode/skill</code>、<code>~/.gemini/commands</code> 及已安装的 Claude 插件。下方可补充其他目录（每行一个，支持 <code>~</code>）。
+      </div>
+      <textarea
+        className="input mono"
+        rows={3}
+        style={{ width: "100%", resize: "vertical", marginTop: 6 }}
+        placeholder={"~/my-skills\n/opt/team/skills"}
+        value={(s.skillDirs ?? []).join("\n")}
+        onChange={(e) => setS({ ...s, skillDirs: e.target.value.split("\n") })}
+      />
 
       <h4 className="section-title row">
         <span className="grow">打开方式</span>
