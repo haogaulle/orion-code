@@ -370,3 +370,19 @@ textarea.input { height: auto; padding: 8px 10px; resize: vertical; }
 .ctx-item:disabled { opacity: .4; cursor: default; }
 .ctx-item.danger { color: var(--red); }
 .ctx-sep { height: 1px; background: var(--line); margin: 4px 2px; }
+
+/* Composer pickers (model / access) */
+.picker { position: relative; }
+.picker-btn { display: inline-flex; align-items: center; gap: 5px; max-width: 220px; height: 26px; padding: 0 8px; border: 1px solid transparent; border-radius: 6px; background: transparent; color: var(--fg2, inherit); font-size: 12px; cursor: pointer; }
+.picker-btn:hover:not(:disabled), .picker-btn.open { background: var(--bg3); border-color: var(--line2); }
+.picker-btn:disabled { opacity: .5; cursor: default; }
+.picker-btn .ellipsis { min-width: 0; }
+.picker-btn .caret { flex: none; transform: rotate(90deg); opacity: .6; }
+.picker-menu { position: absolute; bottom: calc(100% + 6px); left: 0; z-index: 150; min-width: 220px; max-width: 320px; background: var(--bg2); border: 1px solid var(--line2); border-radius: 8px; padding: 4px; box-shadow: 0 12px 32px rgba(0,0,0,.35); }
+.picker-head { padding: 4px 10px 2px; font-size: 11px; opacity: .6; }
+.picker-item { display: flex; align-items: flex-start; gap: 6px; width: 100%; text-align: left; border: none; background: transparent; padding: 6px 10px; border-radius: 5px; cursor: pointer; font-size: 12.5px; }
+.picker-item:hover { background: var(--accent-bg); }
+.picker-item .check { flex: none; width: 13px; margin-top: 2px; color: var(--accent); }
+.picker-item .picker-text { display: flex; flex-direction: column; min-width: 0; }
+.picker-item .picker-desc { font-size: 11px; opacity: .6; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.composer-bar .stats { margin-left: 4px; }
