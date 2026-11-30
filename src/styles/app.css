@@ -337,12 +337,9 @@ textarea.input { height: auto; padding: 8px 10px; resize: vertical; }
 .cd-files-head { padding: 8px 12px 4px; font-size: 12px; color: var(--fg2); display: flex; gap: 6px; }
 
 /* workspace */
-.trees { display: grid; grid-template-columns: repeat(auto-fill, minmax(360px, 1fr)); gap: 14px; padding: 18px; overflow-y: auto; align-content: start; }
-.tree-card { border: 1px solid var(--line); border-radius: 10px; background: var(--bg2); padding: 12px 14px; display: flex; flex-direction: column; gap: 6px; }
-.tree-card-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .tree-switch { display: flex; gap: 4px; padding: 6px 10px; border-bottom: 1px solid var(--line); background: var(--bg2); overflow-x: auto; flex-shrink: 0; }
 .tree-switch button .muted { font-family: var(--mono); font-size: 11px; }
-.col.fill > .trees { flex: 1; min-height: 0; }
+.tree-switch button .badge { margin-left: 0; }
 .tree-switch button { white-space: nowrap; display: flex; align-items: center; gap: 5px; border: 1px solid transparent; background: transparent; padding: 3px 10px; border-radius: 6px; cursor: pointer; color: var(--fg2); font-size: 12px; }
 .tree-switch button.on { border-color: var(--line2); background: var(--bg); color: var(--fg); }
 

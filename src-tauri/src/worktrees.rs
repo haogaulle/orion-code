@@ -27,6 +27,8 @@ pub struct WorktreeEntry {
     pub is_repo_root: bool,
     /// The Orion workspace this worktree belongs to, if any.
     pub workspace: Option<WorkspaceRef>,
+    /// Id of the imported repo this worktree belongs to, if the repo is imported.
+    pub repo_id: Option<String>,
 }
 
 #[derive(Deserialize, Debug)]
@@ -100,6 +102,7 @@ impl Ctx {
                 exists: Path::new(&info.path).exists(),
                 is_repo_root: repo.as_ref().is_some_and(|r| same_path(&info.path, &r.path)),
                 workspace: workspace_of(&workspaces, &info.path).map(|(w, _)| WorkspaceRef { id: w.id, name: w.name }),
+                repo_id: repo.as_ref().map(|r| r.id.clone()),
                 info,
             })
             .collect();
@@ -353,6 +356,7 @@ mod tests {
         let e = l.iter().find(|e| same_path(&e.info.path, &added)).unwrap();
         assert_eq!(e.info.branch.as_deref(), Some("feat"));
         assert!(e.exists && e.workspace.is_none());
+        assert_eq!(e.repo_id.as_deref(), Some(repo.id.as_str()));
 
         // the main worktree is protected
         assert!(run(&store, &repo.path, WorktreeAction::Remove { path: repo.path.clone(), force: true, delete_branch: false }).is_err());
