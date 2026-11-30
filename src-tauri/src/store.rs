@@ -123,6 +123,12 @@ pub struct Settings {
     pub openers: Vec<Opener>,
     /// Extra folders scanned for skills / prompt commands.
     pub skill_dirs: Vec<String>,
+    /// Agent that writes AI commit messages: "" (follow `default_agent`) | "claude" | "codex".
+    pub commit_agent: String,
+    /// Model for commit messages; empty uses the CLI's default.
+    pub commit_model: String,
+    /// System prompt for commit messages; empty uses the built-in one.
+    pub commit_prompt: String,
 }
 
 impl Default for Settings {
@@ -138,6 +144,9 @@ impl Default for Settings {
             default_access: "edit".into(),
             openers: default_openers(),
             skill_dirs: vec![],
+            commit_agent: String::new(),
+            commit_model: String::new(),
+            commit_prompt: String::new(),
         }
     }
 }

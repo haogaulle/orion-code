@@ -301,3 +301,38 @@ pub async fn agent_models(app: AppHandle, agent: String, refresh: Option<bool>) 
 pub fn session_clear_files(store: S<'_>, id: String) -> Result<SessionMeta> {
     agent::clear_files(&store, &id)
 }
+
+// ---------- AI commit messages ----------
+
+/// `agent`/`model`: override the ones in Settings for this call.
+#[tauri::command]
+pub async fn commit_message_generate(app: AppHandle, task_id: String, path: String, agent: Option<String>, model: Option<String>) -> Result<String> {
+    let (agent, bin, model, prompt) = store(&app).read(|d| {
+        let s = &d.settings;
+        let agent = agent
+            .filter(|a| a == "claude" || a == "codex")
+            .or_else(|| Some(s.commit_agent.clone()).filter(|a| a == "claude" || a == "codex"))
+            .unwrap_or_else(|| if s.default_agent == "codex" { "codex".into() } else { "claude".into() });
+        let bin = if agent == "claude" { s.claude_bin.clone() } else { s.codex_bin.clone() };
+        (agent, bin, model.unwrap_or_else(|| s.commit_model.clone()), s.commit_prompt.clone())
+    });
+    agent::commitmsg::generate(agent::commitmsg::GenerateInput {
+        task_id,
+        repo: path,
+        agent: &agent,
+        bin: &bin,
+        model: Some(model),
+        system_prompt: &prompt,
+    })
+    .await
+}
+
+#[tauri::command]
+pub fn commit_message_cancel(task_id: String) -> bool {
+    agent::commitmsg::cancel(&task_id)
+}
+
+#[tauri::command]
+pub fn commit_message_default_prompt() -> &'static str {
+    agent::commitmsg::DEFAULT_PROMPT
+}

@@ -72,6 +72,12 @@ export interface Settings {
   openers: Opener[];
   /** Extra folders scanned for skills / prompt commands. */
   skillDirs: string[];
+  /** Agent for AI commit messages; "" follows `defaultAgent`. */
+  commitAgent: "" | AgentKind;
+  /** Model for AI commit messages; "" uses the CLI default. */
+  commitModel: string;
+  /** System prompt for AI commit messages; "" uses the built-in one. */
+  commitPrompt: string;
 }
 
 export interface Snapshot {

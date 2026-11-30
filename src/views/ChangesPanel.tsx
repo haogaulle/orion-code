@@ -4,7 +4,8 @@ import { run, useStore } from "../lib/store";
 import type { ChangedFile, RepoChanges, Scope, SessionMeta } from "../lib/types";
 import { baseName, normPath, relTo, STATUS_LETTER } from "../lib/util";
 import { openMenu } from "../components/ContextMenu";
-import { confirmOk, promptDialog } from "../components/Dialogs";
+import { confirmOk } from "../components/Dialogs";
+import { commitMessageDialog } from "../components/CommitDialog";
 import { showDiff } from "../components/DiffModal";
 import { Icon } from "../components/Icon";
 import { Loading } from "../components/Loading";
@@ -40,7 +41,7 @@ export function useScopeChanges(scope: Scope, pollWhile = false) {
 }
 
 export async function commitRepo(repo: RepoChanges, after: () => void) {
-  const msg = await promptDialog({ title: `提交 ${repo.name} 的全部改动`, label: `分支 ${repo.branch ?? "(detached)"} · ${repo.files.length} 个文件`, multiline: true, placeholder: "提交信息", okText: "提交" });
+  const msg = await commitMessageDialog(repo);
   if (!msg) return;
   if ((await run(() => api.gitAction(repo.path, { op: "commitAll", message: msg }), "已提交")) !== undefined) after();
 }
