@@ -301,6 +301,12 @@ textarea.input { height: auto; padding: 8px 10px; resize: vertical; }
 .branch-row { display: flex; align-items: center; gap: 6px; padding: 3px 12px 3px 16px; cursor: pointer; font-size: 12.5px; color: var(--fg2); }
 .branch-row:hover { background: var(--bg3); }
 .branch-row.current { color: var(--accent); font-weight: 600; }
+.branch-group.row { padding-right: 6px; gap: 2px; }
+.branch-group .icon-btn { width: 20px; height: 20px; }
+.wt-row .wt-name { flex-shrink: 0; max-width: 55%; }
+.wt-row .wt-branch { color: var(--fg3); font-family: var(--mono); font-size: 11px; font-weight: 400; text-align: right; }
+.wt-row.missing { opacity: .6; cursor: default; }
+.wt-viewing { gap: 6px; color: var(--fg2); }
 .wt-mark { font-size: 9px; padding: 0 3px; border-radius: 3px; border: 1px solid var(--purple); color: var(--purple); }
 .history { flex: 1; min-width: 0; display: flex; flex-direction: column; min-height: 0; }
 .history-toolbar { display: flex; align-items: center; gap: 10px; padding: 6px 12px; border-bottom: 1px solid var(--line); }

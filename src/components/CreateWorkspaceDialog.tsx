@@ -112,7 +112,7 @@ export function CreateWorkspaceDialog({ onClose, preselect, workspace }: { onClo
                   <b>{r.name}</b>
                   <span className="muted ellipsis">{disabled ? "已在工作区中" : r.path}</span>
                 </label>
-                {on && <BranchPicker repo={r} value={specs[r.id]} defaultNew={defaultBranch} onChange={(v) => setSpecs({ ...specs, [r.id]: v })} />}
+                {on && <BranchPicker path={r.path} value={specs[r.id]} defaultNew={defaultBranch} onChange={(v) => setSpecs({ ...specs, [r.id]: v })} />}
               </div>
             );
           })}

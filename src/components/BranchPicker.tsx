@@ -1,18 +1,19 @@
 import { useEffect, useState } from "react";
 import { api } from "../lib/api";
-import type { BranchList, ItemSpec, Repo } from "../lib/types";
+import type { BranchList, ItemSpec } from "../lib/types";
 
 /** Choose how a repo's worktree is created: new branch from base, or existing branch. */
-export function BranchPicker({ repo, value, onChange, defaultNew }: {
-  repo: Repo;
+export function BranchPicker({ path, value, onChange, defaultNew }: {
+  /** Any worktree of the repository. */
+  path: string;
   value: ItemSpec;
   onChange: (v: ItemSpec) => void;
   defaultNew: string;
 }) {
   const [list, setList] = useState<BranchList | null>(null);
   useEffect(() => {
-    api.gitBranches(repo.path).then(setList).catch(() => setList({ branches: [], remotes: [] }));
-  }, [repo.path]);
+    api.gitBranches(path).then(setList).catch(() => setList({ branches: [], remotes: [] }));
+  }, [path]);
 
   const locals = list?.branches.filter((b) => b.kind === "local") ?? [];
   const remotes = list?.branches.filter((b) => b.kind === "remote") ?? [];
