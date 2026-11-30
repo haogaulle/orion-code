@@ -6,11 +6,12 @@ import { errMsg, STATUS_LETTER, baseName } from "../lib/util";
 import { DiffView } from "../components/DiffView";
 import { openMenu } from "../components/ContextMenu";
 import { Icon } from "../components/Icon";
+import { Loading, ProgressBar } from "../components/Loading";
 import { commitRepo, discardFiles, useScopeChanges } from "./ChangesPanel";
 
 /** Full-page working-tree changes with inline diff, for a repo or workspace. */
 export function ChangesView({ scope }: { scope: Scope }) {
-  const { changes, reload } = useScopeChanges(scope);
+  const { changes, loading, reload } = useScopeChanges(scope);
   const [sel, setSel] = useState<{ repo: string; file: string } | null>(null);
   const [diff, setDiff] = useState<string | null>(null);
   const [err, setErr] = useState("");
@@ -32,10 +33,11 @@ export function ChangesView({ scope }: { scope: Scope }) {
       <div className="changes-list">
         <div className="panel-tabs">
           <span className="grow">工作区改动</span>
-          <button className="icon-btn" title="刷新" onClick={reload}><Icon name="refresh" size={13} /></button>
+          <button className={`icon-btn ${loading ? "spinning" : ""}`} title="刷新" onClick={reload}><Icon name="refresh" size={13} /></button>
         </div>
+        <ProgressBar active={loading && changes !== null} />
         <div className="panel-body">
-          {changes === null && <div className="empty">加载中…</div>}
+          {changes === null && <Loading />}
           {changes?.map((repo) => (
             <div key={repo.path} className="repo-group">
               <div className="repo-group-head">
@@ -72,7 +74,7 @@ export function ChangesView({ scope }: { scope: Scope }) {
         </div>
       </div>
       <div className="changes-diff">
-        {!sel ? <div className="empty">选择文件查看差异</div> : err ? <div className="error-box">{err}</div> : diff === null ? <div className="empty">加载中…</div> : (
+        {!sel ? <div className="empty">选择文件查看差异</div> : err ? <div className="error-box">{err}</div> : diff === null ? <Loading text="加载差异" /> : (
           <>
             <div className="diff-title mono">{sel.file}</div>
             <DiffView diff={diff} />

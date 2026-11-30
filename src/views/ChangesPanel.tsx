@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../lib/api";
 import { run, useStore } from "../lib/store";
 import type { ChangedFile, RepoChanges, Scope, SessionMeta } from "../lib/types";
@@ -7,13 +7,24 @@ import { openMenu } from "../components/ContextMenu";
 import { confirmOk, promptDialog } from "../components/Dialogs";
 import { showDiff } from "../components/DiffModal";
 import { Icon } from "../components/Icon";
+import { Loading } from "../components/Loading";
 
 export function useScopeChanges(scope: Scope, pollWhile = false) {
   const gitTick = useStore((s) => s.gitTick);
   const [changes, setChanges] = useState<RepoChanges[] | null>(null);
+  const [loading, setLoading] = useState(false);
+  const seq = useRef(0);
   const load = useCallback(() => {
-    api.scopeChanges(scope).then(setChanges).catch(() => setChanges([]));
+    const id = ++seq.current;
+    setLoading(true);
+    api
+      .scopeChanges(scope)
+      .then((c) => id === seq.current && setChanges(c))
+      .catch(() => id === seq.current && setChanges([]))
+      .finally(() => id === seq.current && setLoading(false));
   }, [scope.kind, scope.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  // A different scope's list must not be shown while the new one loads.
+  useEffect(() => setChanges(null), [scope.kind, scope.id]);
   useEffect(load, [load, gitTick]);
   useEffect(() => {
     if (!pollWhile) return;
@@ -25,7 +36,7 @@ export function useScopeChanges(scope: Scope, pollWhile = false) {
     window.addEventListener("focus", onFocus);
     return () => window.removeEventListener("focus", onFocus);
   }, [load]);
-  return { changes, reload: load };
+  return { changes, loading, reload: load };
 }
 
 export async function commitRepo(repo: RepoChanges, after: () => void) {
@@ -72,7 +83,7 @@ export function FileRow({ f, repoPath, onChanged, dim }: { f: ChangedFile; repoP
 export function ChangesPanel({ scope, session }: { scope: Scope; session?: SessionMeta }) {
   const [tab, setTab] = useState<"session" | "all">("session");
   const running = session?.status === "running";
-  const { changes, reload } = useScopeChanges(scope, running);
+  const { changes, loading, reload } = useScopeChanges(scope, running);
 
   useEffect(() => {
     reload();
@@ -104,10 +115,10 @@ export function ChangesPanel({ scope, session }: { scope: Scope; session?: Sessi
         <button className={tab === "session" ? "on" : ""} onClick={() => setTab("session")}>本会话 <span className="count">{sessionCount}</span></button>
         <button className={tab === "all" ? "on" : ""} onClick={() => setTab("all")}>全部改动 <span className="count">{total}</span></button>
         <div className="grow" />
-        <button className="icon-btn" title="刷新" onClick={reload}><Icon name="refresh" size={13} /></button>
+        <button className={`icon-btn ${loading && !running ? "spinning" : ""}`} title="刷新" onClick={reload}><Icon name="refresh" size={13} /></button>
       </div>
       <div className="panel-body">
-        {changes === null && <div className="empty">加载中…</div>}
+        {changes === null && <Loading />}
         {changes && tab === "session" && (
           <>
             {!session && <div className="empty">选择一个会话</div>}

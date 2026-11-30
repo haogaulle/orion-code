@@ -3,6 +3,7 @@ import { create } from "zustand";
 import { api } from "../lib/api";
 import { errMsg } from "../lib/util";
 import { DiffView } from "./DiffView";
+import { Loading } from "./Loading";
 import { Modal } from "./Modal";
 
 type Req = { repo: string; file: string; hash?: string };
@@ -29,7 +30,7 @@ export function DiffModalHost() {
   return (
     <Modal title={<span className="mono">{req.file}{req.hash && <span className="muted"> @ {req.hash.slice(0, 8)}</span>}</span>} width="min(1200px, 92vw)" onClose={() => set(null)}>
       <div className="diff-modal-body">
-        {err ? <div className="error-box">{err}</div> : diff === null ? <div className="empty">加载中…</div> : <DiffView diff={diff} />}
+        {err ? <div className="error-box">{err}</div> : diff === null ? <Loading text="加载差异" /> : <DiffView diff={diff} />}
       </div>
     </Modal>
   );

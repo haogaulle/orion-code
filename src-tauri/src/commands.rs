@@ -229,9 +229,11 @@ pub fn session_create(store: S<'_>, input: agent::CreateSession) -> Result<Sessi
     agent::create(&store, input)
 }
 
+/// Async + blocking pool: reading a long transcript from disk must not stall
+/// the UI thread (sync commands run on the main thread).
 #[tauri::command]
-pub fn session_detail(store: S<'_>, id: String) -> Result<agent::SessionDetail> {
-    agent::detail(&store, &id)
+pub async fn session_detail(app: AppHandle, id: String) -> Result<agent::SessionDetail> {
+    blocking(move || agent::detail(&store(&app), &id)).await
 }
 
 #[tauri::command]
