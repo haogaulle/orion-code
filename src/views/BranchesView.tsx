@@ -64,6 +64,26 @@ export function BranchesView({ path: initialPath }: { path: string }) {
   const [selected, setSelected] = useState<Commit | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [branchFilter, setBranchFilter] = useState("");
+  // Remote and tag groups start collapsed; the expanded set ("remote:<name>", "tags") is remembered across sessions.
+  const [openGroups, setOpenGroups] = useState<Set<string>>(() => {
+    try {
+      return new Set(JSON.parse(localStorage.getItem("branches.openGroups") ?? "[]"));
+    } catch {
+      return new Set();
+    }
+  });
+  const groupOpen = (k: string) => !!branchFilter || openGroups.has(k);
+  const toggleGroup = (k: string) => {
+    const next = new Set(openGroups);
+    if (next.has(k)) next.delete(k);
+    else next.add(k);
+    setOpenGroups(next);
+    try {
+      localStorage.setItem("branches.openGroups", JSON.stringify([...next]));
+    } catch {
+      /* ignore */
+    }
+  };
   const [wtDialog, setWtDialog] = useState<WorktreePreset | null>(null);
   const [adopting, setAdopting] = useState<WorktreeEntry | null>(null);
   const openers = useStore((s) => s.settings?.openers ?? []);
@@ -458,14 +478,20 @@ export function BranchesView({ path: initialPath }: { path: string }) {
           {grouped.local.map((b) => branchRow(b, localMenu))}
           {grouped.remotes.map(([remote, list]) => (
             <div key={remote}>
-              <div className="branch-group">远程 · {remote} <span className="muted">{list.length}</span></div>
-              {list.map((b) => branchRow(b, remoteMenu))}
+              <div className="branch-group row toggle" onClick={() => toggleGroup(`remote:${remote}`)}>
+                <Icon name="chevron" size={10} className={`caret ${groupOpen(`remote:${remote}`) ? "open" : ""}`} />
+                <span className="grow">远程 · {remote} <span className="muted">{list.length}</span></span>
+              </div>
+              {groupOpen(`remote:${remote}`) && list.map((b) => branchRow(b, remoteMenu))}
             </div>
           ))}
           {grouped.tags.length > 0 && (
             <>
-              <div className="branch-group">标签 <span className="muted">{grouped.tags.length}</span></div>
-              {grouped.tags.map((b) => branchRow(b, tagMenu))}
+              <div className="branch-group row toggle" onClick={() => toggleGroup("tags")}>
+                <Icon name="chevron" size={10} className={`caret ${groupOpen("tags") ? "open" : ""}`} />
+                <span className="grow">标签 <span className="muted">{grouped.tags.length}</span></span>
+              </div>
+              {groupOpen("tags") && grouped.tags.map((b) => branchRow(b, tagMenu))}
             </>
           )}
         </div>

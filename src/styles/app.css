@@ -422,18 +422,7 @@ textarea.input { height: auto; padding: 8px 10px; resize: vertical; }
 @media (prefers-reduced-motion: reduce) {
   .sk, .progress-bar::before, .spinner, .icon-btn.spinning svg { animation-duration: 2.4s; }
 }
-
-/* Branch dropdown with collapsible remote groups */
-.branch-select { position: relative; min-width: 140px; }
-.branch-select.grow { flex: 1; min-width: 0; }
-.branch-select-btn { display: flex; align-items: center; gap: 6px; width: 100%; cursor: pointer; text-align: left; color: inherit; }
-.branch-select-btn .ellipsis { flex: 1; min-width: 0; }
-.branch-select-btn .caret { flex: none; transform: rotate(90deg); opacity: .6; }
-.branch-select-btn.open { border-color: var(--accent); }
-.branch-select-menu { position: fixed; top: auto; bottom: auto; max-width: none; display: flex; flex-direction: column; }
-.branch-select-menu .picker-list { max-height: none; flex: 1; min-height: 0; }
-.branch-select-group { display: flex; align-items: center; gap: 6px; width: 100%; border: none; background: transparent; padding: 6px 8px; margin-top: 2px; border-radius: 5px; cursor: pointer; font-size: 11px; font-weight: 600; color: var(--fg3); letter-spacing: .04em; text-align: left; }
-.branch-select-group:hover:not(:disabled) { background: var(--bg3); }
-.branch-select-group:disabled { cursor: default; }
-.branch-select-group .caret { flex: none; transition: transform .12s; }
-.branch-select-group .caret.open { transform: rotate(90deg); }
+.branch-group.toggle { display: flex; align-items: center; gap: 4px; padding-left: 6px; cursor: pointer; user-select: none; }
+.branch-group.toggle:hover { color: var(--fg2); }
+.branch-group.toggle .caret { flex: none; transition: transform .12s; }
+.branch-group.toggle .caret.open { transform: rotate(90deg); }
