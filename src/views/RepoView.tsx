@@ -10,10 +10,9 @@ import { OpenWith } from "../components/OpenWith";
 import { BranchesView } from "./BranchesView";
 import { ChangesView } from "./ChangesView";
 import { SessionsView } from "./SessionsView";
-import { WorktreesView } from "./WorktreesView";
-import { baseName } from "../lib/util";
 
-export type Tab = "sessions" | "trees" | "history" | "changes";
+export type Tab = "sessions" | "history" | "changes";
+const TABS: Tab[] = ["sessions", "history", "changes"];
 
 export function TabBar({ tab, setTab, tabs }: { tab: string; setTab: (t: any) => void; tabs: [string, string, string, number?][] }) {
   return (
@@ -43,11 +42,12 @@ export function useOverview(path: string) {
 }
 
 export function RepoView({ repo }: { repo: Repo }) {
-  const [tab, setTab] = useState<Tab>(() => (localStorage.getItem(`tab.repo.${repo.id}`) as Tab) || "sessions");
+  const [tab, setTab] = useState<Tab>(() => {
+    const saved = localStorage.getItem(`tab.repo.${repo.id}`) as Tab;
+    return TABS.includes(saved) ? saved : "sessions";
+  });
   const [wsDialog, setWsDialog] = useState(false);
-  const [treePath, setTreePath] = useState(repo.path);
   const o = useOverview(repo.path);
-  const trees = (o?.worktrees ?? []).filter((w) => !w.prunable && !w.bare);
   const { refresh, select } = useStore();
   const sessions = useStore((s) => s.sessions.filter((x) => x.scope.kind === "repo" && x.scope.id === repo.id).length);
 
@@ -58,10 +58,6 @@ export function RepoView({ repo }: { repo: Repo }) {
       /* ignore */
     }
   }, [tab, repo.id]);
-  useEffect(() => {
-    if (o && treePath !== repo.path && !trees.some((w) => w.path === treePath)) setTreePath(repo.path);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [o, treePath, repo.path]);
 
   const remove = async () => {
     if (!(await confirmOk({ title: "移除仓库", message: `从 Orion Code 中移除「${repo.name}」？\n不会删除磁盘上的文件，但会删除该仓库下的会话记录。`, danger: true, okText: "移除" }))) return;
@@ -94,25 +90,10 @@ export function RepoView({ repo }: { repo: Repo }) {
           <button className="icon-btn" onClick={(e) => openMenu(e, [{ label: "移除仓库", danger: true, onClick: remove }])}><Icon name="more" size={16} /></button>
         </div>
       </header>
-      <TabBar tab={tab} setTab={setTab} tabs={[["sessions", "AI 会话", "chat", sessions], ["trees", "工作树", "branch", o?.worktrees.length], ["history", "分支与历史", "history"], ["changes", "改动", "file", o?.changes]]} />
+      <TabBar tab={tab} setTab={setTab} tabs={[["sessions", "AI 会话", "chat", sessions], ["history", "分支与历史", "history"], ["changes", "改动", "file", o?.changes]]} />
       <div className="view-body">
         {tab === "sessions" && <SessionsView scope={{ kind: "repo", id: repo.id }} />}
-        {tab === "trees" && <WorktreesView repo={repo} onHistory={(p) => { setTreePath(p); setTab("history"); }} />}
-        {tab === "history" && (
-          <div className="col fill">
-            {trees.length > 1 && (
-              <div className="tree-switch" title="切换要查看的工作树">
-                {trees.map((w) => (
-                  <button key={w.path} className={treePath === w.path ? "on" : ""} title={w.path} onClick={() => setTreePath(w.path)}>
-                    <Icon name={w.path === repo.path ? "repo" : "branch"} size={13} /> {w.path === repo.path ? repo.name : baseName(w.path)}
-                    <span className="muted">{w.branch ?? "detached"}</span>
-                  </button>
-                ))}
-              </div>
-            )}
-            <BranchesView key={treePath} path={treePath} />
-          </div>
-        )}
+        {tab === "history" && <BranchesView path={repo.path} />}
         {tab === "changes" && <ChangesView scope={{ kind: "repo", id: repo.id }} />}
       </div>
       {wsDialog && <CreateWorkspaceDialog preselect={[repo.id]} onClose={() => setWsDialog(false)} />}

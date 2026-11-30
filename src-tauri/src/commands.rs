@@ -111,21 +111,21 @@ pub fn workspace_rename(store: S<'_>, id: String, name: String) -> Result<Worksp
     })
 }
 
-// ---------- worktrees of a repo ----------
+// ---------- worktrees of a repo (`path`: any worktree of it) ----------
 
 #[tauri::command]
-pub async fn worktree_list(app: AppHandle, repo_id: String) -> Result<Vec<worktrees::WorktreeEntry>> {
-    blocking(move || worktrees::list(&store(&app), &repo_id)).await
+pub async fn worktree_list(app: AppHandle, path: String) -> Result<Vec<worktrees::WorktreeEntry>> {
+    blocking(move || worktrees::list(&store(&app), &path)).await
 }
 
 #[tauri::command]
-pub async fn worktree_add(app: AppHandle, repo_id: String, input: worktrees::AddWorktree) -> Result<String> {
-    blocking(move || worktrees::add(&store(&app), &repo_id, input)).await
+pub async fn worktree_add(app: AppHandle, path: String, input: worktrees::AddWorktree) -> Result<String> {
+    blocking(move || worktrees::add(&store(&app), &path, input)).await
 }
 
 #[tauri::command]
-pub async fn worktree_action(app: AppHandle, repo_id: String, action: worktrees::WorktreeAction) -> Result<String> {
-    blocking(move || worktrees::run(&store(&app), &repo_id, action)).await
+pub async fn worktree_action(app: AppHandle, path: String, action: worktrees::WorktreeAction) -> Result<worktrees::ActionResult> {
+    blocking(move || worktrees::run(&store(&app), &path, action)).await
 }
 
 // ---------- open with ----------

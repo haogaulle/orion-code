@@ -61,8 +61,60 @@ fn same_path(a: &str, b: &str) -> bool {
     crate::proc::norm(a) == crate::proc::norm(b) || path_key(a) == path_key(b)
 }
 
-fn find_repo(store: &Store, repo_id: &str) -> Result<Repo> {
-    Ok(store.read(|d| d.repos.iter().find(|r| r.id == repo_id).cloned()).ok_or("仓库不存在")?)
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct ActionResult {
+    pub message: String,
+    /// New location of the worktree the action was about (move / adopt).
+    pub path: Option<String>,
+}
+
+fn done(message: impl Into<String>) -> Result<ActionResult> {
+    Ok(ActionResult { message: message.into(), path: None })
+}
+
+/// The repository that `path` (any of its worktrees) belongs to.
+struct Ctx {
+    /// Where to run management commands: the main worktree, so the
+    /// worktree being acted on is never the current directory.
+    root: PathBuf,
+    /// The imported repo record, if this repository was imported.
+    repo: Option<Repo>,
+    entries: Vec<WorktreeEntry>,
+}
+
+impl Ctx {
+    fn load(store: &Store, path: &str) -> Result<Ctx> {
+        let p = Path::new(path);
+        if !p.exists() {
+            bail!("目录不存在: {path}");
+        }
+        let infos = git::worktrees(p)?;
+        let (repos, workspaces) = store.read(|d| (d.repos.clone(), d.workspaces.clone()));
+        let repo = repos.into_iter().find(|r| infos.iter().any(|i| same_path(&i.path, &r.path)));
+        let root = infos.first().map(|m| PathBuf::from(&m.path)).filter(|m| m.exists()).unwrap_or_else(|| p.to_path_buf());
+        let entries = infos
+            .into_iter()
+            .map(|info| WorktreeEntry {
+                short_head: info.head.as_ref().map(|h| h.chars().take(8).collect()),
+                exists: Path::new(&info.path).exists(),
+                is_repo_root: repo.as_ref().is_some_and(|r| same_path(&info.path, &r.path)),
+                workspace: workspace_of(&workspaces, &info.path).map(|(w, _)| WorkspaceRef { id: w.id, name: w.name }),
+                info,
+            })
+            .collect();
+        Ok(Ctx { root, repo, entries })
+    }
+
+    fn entry(&self, path: &str) -> Result<WorktreeEntry> {
+        Ok(self.entries.iter().find(|e| same_path(&e.info.path, path)).cloned().ok_or("工作树不存在")?)
+    }
+
+    fn label(&self) -> String {
+        self.repo.as_ref().map(|r| r.name.clone()).unwrap_or_else(|| {
+            Path::new(&self.root).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+        })
+    }
 }
 
 fn workspace_of(workspaces: &[Workspace], path: &str) -> Option<(Workspace, WorkspaceItem)> {
@@ -103,27 +155,9 @@ pub fn git_add(repo_path: &Path, label: &str, wt_path: &Path, branch: &str, crea
     }
 }
 
-pub fn list(store: &Store, repo_id: &str) -> Result<Vec<WorktreeEntry>> {
-    let repo = find_repo(store, repo_id)?;
-    let workspaces = store.read(|d| d.workspaces.clone());
-    let infos = git::worktrees(Path::new(&repo.path))?;
-    Ok(infos
-        .into_iter()
-        .map(|info| {
-            let workspace = workspace_of(&workspaces, &info.path).map(|(w, _)| WorkspaceRef { id: w.id, name: w.name });
-            WorktreeEntry {
-                short_head: info.head.as_ref().map(|h| h.chars().take(8).collect()),
-                exists: Path::new(&info.path).exists(),
-                is_repo_root: same_path(&info.path, &repo.path),
-                workspace,
-                info,
-            }
-        })
-        .collect())
-}
-
-fn entry(store: &Store, repo_id: &str, path: &str) -> Result<WorktreeEntry> {
-    Ok(list(store, repo_id)?.into_iter().find(|e| same_path(&e.info.path, path)).ok_or("工作树不存在")?)
+/// All worktrees of the repository containing `path`.
+pub fn list(store: &Store, path: &str) -> Result<Vec<WorktreeEntry>> {
+    Ok(Ctx::load(store, path)?.entries)
 }
 
 fn check_target(path: &str) -> Result<PathBuf> {
@@ -141,19 +175,20 @@ fn check_target(path: &str) -> Result<PathBuf> {
 }
 
 /// Add a standalone worktree (not part of any workspace). Returns its path.
-pub fn add(store: &Store, repo_id: &str, input: AddWorktree) -> Result<String> {
-    let repo = find_repo(store, repo_id)?;
+pub fn add(store: &Store, path: &str, input: AddWorktree) -> Result<String> {
+    let c = Ctx::load(store, path)?;
     let target = check_target(&input.path)?;
-    git_add(Path::new(&repo.path), &repo.name, &target, &input.branch, input.create_branch, input.base.as_deref())?;
+    git_add(&c.root, &c.label(), &target, &input.branch, input.create_branch, input.base.as_deref())?;
     Ok(crate::proc::norm(&target))
 }
 
-pub fn run(store: &Store, repo_id: &str, action: WorktreeAction) -> Result<String> {
-    let repo = find_repo(store, repo_id)?;
-    let rp = PathBuf::from(&repo.path);
+/// Run `action` on the repository containing `repo_path` (any of its worktrees).
+pub fn run(store: &Store, repo_path: &str, action: WorktreeAction) -> Result<ActionResult> {
+    let c = Ctx::load(store, repo_path)?;
+    let rp = c.root.clone();
     match action {
         WorktreeAction::Remove { path, force, delete_branch } => {
-            let e = entry(store, repo_id, &path)?;
+            let e = c.entry(&path)?;
             if e.info.is_main {
                 bail!("不能删除主工作树");
             }
@@ -193,10 +228,10 @@ pub fn run(store: &Store, repo_id: &str, action: WorktreeAction) -> Result<Strin
                     Err(err) => msg = format!("工作树已删除，但分支 {b} 未删除：{err}"),
                 }
             }
-            Ok(msg)
+            done(msg)
         }
         WorktreeAction::Lock { path, reason } => {
-            let e = entry(store, repo_id, &path)?;
+            let e = c.entry(&path)?;
             if e.info.is_main {
                 bail!("主工作树无需锁定");
             }
@@ -207,15 +242,15 @@ pub fn run(store: &Store, repo_id: &str, action: WorktreeAction) -> Result<Strin
             }
             args.push(&e.info.path);
             git::git(&rp, &args)?;
-            Ok("已锁定".into())
+            done("已锁定")
         }
         WorktreeAction::Unlock { path } => {
-            let e = entry(store, repo_id, &path)?;
+            let e = c.entry(&path)?;
             git::git(&rp, &["worktree", "unlock", &e.info.path])?;
-            Ok("已解锁".into())
+            done("已解锁")
         }
         WorktreeAction::Move { path, new_path } => {
-            let e = entry(store, repo_id, &path)?;
+            let e = c.entry(&path)?;
             if e.info.is_main || e.is_repo_root {
                 bail!("不能移动主工作树或仓库自身所在的目录");
             }
@@ -231,20 +266,21 @@ pub fn run(store: &Store, repo_id: &str, action: WorktreeAction) -> Result<Strin
                 std::fs::create_dir_all(parent)?;
             }
             git::git(&rp, &["worktree", "move", &e.info.path, &target.to_string_lossy()])?;
-            Ok(format!("已移动到 {}", crate::proc::norm(&target)))
+            let to = crate::proc::norm(&target);
+            Ok(ActionResult { message: format!("已移动到 {to}"), path: Some(to) })
         }
         WorktreeAction::Prune => {
             let before = git::worktrees(&rp)?.len();
             git::git(&rp, &["worktree", "prune"])?;
             let removed = before.saturating_sub(git::worktrees(&rp)?.len());
-            Ok(if removed == 0 { "没有需要清理的工作树".into() } else { format!("已清理 {removed} 个失效工作树") })
+            done(if removed == 0 { "没有需要清理的工作树".into() } else { format!("已清理 {removed} 个失效工作树") })
         }
         WorktreeAction::Repair => {
             git::git(&rp, &["worktree", "repair"])?;
-            Ok("工作树链接已修复".into())
+            done("工作树链接已修复")
         }
         WorktreeAction::AdoptToWorkspace { path, workspace_id } => {
-            let e = entry(store, repo_id, &path)?;
+            let e = c.entry(&path)?;
             if e.info.is_main || e.is_repo_root {
                 bail!("不能把主工作树或仓库自身所在的目录移入工作区");
             }
@@ -257,6 +293,7 @@ pub fn run(store: &Store, repo_id: &str, action: WorktreeAction) -> Result<Strin
             if e.info.locked {
                 bail!("工作树已锁定，请先解锁");
             }
+            let repo = c.repo.clone().ok_or("该仓库尚未导入 Orion Code，无法移入工作区")?;
             let ws = store.read(|d| d.workspaces.iter().find(|w| w.id == workspace_id).cloned()).ok_or("工作区不存在")?;
             let ws_path = Path::new(&ws.path);
             std::fs::create_dir_all(ws_path)?;
@@ -265,9 +302,10 @@ pub fn run(store: &Store, repo_id: &str, action: WorktreeAction) -> Result<Strin
             let dest = ws_path.join(&folder);
             git::git(&rp, &["worktree", "move", &e.info.path, &dest.to_string_lossy()])?;
             let branch = git::current_branch(&dest).or(e.short_head.clone()).unwrap_or_else(|| "HEAD".into());
-            let item = WorkspaceItem { repo_id: repo.id, name: folder, path: crate::proc::norm(&dest), branch, base: None, created_branch: false };
+            let to = crate::proc::norm(&dest);
+            let item = WorkspaceItem { repo_id: repo.id, name: folder, path: to.clone(), branch, base: None, created_branch: false };
             workspace::push_item(store, &ws.id, item)?;
-            Ok(format!("已移入工作区「{}」", ws.name))
+            Ok(ActionResult { message: format!("已移入工作区「{}」", ws.name), path: Some(to) })
         }
     }
 }
@@ -308,8 +346,8 @@ mod tests {
         let wt = root.join("app-feat");
 
         // add with a new branch
-        let added = add(&store, &repo.id, AddWorktree { path: p(&wt), branch: "feat".into(), create_branch: true, base: Some("main".into()) }).unwrap();
-        let l = list(&store, &repo.id).unwrap();
+        let added = add(&store, &repo.path, AddWorktree { path: p(&wt), branch: "feat".into(), create_branch: true, base: Some("main".into()) }).unwrap();
+        let l = list(&store, &repo.path).unwrap();
         assert_eq!(l.len(), 2);
         assert!(l[0].info.is_main && l[0].is_repo_root);
         let e = l.iter().find(|e| same_path(&e.info.path, &added)).unwrap();
@@ -317,18 +355,21 @@ mod tests {
         assert!(e.exists && e.workspace.is_none());
 
         // the main worktree is protected
-        assert!(run(&store, &repo.id, WorktreeAction::Remove { path: repo.path.clone(), force: true, delete_branch: false }).is_err());
+        assert!(run(&store, &repo.path, WorktreeAction::Remove { path: repo.path.clone(), force: true, delete_branch: false }).is_err());
 
         // lock / locked removal refused / unlock
-        run(&store, &repo.id, WorktreeAction::Lock { path: added.clone(), reason: Some("wip".into()) }).unwrap();
-        let e = entry(&store, &repo.id, &added).unwrap();
+        run(&store, &repo.path, WorktreeAction::Lock { path: added.clone(), reason: Some("wip".into()) }).unwrap();
+        let e = Ctx::load(&store, &repo.path).unwrap().entry(&added).unwrap();
         assert!(e.info.locked && e.info.lock_reason.as_deref() == Some("wip"));
-        assert!(run(&store, &repo.id, WorktreeAction::Remove { path: added.clone(), force: false, delete_branch: false }).is_err());
-        run(&store, &repo.id, WorktreeAction::Unlock { path: added.clone() }).unwrap();
+        assert!(run(&store, &repo.path, WorktreeAction::Remove { path: added.clone(), force: false, delete_branch: false }).is_err());
+        run(&store, &repo.path, WorktreeAction::Unlock { path: added.clone() }).unwrap();
 
         // move
         let moved = root.join("elsewhere").join("feat");
-        run(&store, &repo.id, WorktreeAction::Move { path: added.clone(), new_path: p(&moved) }).unwrap();
+        let r = run(&store, &repo.path, WorktreeAction::Move { path: added.clone(), new_path: p(&moved) }).unwrap();
+        assert_eq!(r.path.as_deref(), Some(p(&moved).as_str()));
+        // commands also work when invoked from a linked worktree
+        assert_eq!(list(&store, &p(&moved)).unwrap().len(), 2);
         assert!(moved.join(".git").exists() && !wt.exists());
 
         // adopt into a workspace, which moves it into the workspace folder
@@ -339,34 +380,34 @@ mod tests {
             Ok(())
         })
         .unwrap();
-        run(&store, &repo.id, WorktreeAction::AdoptToWorkspace { path: p(&moved), workspace_id: ws.id.clone() }).unwrap();
+        run(&store, &repo.path, WorktreeAction::AdoptToWorkspace { path: p(&moved), workspace_id: ws.id.clone() }).unwrap();
         let item = store.read(|d| d.workspaces[0].items[0].clone());
         assert_eq!(item.name, "app");
         assert_eq!(item.branch, "feat");
         assert!(!item.created_branch);
         assert!(ws_dir.join("app").join(".git").exists());
         assert!(ws_dir.join("AGENTS.md").exists());
-        let e = entry(&store, &repo.id, &item.path).unwrap();
+        let e = Ctx::load(&store, &repo.path).unwrap().entry(&item.path).unwrap();
         assert_eq!(e.workspace.as_ref().map(|w| w.id.as_str()), Some(ws.id.as_str()));
         // workspace members can't be moved from the repo view
-        assert!(run(&store, &repo.id, WorktreeAction::Move { path: item.path.clone(), new_path: p(&root.join("x")) }).is_err());
+        assert!(run(&store, &repo.path, WorktreeAction::Move { path: item.path.clone(), new_path: p(&root.join("x")) }).is_err());
 
         // remove with branch deletion also drops the workspace item
-        let msg = run(&store, &repo.id, WorktreeAction::Remove { path: item.path.clone(), force: false, delete_branch: true }).unwrap();
-        assert!(msg.contains("feat"), "{msg}");
+        let msg = run(&store, &repo.path, WorktreeAction::Remove { path: item.path.clone(), force: false, delete_branch: true }).unwrap();
+        assert!(msg.message.contains("feat"), "{}", msg.message);
         assert!(store.read(|d| d.workspaces[0].items.is_empty()));
         assert!(!git::git_ok(Path::new(&repo.path), &["show-ref", "--verify", "--quiet", "refs/heads/feat"]));
-        assert_eq!(list(&store, &repo.id).unwrap().len(), 1);
+        assert_eq!(list(&store, &repo.path).unwrap().len(), 1);
 
         // prune a worktree whose directory was deleted by hand
         let gone = root.join("gone");
-        add(&store, &repo.id, AddWorktree { path: p(&gone), branch: "main".into(), create_branch: false, base: None }).unwrap_err(); // main is checked out
-        add(&store, &repo.id, AddWorktree { path: p(&gone), branch: "tmp".into(), create_branch: true, base: None }).unwrap();
+        add(&store, &repo.path, AddWorktree { path: p(&gone), branch: "main".into(), create_branch: false, base: None }).unwrap_err(); // main is checked out
+        add(&store, &repo.path, AddWorktree { path: p(&gone), branch: "tmp".into(), create_branch: true, base: None }).unwrap();
         std::fs::remove_dir_all(&gone).unwrap();
-        let l = list(&store, &repo.id).unwrap();
+        let l = list(&store, &repo.path).unwrap();
         assert!(l.iter().any(|e| !e.exists && e.info.prunable));
-        assert_eq!(run(&store, &repo.id, WorktreeAction::Prune).unwrap(), "已清理 1 个失效工作树");
-        assert_eq!(list(&store, &repo.id).unwrap().len(), 1);
+        assert_eq!(run(&store, &repo.path, WorktreeAction::Prune).unwrap().message, "已清理 1 个失效工作树");
+        assert_eq!(list(&store, &repo.path).unwrap().len(), 1);
 
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -375,12 +416,12 @@ mod tests {
     fn rejects_non_empty_or_relative_targets() {
         let (root, store, repo) = setup();
         let spec = |path: String| AddWorktree { path, branch: "x".into(), create_branch: true, base: None };
-        assert!(add(&store, &repo.id, spec("relative/dir".into())).is_err());
-        assert!(add(&store, &repo.id, spec(repo.path.clone())).is_err());
+        assert!(add(&store, &repo.path, spec("relative/dir".into())).is_err());
+        assert!(add(&store, &repo.path, spec(repo.path.clone())).is_err());
         // an empty existing dir is fine
         let empty = root.join("empty");
         std::fs::create_dir_all(&empty).unwrap();
-        add(&store, &repo.id, spec(p(&empty))).unwrap();
+        add(&store, &repo.path, spec(p(&empty))).unwrap();
         let _ = std::fs::remove_dir_all(&root);
     }
 }
