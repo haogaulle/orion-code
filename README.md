@@ -8,6 +8,7 @@
 |---|---|
 | 仓库导入 | 选择本地目录（非 Git 目录可一键 `git init`），或通过 Git 链接克隆（实时显示进度） |
 | 工作区 | 从一个或多个仓库各拉出一个 `git worktree` 放到同一文件夹下；每个仓库可「新建分支（基于任意分支）」或「检出已有/远程分支」。自动生成 `.code-workspace`（VS Code 多根工作区）和 `AGENTS.md`/`CLAUDE.md`（向 Agent 说明目录结构） |
+| 工作树管理 | 仓库页「工作树」标签列出该仓库的全部 `git worktree`（包括在应用外创建的）：分支/HEAD、改动数、ahead/behind、锁定与失效状态、所属工作区；支持新建（新分支/已有分支/远程分支）、删除（可强制、可同时删分支）、锁定/解锁、移动、移入工作区、`prune` 清理失效记录、`repair` 修复链接；「分支与历史」可切换查看任一工作树 |
 | 打开方式 | 仓库、工作区、单个工作树都可用 VS Code / ChatGPT / 资源管理器打开；打开方式在「设置」中可自定义（程序 + 参数，`{path}` 占位） |
 | 分支管理 | 本地/远程分支与标签列表、ahead/behind、检出、新建、重命名、删除、合并、变基、推送/强推、抓取、拉取、stash；合并/变基冲突状态提示与中止 |
 | 提交历史 | Rust 端计算提交图谱车道布局，前端虚拟滚动渲染（可流畅浏览数万提交），支持全部分支/当前分支、提交信息搜索；提交详情含文件列表与差异；右键支持 cherry-pick、revert、reset、打标签、在此建分支 |
@@ -50,7 +51,8 @@ src-tauri/src
 ├── lib.rs / commands.rs     Tauri 命令
 ├── store.rs                 状态持久化（应用数据目录 state.json + sessions/*.jsonl）
 ├── proc.rs                  进程/PATH 处理（Windows 不弹黑框）
-├── repos.rs / workspace.rs  仓库导入克隆、工作区与 worktree 管理
+├── repos.rs / workspace.rs  仓库导入克隆、工作区
+├── worktrees.rs             仓库已有工作树的管理（列表、新建、删除、锁定、移动、清理、移入工作区）
 ├── open.rs                  外部程序打开
 ├── git/                     git CLI 封装：status、branches(操作)、log + graph(车道布局)、diff
 └── agent/                   会话管理与 Claude / Codex 流式输出解析

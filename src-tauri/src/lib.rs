@@ -7,6 +7,7 @@ mod proc;
 mod repos;
 mod store;
 mod workspace;
+mod worktrees;
 
 use std::sync::Arc;
 use tauri::Manager;
@@ -39,6 +40,9 @@ pub fn run() {
             commands::workspace_remove_item,
             commands::workspace_delete,
             commands::workspace_rename,
+            commands::worktree_list,
+            commands::worktree_add,
+            commands::worktree_action,
             commands::open_path,
             commands::git_branches,
             commands::git_log,

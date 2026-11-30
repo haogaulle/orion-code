@@ -68,38 +68,79 @@ pub fn origin_url(path: &Path) -> Option<String> {
     git(path, &["remote", "get-url", "origin"]).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
 }
 
-#[derive(serde::Serialize, Clone, Debug)]
+#[derive(serde::Serialize, Clone, Debug, Default, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct WorktreeInfo {
     pub path: String,
     pub branch: Option<String>,
     pub head: Option<String>,
     pub is_main: bool,
+    pub bare: bool,
+    pub detached: bool,
     pub locked: bool,
+    pub lock_reason: Option<String>,
     pub prunable: bool,
+    pub prunable_reason: Option<String>,
 }
 
-pub fn worktrees(path: &Path) -> Result<Vec<WorktreeInfo>> {
-    let out = git(path, &["worktree", "list", "--porcelain"])?;
+/// Parse `git worktree list --porcelain` output. The first entry is the main worktree.
+pub fn parse_worktrees(out: &str) -> Vec<WorktreeInfo> {
+    let reason = |rest: &str| Some(rest.trim().to_string()).filter(|s| !s.is_empty());
     let mut list = Vec::new();
-    for (i, block) in out.split("\n\n").enumerate() {
-        let mut wt = WorktreeInfo { path: String::new(), branch: None, head: None, is_main: i == 0, locked: false, prunable: false };
+    for block in out.split("\n\n") {
+        let mut wt = WorktreeInfo { is_main: list.is_empty(), ..Default::default() };
         for line in block.lines() {
-            if let Some(p) = line.strip_prefix("worktree ") {
-                wt.path = crate::proc::norm(p);
-            } else if let Some(h) = line.strip_prefix("HEAD ") {
-                wt.head = Some(h.to_string());
-            } else if let Some(b) = line.strip_prefix("branch ") {
-                wt.branch = Some(b.trim_start_matches("refs/heads/").to_string());
-            } else if line.starts_with("locked") {
-                wt.locked = true;
-            } else if line.starts_with("prunable") {
-                wt.prunable = true;
+            let (key, rest) = line.split_once(' ').unwrap_or((line, ""));
+            match key {
+                "worktree" => wt.path = crate::proc::norm(rest),
+                "HEAD" => wt.head = Some(rest.to_string()),
+                "branch" => wt.branch = Some(rest.trim_start_matches("refs/heads/").to_string()),
+                "detached" => wt.detached = true,
+                "bare" => wt.bare = true,
+                "locked" => {
+                    wt.locked = true;
+                    wt.lock_reason = reason(rest);
+                }
+                "prunable" => {
+                    wt.prunable = true;
+                    wt.prunable_reason = reason(rest);
+                }
+                _ => {}
             }
         }
         if !wt.path.is_empty() {
             list.push(wt);
         }
     }
-    Ok(list)
+    list
+}
+
+pub fn worktrees(path: &Path) -> Result<Vec<WorktreeInfo>> {
+    Ok(parse_worktrees(&git(path, &["worktree", "list", "--porcelain"])?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_worktree_porcelain() {
+        let out = "worktree /src/app\nHEAD 1111\nbranch refs/heads/main\n\n\
+                   worktree /src/app-feat\nHEAD 2222\nbranch refs/heads/feat/x\nlocked on usb drive\n\n\
+                   worktree /tmp/gone\nHEAD 3333\ndetached\nprunable gitdir file points to non-existent location\n\n";
+        let l = parse_worktrees(out);
+        assert_eq!(l.len(), 3);
+        assert!(l[0].is_main && l[0].branch.as_deref() == Some("main"));
+        assert!(!l[1].is_main && l[1].locked && l[1].lock_reason.as_deref() == Some("on usb drive"));
+        assert_eq!(l[1].branch.as_deref(), Some("feat/x"));
+        assert!(l[2].detached && l[2].prunable && l[2].branch.is_none());
+        assert!(l[2].prunable_reason.as_deref().unwrap().starts_with("gitdir"));
+    }
+
+    #[test]
+    fn parses_bare_and_unreasoned_lock() {
+        let l = parse_worktrees("worktree /src/repo.git\nbare\n\nworktree /src/wt\nHEAD 1\nbranch refs/heads/a\nlocked\n");
+        assert!(l[0].bare && l[0].is_main);
+        assert!(l[1].locked && l[1].lock_reason.is_none());
+    }
 }

@@ -8,6 +8,13 @@ interface ConfirmOpts {
   danger?: boolean;
   okText?: string;
   checkbox?: string;
+  /** Several checkboxes; their states are returned in `checks` (after `checkbox`, if any). */
+  checkboxes?: (string | false | undefined)[];
+}
+export interface ConfirmResult {
+  ok: boolean;
+  checked: boolean;
+  checks: boolean[];
 }
 interface PromptOpts {
   title: string;
@@ -16,9 +23,10 @@ interface PromptOpts {
   placeholder?: string;
   okText?: string;
   multiline?: boolean;
+  allowEmpty?: boolean;
 }
 type Pending =
-  | { type: "confirm"; opts: ConfirmOpts; resolve: (r: { ok: boolean; checked: boolean }) => void }
+  | { type: "confirm"; opts: ConfirmOpts; resolve: (r: ConfirmResult) => void }
   | { type: "prompt"; opts: PromptOpts; resolve: (r: string | null) => void };
 
 const useDialogs = create<{ current: Pending | null; set: (p: Pending | null) => void }>((set) => ({
@@ -26,7 +34,7 @@ const useDialogs = create<{ current: Pending | null; set: (p: Pending | null) =>
   set: (p) => set({ current: p }),
 }));
 
-export function confirmDialog(opts: ConfirmOpts): Promise<{ ok: boolean; checked: boolean }> {
+export function confirmDialog(opts: ConfirmOpts): Promise<ConfirmResult> {
   return new Promise((resolve) => useDialogs.getState().set({ type: "confirm", opts, resolve }));
 }
 
@@ -50,8 +58,10 @@ export function DialogHost() {
 
 function ConfirmView({ p, done }: { p: Extract<Pending, { type: "confirm" }>; done: () => void }) {
   const [checked, setChecked] = useState(false);
+  const boxes = p.opts.checkboxes ?? [];
+  const [checks, setChecks] = useState<boolean[]>(() => boxes.map(() => false));
   const close = (ok: boolean) => {
-    p.resolve({ ok, checked });
+    p.resolve({ ok, checked, checks });
     done();
   };
   return (
@@ -74,6 +84,13 @@ function ConfirmView({ p, done }: { p: Extract<Pending, { type: "confirm" }>; do
           <input type="checkbox" checked={checked} onChange={(e) => setChecked(e.target.checked)} /> {p.opts.checkbox}
         </label>
       )}
+      {boxes.map((label, i) =>
+        label ? (
+          <label key={i} className="check">
+            <input type="checkbox" checked={checks[i]} onChange={(e) => setChecks(checks.map((c, j) => (j === i ? e.target.checked : c)))} /> {label}
+          </label>
+        ) : null,
+      )}
     </Modal>
   );
 }
@@ -92,7 +109,7 @@ function PromptView({ p, done }: { p: Extract<Pending, { type: "prompt" }>; done
       footer={
         <>
           <button className="btn" onClick={() => close(null)}>取消</button>
-          <button className="btn primary" disabled={!v.trim()} onClick={() => close(v)}>{p.opts.okText ?? "确定"}</button>
+          <button className="btn primary" disabled={!p.opts.allowEmpty && !v.trim()} onClick={() => close(v)}>{p.opts.okText ?? "确定"}</button>
         </>
       }
     >
@@ -106,7 +123,7 @@ function PromptView({ p, done }: { p: Extract<Pending, { type: "prompt" }>; done
           value={v}
           placeholder={p.opts.placeholder}
           onChange={(e) => setV(e.target.value)}
-          onKeyDown={(e) => e.key === "Enter" && v.trim() && close(v)}
+          onKeyDown={(e) => e.key === "Enter" && (p.opts.allowEmpty || v.trim()) && close(v)}
         />
       )}
     </Modal>

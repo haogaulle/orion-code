@@ -20,6 +20,11 @@ export const api = {
   workspaceDelete: (id: string, deleteBranches: boolean) => invoke<void>("workspace_delete", { id, deleteBranches }),
   workspaceRename: (id: string, name: string) => invoke<T.Workspace>("workspace_rename", { id, name }),
 
+  worktreeList: (repoId: string) => invoke<T.WorktreeEntry[]>("worktree_list", { repoId }),
+  worktreeAdd: (repoId: string, input: { path: string; branch: string; createBranch: boolean; base?: string | null }) =>
+    invoke<string>("worktree_add", { repoId, input }),
+  worktreeAction: (repoId: string, action: T.WorktreeAction) => invoke<string>("worktree_action", { repoId, action }),
+
   openPath: (path: string, target: string, workspaceId?: string) =>
     invoke<void>("open_path", { path, target, workspaceId: workspaceId ?? null }),
 

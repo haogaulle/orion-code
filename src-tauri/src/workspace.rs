@@ -36,47 +36,26 @@ fn slug(name: &str) -> String {
     if s.is_empty() { "workspace".into() } else { s }
 }
 
+/// Pick a folder name inside `ws_path` that is neither taken nor on disk.
+pub(crate) fn unique_folder(ws_path: &Path, taken: &[String], base: &str) -> String {
+    let mut folder = base.to_string();
+    let mut n = 2;
+    while taken.contains(&folder) || ws_path.join(&folder).exists() {
+        folder = format!("{base}-{n}");
+        n += 1;
+    }
+    folder
+}
+
 fn add_worktree(store: &Store, ws_path: &Path, taken: &[String], spec: &ItemSpec) -> Result<WorkspaceItem> {
     let repo = store
         .read(|d| d.repos.iter().find(|r| r.id == spec.repo_id).cloned())
         .ok_or_else(|| crate::error::AppError::Msg("仓库不存在".into()))?;
     let repo_path = PathBuf::from(&repo.path);
-    let branch = spec.branch.trim().to_string();
-    if branch.is_empty() {
-        bail!("{}: 请指定分支", repo.name);
-    }
-    let mut folder = repo.name.clone();
-    let mut n = 2;
-    while taken.contains(&folder) || ws_path.join(&folder).exists() {
-        folder = format!("{}-{n}", repo.name);
-        n += 1;
-    }
+    let folder = unique_folder(ws_path, taken, &repo.name);
     let wt_path = ws_path.join(&folder);
-    let wt = wt_path.to_string_lossy().into_owned();
-    let mut created_branch = false;
-    if spec.create_branch {
-        if !git::git_ok(&repo_path, &["check-ref-format", "--branch", &branch]) {
-            bail!("{}: 无效的分支名 {branch}", repo.name);
-        }
-        let base = spec.base.clone().filter(|b| !b.trim().is_empty()).unwrap_or_else(|| "HEAD".into());
-        git::git(&repo_path, &["worktree", "add", "-b", &branch, &wt, &base])?;
-        created_branch = true;
-    } else {
-        let local_exists = git::git_ok(&repo_path, &["show-ref", "--verify", "--quiet", &format!("refs/heads/{branch}")]);
-        if local_exists {
-            git::git(&repo_path, &["worktree", "add", &wt, &branch])?;
-        } else if let Some((remote, short)) = branch.split_once('/').filter(|_| {
-            git::git_ok(&repo_path, &["show-ref", "--verify", "--quiet", &format!("refs/remotes/{branch}")])
-        }) {
-            // Remote branch: create a tracking local branch.
-            let _ = remote;
-            git::git(&repo_path, &["worktree", "add", "--track", "-b", short, &wt, &branch])?;
-            created_branch = true;
-        } else {
-            bail!("{}: 分支 {branch} 不存在", repo.name);
-        }
-    }
-    let branch = git::current_branch(&wt_path).unwrap_or(branch);
+    let created_branch = crate::worktrees::git_add(&repo_path, &repo.name, &wt_path, &spec.branch, spec.create_branch, spec.base.as_deref())?;
+    let branch = git::current_branch(&wt_path).unwrap_or_else(|| spec.branch.trim().to_string());
     Ok(WorkspaceItem {
         repo_id: repo.id,
         name: folder,
@@ -106,7 +85,7 @@ fn remove_worktree(store: &Store, item: &WorkspaceItem, delete_branch: bool) -> 
 }
 
 /// Files that help editors and agents understand the workspace layout.
-fn write_support_files(ws: &Workspace) {
+pub(crate) fn write_support_files(ws: &Workspace) {
     let dir = Path::new(&ws.path);
     let folders: Vec<serde_json::Value> = ws.items.iter().map(|i| serde_json::json!({ "path": i.name })).collect();
     let code_ws = serde_json::json!({ "folders": folders, "settings": {} });
@@ -171,22 +150,32 @@ pub fn add_item(store: &Store, ws_id: &str, spec: ItemSpec) -> Result<Workspace>
     let ws = store.read(|d| d.workspaces.iter().find(|w| w.id == ws_id).cloned()).ok_or("工作区不存在")?;
     let taken: Vec<String> = ws.items.iter().map(|i| i.name.clone()).collect();
     let item = add_worktree(store, Path::new(&ws.path), &taken, &spec)?;
-    let ws = store.write(|d| {
-        let w = d.workspaces.iter_mut().find(|w| w.id == ws_id).ok_or("工作区不存在")?;
-        w.items.push(item);
-        Ok(w.clone())
-    })?;
-    write_support_files(&ws);
-    Ok(ws)
+    push_item(store, ws_id, item)
 }
 
 pub fn remove_item(store: &Store, ws_id: &str, item_path: &str, delete_branch: bool) -> Result<Workspace> {
     let ws = store.read(|d| d.workspaces.iter().find(|w| w.id == ws_id).cloned()).ok_or("工作区不存在")?;
     let item = ws.items.iter().find(|i| i.path == item_path).cloned().ok_or("工作树不存在")?;
     remove_worktree(store, &item, delete_branch)?;
+    forget_item(store, ws_id, item_path)
+}
+
+/// Drop an item from the workspace record (the worktree itself is untouched).
+pub(crate) fn forget_item(store: &Store, ws_id: &str, item_path: &str) -> Result<Workspace> {
     let ws = store.write(|d| {
         let w = d.workspaces.iter_mut().find(|w| w.id == ws_id).ok_or("工作区不存在")?;
         w.items.retain(|i| i.path != item_path);
+        Ok(w.clone())
+    })?;
+    write_support_files(&ws);
+    Ok(ws)
+}
+
+/// Record an already-existing worktree as a workspace item.
+pub(crate) fn push_item(store: &Store, ws_id: &str, item: WorkspaceItem) -> Result<Workspace> {
+    let ws = store.write(|d| {
+        let w = d.workspaces.iter_mut().find(|w| w.id == ws_id).ok_or("工作区不存在")?;
+        w.items.push(item);
         Ok(w.clone())
     })?;
     write_support_files(&ws);

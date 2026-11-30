@@ -110,9 +110,30 @@ export interface WorktreeInfo {
   branch?: string | null;
   head?: string | null;
   isMain: boolean;
+  bare: boolean;
+  detached: boolean;
   locked: boolean;
+  lockReason?: string | null;
   prunable: boolean;
+  prunableReason?: string | null;
 }
+
+export interface WorktreeEntry extends WorktreeInfo {
+  shortHead?: string | null;
+  exists: boolean;
+  /** The directory the repo itself was imported from. */
+  isRepoRoot: boolean;
+  workspace?: { id: string; name: string } | null;
+}
+
+export type WorktreeAction =
+  | { op: "remove"; path: string; force: boolean; deleteBranch: boolean }
+  | { op: "lock"; path: string; reason?: string | null }
+  | { op: "unlock"; path: string }
+  | { op: "move"; path: string; newPath: string }
+  | { op: "prune" }
+  | { op: "repair" }
+  | { op: "adoptToWorkspace"; path: string; workspaceId: string };
 
 export interface RepoOverview {
   path: string;
