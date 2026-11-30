@@ -24,6 +24,8 @@ thiserror = "2"
 parking_lot = "0.12"
 which = "8"
 log = "0.4"
+ureq = "2"
+toml = "0.8"
 
 [profile.release]
 codegen-units = 1

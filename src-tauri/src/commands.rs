@@ -262,6 +262,14 @@ pub async fn agent_default_model(agent: String) -> Option<String> {
 }
 
 #[tauri::command]
+pub async fn agent_models(app: AppHandle, agent: String, refresh: Option<bool>) -> agent::models::ModelList {
+    let bin = store(&app).read(|d| if agent == "claude" { d.settings.claude_bin.clone() } else { d.settings.codex_bin.clone() });
+    tauri::async_runtime::spawn_blocking(move || agent::models::list(&agent, &bin, refresh.unwrap_or(false)))
+        .await
+        .unwrap_or_default()
+}
+
+#[tauri::command]
 pub fn session_clear_files(store: S<'_>, id: String) -> Result<SessionMeta> {
     agent::clear_files(&store, &id)
 }

@@ -5,6 +5,7 @@ export const api = {
   snapshot: () => invoke<T.Snapshot>("app_snapshot"),
   settingsUpdate: (settings: T.Settings) => invoke<T.Settings>("settings_update", { settings }),
   agentsCheck: () => invoke<T.AgentStatus[]>("agents_check"),
+  agentModels: (agent: T.AgentKind, refresh = false) => invoke<T.ModelList>("agent_models", { agent, refresh }),
   agentDefaultModel: (agent: T.AgentKind) => invoke<string | null>("agent_default_model", { agent }),
 
   repoAddLocal: (path: string, init = false) => invoke<T.Repo>("repo_add_local", { path, init }),

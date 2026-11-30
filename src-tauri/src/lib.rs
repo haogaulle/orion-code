@@ -59,6 +59,7 @@ pub fn run() {
             commands::session_delete,
             commands::session_patch,
             commands::agent_default_model,
+            commands::agent_models,
             commands::session_clear_files,
         ])
         .run(tauri::generate_context!())

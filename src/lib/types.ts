@@ -253,6 +253,21 @@ export interface AgentStatus {
   version?: string | null;
 }
 
+export interface ModelOption {
+  id: string;
+  label: string;
+  desc?: string | null;
+}
+
+/** The models an agent CLI's configured provider offers, as asked live. */
+export interface ModelList {
+  models: ModelOption[];
+  /** Where the list came from (a URL, "ChatGPT 账户", a cache...). */
+  source: string;
+  /** Why the live list could not be read; `models` may then be a fallback. */
+  error?: string | null;
+}
+
 export type GitAction =
   | { op: "checkout"; branch: string }
   | { op: "checkoutRemote"; remoteBranch: string; localName: string }
