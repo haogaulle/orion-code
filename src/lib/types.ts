@@ -70,6 +70,15 @@ export interface Settings {
   defaultAgent: AgentKind;
   defaultAccess: Access;
   openers: Opener[];
+  motion: MotionSettings;
+}
+
+export interface MotionSettings {
+  /** Master switch for AI-session animations. */
+  enabled: boolean;
+  shimmer: boolean;
+  orion: boolean;
+  finale: boolean;
 }
 
 export interface Snapshot {

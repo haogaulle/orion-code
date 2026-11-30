@@ -1,5 +1,6 @@
-import { memo, useState } from "react";
-import type { ChatItem, ToolCall } from "../lib/types";
+import { memo, useEffect, useRef, useState } from "react";
+import type { ChatItem, MotionSettings, ToolCall, TurnStats } from "../lib/types";
+import { confetti, type TurnSummary } from "./ChatMotion";
 import { baseName } from "../lib/util";
 import { InlineEdit } from "./DiffView";
 import { Icon } from "./Icon";
@@ -43,13 +44,63 @@ function ToolBody({ tool }: { tool: ToolCall }) {
   );
 }
 
-export const ChatItemView = memo(function ChatItemView({ item }: { item: ChatItem }) {
+const CHECK = (
+  <svg className="ok-check" viewBox="0 0 12 12" width="11" height="11" aria-label="完成">
+    <path pathLength={1} d="M2 6.5l2.6 2.6L10 3.4" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round" />
+  </svg>
+);
+
+/** End-of-turn line with a summary; a fresh, successful turn pops its check and throws confetti. */
+function TurnFinale({ stats: s, summary, fresh }: { stats: TurnStats; summary?: TurnSummary; fresh: boolean }) {
+  const mark = useRef<HTMLSpanElement>(null);
+  useEffect(() => {
+    if (!fresh || !s.ok) return;
+    const id = setTimeout(() => {
+      const r = mark.current?.getBoundingClientRect();
+      if (r && r.width) confetti(r.left + r.width / 2, r.top + r.height / 2);
+    }, 120);
+    return () => clearTimeout(id);
+  }, [fresh, s.ok]);
+  const pills = [
+    summary?.tools ? <><b>{summary.tools}</b> 个工具</> : null,
+    summary?.files ? <>改动 <b>{summary.files}</b> 个文件</> : null,
+    s.durationMs ? <><b>{(s.durationMs / 1000).toFixed(1)}</b>s</> : null,
+    s.inputTokens || s.outputTokens ? <>{s.inputTokens.toLocaleString()} → {s.outputTokens.toLocaleString()} tokens</> : null,
+    s.costUsd ? <b>${s.costUsd.toFixed(4)}</b> : null,
+  ].filter(Boolean);
+  return (
+    <div className={`turn-fin ${s.ok ? "ok" : "failed"}${fresh ? " fresh" : ""}`}>
+      <div className="turn-fin-row">
+        <span className="turn-fin-mark" ref={mark}>{s.ok ? "✓" : "!"}</span>
+        {s.ok ? "本轮完成" : "本轮失败"}
+      </div>
+      {pills.length > 0 && (
+        <div className="turn-pills">
+          {pills.map((p, i) => <span key={i} style={{ "--k": i } as React.CSSProperties}>{p}</span>)}
+        </div>
+      )}
+    </div>
+  );
+}
+
+export interface ChatItemProps {
+  item: ChatItem;
+  /** Arrived after the transcript was opened, so entrance effects may play. */
+  fresh?: boolean;
+  /** Assistant text still streaming in. */
+  streaming?: boolean;
+  motion?: MotionSettings;
+  summary?: TurnSummary;
+}
+
+export const ChatItemView = memo(function ChatItemView({ item, fresh = false, streaming = false, motion, summary }: ChatItemProps) {
   const [open, setOpen] = useState(false);
+  const enter = fresh && motion?.shimmer ? " enter" : "";
   switch (item.kind) {
     case "user":
-      return <div className="msg user"><div className="bubble pre-wrap">{item.text}</div></div>;
+      return <div className={`msg user${enter}`}><div className="bubble pre-wrap">{item.text}</div></div>;
     case "assistant":
-      return <div className="msg assistant"><Markdown text={item.text ?? ""} /></div>;
+      return <div className={`msg assistant${enter}${streaming && motion?.shimmer ? " streaming" : ""}`}><Markdown text={item.text ?? ""} /></div>;
     case "reasoning":
       return (
         <div className="msg reasoning" onClick={() => setOpen(!open)}>
@@ -62,13 +113,13 @@ export const ChatItemView = memo(function ChatItemView({ item }: { item: ChatIte
       const isTodo = t.name === "TodoWrite";
       const title = t.files?.length && t.name !== "Edit" ? baseName(t.files[0]) : t.title;
       return (
-        <div className={`tool ${t.status}`}>
+        <div className={`tool ${t.status}${enter}`}>
           <div className="tool-head" onClick={() => setOpen(!open)}>
             <Icon name={TOOL_ICON[t.name] ?? (t.name.startsWith("mcp") ? "link" : "spark")} size={13} />
             <span className="tool-name">{t.name}</span>
             <span className="tool-title ellipsis" title={t.title}>{title}</span>
             <span className={`tool-status ${t.status}`}>
-              {t.status === "running" ? <span className="spinner" /> : t.status === "ok" ? "✓" : t.status === "cancelled" ? "⨯" : "!"}
+              {t.status === "running" ? <span className="spinner" /> : t.status === "ok" ? (motion?.orion ? <span className={`ok-star${fresh ? " pop" : ""}`}>✦</span> : fresh && motion?.shimmer ? CHECK : "✓") : t.status === "cancelled" ? "⨯" : "!"}
             </span>
           </div>
           {(open || (isTodo && t.status !== "running")) && <ToolBody tool={t} />}
@@ -80,6 +131,7 @@ export const ChatItemView = memo(function ChatItemView({ item }: { item: ChatIte
     case "turn": {
       const s = item.stats;
       if (!s) return null;
+      if (motion?.finale) return <TurnFinale stats={s} summary={summary} fresh={fresh} />;
       const parts = [
         s.durationMs ? `${(s.durationMs / 1000).toFixed(1)}s` : null,
         s.inputTokens || s.outputTokens ? `${s.inputTokens.toLocaleString()} → ${s.outputTokens.toLocaleString()} tokens` : null,

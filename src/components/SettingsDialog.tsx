@@ -1,10 +1,16 @@
 import { useEffect, useState } from "react";
 import { api } from "../lib/api";
 import { run, useStore } from "../lib/store";
-import type { AgentStatus, Opener, Settings } from "../lib/types";
+import type { AgentStatus, MotionSettings, Opener, Settings } from "../lib/types";
 import { uid } from "../lib/util";
 import { Icon } from "./Icon";
 import { Modal } from "./Modal";
+
+const MOTION_OPTIONS: [key: "shimmer" | "orion" | "finale", label: string, desc: string][] = [
+  ["shimmer", "流光", "状态行显示当前步骤和计时，工具卡片扫光，完成时勾号描线"],
+  ["orion", "猎户座", "标题栏星图，每完成一步点亮一颗星"],
+  ["finale", "完成仪式", "token 数滚动，本轮结束时显示摘要并撒彩纸"],
+];
 
 export function SettingsDialog({ onClose }: { onClose: () => void }) {
   const { settings, setSettings } = useStore();
@@ -18,7 +24,8 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
   useEffect(check, []);
   if (!s) return null;
 
-  const setOpener = (i: number, o: Partial<Opener>) => setS({ ...s, openers: s.openers.map((x, j) => (j === i ? { ...x, ...o } : x)) });
+  const setMotion = (m: Partial<MotionSettings>) => setS({ ...s, motion: { ...s.motion, ...m } });
+  const setOpener =(i: number, o: Partial<Opener>) => setS({ ...s, openers: s.openers.map((x, j) => (j === i ? { ...x, ...o } : x)) });
 
   const save = async () => {
     const r = await run(() => api.settingsUpdate(s), "设置已保存");
@@ -87,6 +94,26 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
             <option value="full">完全访问（跳过所有确认）</option>
           </select>
         </div>
+      </div>
+
+      <h4 className="section-title">会话动效</h4>
+      <label className="check-row master">
+        <input type="checkbox" checked={s.motion.enabled} onChange={(e) => setMotion({ enabled: e.target.checked })} />
+        <span>
+          开启会话动效
+          <span className="hint">关闭后 AI 会话恢复为静态显示。系统开启“减少动态效果”时，动画会自动停用。</span>
+        </span>
+      </label>
+      <div className={`check-group ${s.motion.enabled ? "" : "disabled"}`}>
+        {MOTION_OPTIONS.map(([key, label, desc]) => (
+          <label className="check-row" key={key}>
+            <input type="checkbox" disabled={!s.motion.enabled} checked={s.motion[key]} onChange={(e) => setMotion({ [key]: e.target.checked })} />
+            <span>
+              {label}
+              <span className="hint">{desc}</span>
+            </span>
+          </label>
+        ))}
       </div>
 
       <h4 className="section-title row">
