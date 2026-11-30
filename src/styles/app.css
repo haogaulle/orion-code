@@ -240,7 +240,18 @@ textarea.input { height: auto; padding: 8px 10px; resize: vertical; }
 .composer { border-top: 1px solid var(--line); padding: 10px 16px 12px; }
 .composer textarea { width: 100%; resize: none; border: 1px solid var(--line2); border-radius: 10px; background: var(--bg2); padding: 10px 12px; outline: none; user-select: text; min-height: 64px; max-height: 240px; }
 .composer textarea:focus { border-color: var(--accent); }
-.composer-bar { display: flex; align-items: center; gap: 8px; margin-top: 6px; }
+.composer-bar { display: flex; align-items: center; gap: 8px; margin-top: 6px; min-width: 0; }
+/* Narrow panes: buttons keep their size; the stats line truncates first, then the model name. */
+.composer-bar > * { flex: none; }
+.composer-bar > .grow { flex: 1 1 0; }
+.composer-bar .stats { flex: 0 10 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.composer-bar > .picker { flex: 0 1 auto; min-width: 0; }
+.composer-bar > .picker > .picker-btn { max-width: min(220px, 100%); overflow: hidden; }
+/* Very narrow chat pane: drop the stats, then the access and model pickers, so 发送 stays reachable. */
+.composer { container-type: inline-size; }
+@container (max-width: 360px) { .composer-bar .stats { display: none; } }
+@container (max-width: 300px) { .composer-bar > .picker:nth-of-type(2) { display: none; } }
+@container (max-width: 240px) { .composer-bar > .picker { display: none; } }
 .composer { position: relative; }
 .composer.drag-over textarea { border-color: var(--accent); border-style: dashed; }
 .drop-hint { position: absolute; inset: 6px 12px; display: grid; place-items: center; border: 1.5px dashed var(--accent); border-radius: 10px; background: var(--accent-bg); color: var(--accent); font-size: 13px; pointer-events: none; z-index: 5; }

@@ -531,7 +531,10 @@ export function ChatView({ session }: { session: SessionMeta }) {
             disabled={running}
             onSelect={(v) => patch({ access: v as Access })}
           />
-          <span className="muted small stats">
+          <span
+            className="muted small stats"
+            title={`${session.turns} 轮 · ${(session.inputTokens + session.outputTokens).toLocaleString()} tokens${session.costUsd > 0 ? ` · $${session.costUsd.toFixed(3)}` : ""}`}
+          >
             {session.turns} 轮 · <Odometer value={session.inputTokens + session.outputTokens} animate={motion.finale} /> tokens
             {session.costUsd > 0 && ` · $${session.costUsd.toFixed(3)}`}
           </span>
