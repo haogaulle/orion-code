@@ -140,15 +140,13 @@ pub struct MotionSettings {
     pub enabled: bool,
     /// Live status line, tool-card sweep, check-mark drawing, streaming caret.
     pub shimmer: bool,
-    /// Orion constellation in the chat header, one star per finished step.
-    pub orion: bool,
     /// Rolling token counter, turn summary and confetti when a turn finishes.
     pub finale: bool,
 }
 
 impl Default for MotionSettings {
     fn default() -> Self {
-        MotionSettings { enabled: true, shimmer: true, orion: true, finale: true }
+        MotionSettings { enabled: true, shimmer: true, finale: true }
     }
 }
 

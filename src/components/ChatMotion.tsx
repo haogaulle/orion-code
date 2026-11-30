@@ -1,10 +1,10 @@
-/** Animations for the AI session view: live status line, Orion constellation, turn finale. */
-import { useEffect, useRef, useState } from "react";
+/** Animations for the AI session view: live status line, turn finale. */
+import { useEffect, useState } from "react";
 import { useStore } from "../lib/store";
 import type { ChatItem, MotionSettings } from "../lib/types";
 import { baseName } from "../lib/util";
 
-const OFF: MotionSettings = { enabled: false, shimmer: false, orion: false, finale: false };
+const OFF: MotionSettings = { enabled: false, shimmer: false, finale: false };
 
 /** Effective per-effect flags: the master switch gates the rest. */
 export function useMotion(): MotionSettings {
@@ -77,85 +77,6 @@ export function Elapsed({ since }: { since: number }) {
     return () => clearInterval(id);
   }, []);
   return <span className="elapsed">{(Math.max(0, now - since) / 1000).toFixed(1)}s</span>;
-}
-
-/* ---------- Orion constellation ---------- */
-
-type Star = [key: string, x: number, y: number, r: number, color: string];
-/** Orion's eight brightest stars, in lighting order, with their real tints. */
-const STARS: Star[] = [
-  ["betelgeuse", 22, 28, 3.0, "var(--st-red)"],
-  ["bellatrix", 76, 32, 2.3, "var(--st-blue)"],
-  ["alnitak", 40, 63, 2.1, "var(--st-blue)"],
-  ["alnilam", 50, 59, 2.2, "var(--st-blue)"],
-  ["mintaka", 60, 55, 2.0, "var(--st-blue)"],
-  ["saiph", 30, 108, 2.1, "var(--st-blue)"],
-  ["rigel", 80, 102, 3.0, "var(--st-blue)"],
-  ["meissa", 50, 8, 1.8, "var(--st-white)"],
-];
-const LINES: [string, string][] = [
-  ["meissa", "betelgeuse"], ["meissa", "bellatrix"], ["betelgeuse", "alnitak"], ["bellatrix", "mintaka"],
-  ["alnitak", "alnilam"], ["alnilam", "mintaka"], ["alnitak", "saiph"], ["mintaka", "rigel"],
-];
-const POS = Object.fromEntries(STARS.map(([k, x, y]) => [k, [x, y] as const]));
-const ORDER = Object.fromEntries(STARS.map(([k], i) => [k, i]));
-
-/** Steps of the current turn: finished tools, plus one once the reply starts. */
-export function turnSteps(items: ChatItem[]): { steps: number; finished: "ok" | "failed" | null } {
-  let steps = 0;
-  let replied = false;
-  let finished: "ok" | "failed" | null = null;
-  for (let i = items.length - 1; i >= 0; i--) {
-    const it = items[i];
-    if (it.kind === "user") break;
-    if (it.kind === "turn" && finished === null && steps === 0 && !replied) finished = it.stats?.ok === false ? "failed" : "ok";
-    if (it.kind === "tool" && it.tool && it.tool.status !== "running") steps++;
-    if (it.kind === "assistant" && it.text) replied = true;
-  }
-  return { steps: steps + (replied ? 1 : 0), finished };
-}
-
-export function OrionStars({ steps, complete, celebrate }: { steps: number; complete: boolean; celebrate: boolean }) {
-  const n = STARS.length;
-  const round = steps > 0 ? Math.ceil(steps / n) : 1;
-  const target = complete ? n : steps === 0 ? 0 : steps - (round - 1) * n;
-  // Stars light one at a time, so a burst of steps (or the end of a turn) still reads as a sequence.
-  const [shown, setShown] = useState(target);
-  useEffect(() => {
-    if (shown > target) {
-      setShown(target);
-      return;
-    }
-    if (shown === target) return;
-    const id = setTimeout(() => setShown((s) => s + 1), prefersReducedMotion() ? 0 : 150);
-    return () => clearTimeout(id);
-  }, [shown, target]);
-  const lit = (k: string) => ORDER[k] < shown;
-  const twinkle = complete && shown === n;
-
-  return (
-    <div className={`orion ${twinkle ? "complete" : ""} ${twinkle && celebrate ? "celebrate" : ""}`} title="本轮每完成一步点亮一颗星">
-      <div className="orion-count">
-        {round > 1 && <span className="orion-round">第 {round} 轮 · </span>}
-        <b>{shown}</b> / {n}
-      </div>
-      <svg viewBox="0 0 100 120" aria-hidden>
-        {LINES.map(([a, b]) => (
-          <line key={`g${a}${b}`} className="ghost" x1={POS[a][0]} y1={POS[a][1]} x2={POS[b][0]} y2={POS[b][1]} />
-        ))}
-        {LINES.map(([a, b]) => (
-          <line key={`l${a}${b}`} className={`ln ${lit(a) && lit(b) ? "drawn" : ""}`} pathLength={1} x1={POS[a][0]} y1={POS[a][1]} x2={POS[b][0]} y2={POS[b][1]} />
-        ))}
-        {STARS.map(([k, x, y, r, c], i) => (
-          <g key={k} className={`st ${lit(k) ? "lit" : ""}`} style={{ "--c": c, "--d": `${(i * 0.23).toFixed(2)}s` } as React.CSSProperties}>
-            <circle className="halo" cx={x} cy={y} r={r * 3.2} />
-            <circle className="core" cx={x} cy={y} r={r} />
-          </g>
-        ))}
-        <line className="shoot" x1={98} y1={-6} x2={112} y2={-16} />
-      </svg>
-    </div>
-  );
 }
 
 /* ---------- finale ---------- */
@@ -253,22 +174,4 @@ export function confetti(x: number, y: number) {
     else c.remove();
   };
   requestAnimationFrame(frame);
-}
-
-/** True for a few seconds after `running` goes from true to false while mounted. */
-export function useJustFinished(running: boolean, key: string) {
-  const prev = useRef({ running, key });
-  const [on, setOn] = useState(false);
-  useEffect(() => {
-    const p = prev.current;
-    prev.current = { running, key };
-    if (p.key !== key || running) setOn(false);
-    else if (p.running) setOn(true);
-  }, [running, key]);
-  useEffect(() => {
-    if (!on) return;
-    const id = setTimeout(() => setOn(false), 4000);
-    return () => clearTimeout(id);
-  }, [on]);
-  return on;
 }
