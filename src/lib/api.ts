@@ -46,7 +46,12 @@ export const api = {
   sessionCreate: (input: { scope: T.Scope; agent: T.AgentKind; title?: string; model?: string; access?: T.Access }) =>
     invoke<T.SessionMeta>("session_create", { input }),
   sessionDetail: (id: string) => invoke<{ meta: T.SessionMeta; items: T.ChatItem[] }>("session_detail", { id }),
-  sessionSend: (id: string, text: string) => invoke<void>("session_send", { id, text }),
+  sessionSend: (id: string, text: string, attachments: T.Attachment[] = []) => invoke<void>("session_send", { id, text, attachments }),
+  attachmentSave: (sessionId: string, name: string, mime: string, data: string) =>
+    invoke<T.Attachment>("attachment_save", { sessionId, name, mime, data }),
+  attachmentInfo: (paths: string[]) => invoke<T.Attachment[]>("attachment_info", { paths }),
+  attachmentPreview: (path: string) => invoke<string>("attachment_preview", { path }),
+  skillList: (sessionId: string) => invoke<T.Skill[]>("skill_list", { sessionId }),
   sessionStop: (id: string) => invoke<boolean>("session_stop", { id }),
   sessionDelete: (id: string) => invoke<void>("session_delete", { id }),
   sessionPatch: (id: string, patch: { title?: string; model?: string; access?: T.Access }) =>

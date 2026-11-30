@@ -13,12 +13,31 @@
 | 分支管理 | 本地/远程分支与标签列表、ahead/behind、检出、新建、重命名、删除、合并、变基、推送/强推、抓取、拉取、stash；合并/变基冲突状态提示与中止 |
 | 提交历史 | Rust 端计算提交图谱车道布局，前端虚拟滚动渲染（可流畅浏览数万提交），支持全部分支/当前分支、提交信息搜索；提交详情含文件列表与差异；右键支持 cherry-pick、revert、reset、打标签、在此建分支 |
 | AI 会话 | 在仓库或工作区下与本地 **Claude Code** / **Codex** CLI 会话：流式展示回复、工具调用（命令、编辑 diff、待办）、Token 与费用；会话可续聊（重启应用后依旧）、停止、重命名、删除；可设置权限等级与模型；运行时有状态流光、猎户座星图进度与完成摘要等动效，可在「设置 → 会话动效」中整体或逐项关闭 |
+| 附件与图片 | 输入框可直接粘贴剪贴板中的图片（截图、浏览器复制的图片），也可点击 📎 选择多个文件或把文件拖入窗口；发送前显示缩略图，可逐个移除 |
+| 技能（Skill） | 输入 `/` 弹出技能与提示词命令列表（键盘上下选择，Enter/Tab 补全），也可点 ⚡ 按钮；自动扫描多种主流存放路径，详见下文 |
 | 改动面板 | 会话右侧显示「本会话修改的文件」与「全部改动」，点击查看 diff，可放弃修改或直接提交 |
 
 ### 会话改动如何识别
 
 1. 解析 Agent 的结构化输出：Claude 的 `Edit/Write/MultiEdit/NotebookEdit`，Codex 的 `file_change`；
 2. 每轮对话前后对作用域内所有工作树做 `git status` 指纹快照（状态 + mtime + 大小），把通过 shell 命令（`sed`、`printf >>` 等）改动的文件也归入本会话。
+
+### 附件如何传给 Agent
+
+粘贴/拖入的数据保存到应用数据目录 `attachments/<会话>/`（删除会话时一并清理），从磁盘选择的文件直接引用原路径。提示词末尾附上 `<attachments>` 块列出各文件的绝对路径；Claude Code 额外以 `--add-dir` 授权读取附件所在目录（图片由 Read 工具查看），Codex 的图片额外通过 `--image` 原生传入。
+
+### 技能扫描路径
+
+技能为 `<目录>/<名称>/SKILL.md`（读取 frontmatter 中的 `name`/`description`，支持多一层分类目录），提示词命令为 `<目录>/<名称>.md`（子目录形成 `ns:name`，Copilot 的 `*.prompt.md`、Gemini 的 `*.toml` 亦可）。同名时按以下顺序取第一个：
+
+| 层级 | 路径 |
+|---|---|
+| 项目（会话目录、工作区内各仓库及其上级目录，至用户主目录为止） | `.claude/skills` `.claude/commands` `.agents/skills` `.codex/skills` `.codex/prompts` `.github/skills` `.github/prompts` `.cursor/skills` `.cursor/commands` `.opencode/skill(s)` `.opencode/command` `.gemini/skills` `.gemini/commands` |
+| 用户 | `~/.claude/skills` `~/.claude/commands`（遵循 `CLAUDE_CONFIG_DIR`）、`~/.agents/skills`、`$CODEX_HOME/skills` `$CODEX_HOME/prompts`、`/etc/codex/skills`、`~/.copilot/skills`、`~/.cursor/skills` `~/.cursor/commands`、`~/.config/opencode/skill(s)` `~/.config/opencode/command`、`~/.gemini/skills` `~/.gemini/commands` |
+| 自定义 | 「设置 → 技能目录」中填写的目录（目录本身含 SKILL.md 则视为单个技能） |
+| Claude 插件 | `~/.claude/plugins/installed_plugins.json` 记录的安装目录下的 `skills/`、`commands/`，以 `插件:名称` 命名 |
+
+以 `/名称 参数` 开头的消息在发送时展开，与 CLI 本身是否认识该目录无关，因此 Claude Code 和 Codex 都能用任一位置的技能：技能展开为「读取该 SKILL.md 并按其执行」的指令（目录不在工作目录内时，Claude 以 `--add-dir` 授权读取）；命令展开为文件正文，替换 `$ARGUMENTS`、`$1`…`$9`、`{{args}}`，无占位符时把参数附在末尾。会话记录里仍显示原始输入。
 
 ### Agent 调用方式
 

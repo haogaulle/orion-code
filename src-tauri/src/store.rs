@@ -122,6 +122,8 @@ pub struct Settings {
     pub default_access: String,
     pub openers: Vec<Opener>,
     pub motion: MotionSettings,
+    /// Extra folders scanned for skills / prompt commands.
+    pub skill_dirs: Vec<String>,
 }
 
 /// Animations in the AI session view. Missing fields (older state.json) default to on.
@@ -157,6 +159,7 @@ impl Default for Settings {
             default_access: "edit".into(),
             openers: default_openers(),
             motion: MotionSettings::default(),
+            skill_dirs: vec![],
         }
     }
 }
@@ -274,6 +277,12 @@ impl Store {
 
     pub fn delete_transcript(&self, session_id: &str) {
         let _ = fs::remove_file(self.transcript_path(session_id));
+        let _ = fs::remove_dir_all(self.attachments_dir(session_id));
+    }
+
+    /// Where pasted/dropped attachments of a session are saved.
+    pub fn attachments_dir(&self, session_id: &str) -> PathBuf {
+        self.dir.join("attachments").join(session_id)
     }
 }
 

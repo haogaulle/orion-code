@@ -1,14 +1,17 @@
 //! AI agent sessions backed by local CLIs (Claude Code, Codex). Each user turn
 //! spawns one non-interactive CLI process that resumes the agent's own session.
 
+pub mod attach;
 pub mod claude;
 pub mod codex;
 pub mod item;
 pub mod models;
+pub mod skills;
 
 use crate::bail;
 use crate::error::Result;
 use crate::store::{now_ms, new_id, Scope, SessionMeta, Store, TouchedFile};
+use attach::Attachment;
 use item::{Item, Out, Parser};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -164,7 +167,16 @@ fn emit_meta(app: &AppHandle, meta: &SessionMeta) {
     let _ = app.emit("session-meta", meta);
 }
 
-fn build_command(meta: &SessionMeta, bin: &str) -> (tokio::process::Command, bool) {
+/// What a turn hands the CLI besides the prompt text.
+#[derive(Default)]
+struct TurnExtras {
+    /// Folders outside the working directory the agent should be allowed to read.
+    read_dirs: Vec<String>,
+    /// Images passed natively (Codex `--image`).
+    images: Vec<String>,
+}
+
+fn build_command(meta: &SessionMeta, bin: &str, extras: &TurnExtras) -> (tokio::process::Command, bool) {
     let mut cmd = crate::proc::tokio_command(bin);
     cmd.current_dir(&meta.cwd);
     // Avoid nested-session detection if the app itself was launched from an agent.
@@ -177,6 +189,9 @@ fn build_command(meta: &SessionMeta, bin: &str) -> (tokio::process::Command, boo
             _ => "acceptEdits",
         };
         cmd.args(["-p", "--output-format", "stream-json", "--verbose", "--permission-mode", mode]);
+        for d in &extras.read_dirs {
+            cmd.arg("--add-dir").arg(d);
+        }
         if let Some(m) = model {
             cmd.args(["--model", m]);
         }
@@ -186,10 +201,17 @@ fn build_command(meta: &SessionMeta, bin: &str) -> (tokio::process::Command, boo
         (cmd, true)
     } else {
         cmd.arg("exec");
+        if !extras.images.is_empty() {
+            // One comma-separated value, followed by a flag, so the option
+            // can't swallow the `resume` subcommand (attachment paths we
+            // save never contain commas; picked files with one are skipped).
+            cmd.arg(format!("--image={}", extras.images.join(",")));
+        }
+        cmd.arg("--skip-git-repo-check");
         if let Some(id) = &meta.agent_session_id {
             cmd.args(["resume", id]);
         }
-        cmd.args(["--json", "--skip-git-repo-check"]);
+        cmd.arg("--json");
         match meta.access.as_str() {
             "full" => {
                 cmd.arg("--dangerously-bypass-approvals-and-sandbox");
@@ -209,11 +231,35 @@ fn build_command(meta: &SessionMeta, bin: &str) -> (tokio::process::Command, boo
     }
 }
 
-pub async fn send(app: AppHandle, session_id: String, text: String) -> Result<()> {
+/// Skills and prompt commands visible to a session.
+pub fn session_skills(store: &Store, session_id: &str) -> Result<Vec<skills::Skill>> {
+    let meta = store.read(|d| d.sessions.iter().find(|s| s.id == session_id).cloned()).ok_or("会话不存在")?;
+    Ok(scope_skills(store, &meta))
+}
+
+fn scope_skills(store: &Store, meta: &SessionMeta) -> Vec<skills::Skill> {
+    let mut bases = vec![meta.cwd.clone()];
+    bases.extend(scope_targets(store, &meta.scope).into_iter().map(|t| t.1));
+    let extra = store.read(|d| d.settings.skill_dirs.clone());
+    skills::list(&bases, &extra)
+}
+
+fn inside(path: &str, dir: &str) -> bool {
+    let p = crate::proc::norm(path);
+    let d = crate::proc::norm(dir);
+    p == d || p.starts_with(&format!("{}/", d.trim_end_matches('/')))
+}
+
+pub async fn send(app: AppHandle, session_id: String, text: String, attachments: Vec<Attachment>) -> Result<()> {
     let store = app.state::<Store>();
     let agents = app.state::<Arc<Agents>>();
-    if text.trim().is_empty() {
+    if text.trim().is_empty() && attachments.is_empty() {
         bail!("消息不能为空");
+    }
+    for a in &attachments {
+        if !Path::new(&a.path).is_file() {
+            bail!("附件不存在: {}", a.path);
+        }
     }
     if agents.running.lock().contains_key(&session_id) {
         bail!("会话正在运行中");
@@ -227,12 +273,43 @@ pub async fn send(app: AppHandle, session_id: String, text: String) -> Result<()
         bail!("找不到 {} 命令行（{}），请先安装或在设置中指定路径", meta.agent, bin);
     }
 
-    emit_item(&app, &store, &session_id, &Item::text(new_id(), "user", text.clone()));
+    // A leading `/name` invokes a skill or prompt command.
+    let mut extras = TurnExtras::default();
+    let mut prompt = text.trim().to_string();
+    if prompt.starts_with('/') {
+        let m = meta.clone();
+        let st = app.clone();
+        let found = tauri::async_runtime::spawn_blocking(move || scope_skills(&st.state::<Store>(), &m)).await.unwrap_or_default();
+        if let Some((expanded, skill)) = skills::expand(&prompt, &found) {
+            prompt = expanded;
+            if !inside(&skill.dir, &meta.cwd) {
+                extras.read_dirs.push(skill.dir.clone());
+            }
+        }
+    }
+    if !attachments.is_empty() {
+        let block = attach::prompt_block(&attachments, &meta.agent);
+        prompt = if prompt.is_empty() { format!("Please look at the attached files.\n\n{block}") } else { format!("{prompt}\n\n{block}") };
+        for a in &attachments {
+            let dir = Path::new(&a.path).parent().map(crate::proc::norm).unwrap_or_default();
+            if !dir.is_empty() && !inside(&dir, &meta.cwd) && !extras.read_dirs.contains(&dir) {
+                extras.read_dirs.push(dir);
+            }
+            if a.is_image() && !a.path.contains(',') {
+                extras.images.push(a.path.clone());
+            }
+        }
+    }
+
+    let user_item = Item { attachments: attachments.clone(), ..Item::text(new_id(), "user", text.trim().to_string()) };
+    emit_item(&app, &store, &session_id, &user_item);
     let meta = update_meta(&store, &session_id, |m| {
         m.status = "running".into();
         m.updated_at = now_ms();
         if m.title == "新会话" {
-            let t: String = text.trim().lines().next().unwrap_or("").chars().take(40).collect();
+            let first = text.trim().lines().next().unwrap_or("").to_string();
+            let first = if first.is_empty() { attachments.first().map(|a| a.name.clone()).unwrap_or_default() } else { first };
+            let t: String = first.chars().take(40).collect();
             if !t.is_empty() {
                 m.title = t;
             }
@@ -245,7 +322,7 @@ pub async fn send(app: AppHandle, session_id: String, text: String) -> Result<()
         let t = targets.clone();
         tauri::async_runtime::spawn_blocking(move || snapshot(&t)).await.unwrap_or_default()
     };
-    let (mut cmd, stdin_prompt) = build_command(&meta, &bin);
+    let (mut cmd, stdin_prompt) = build_command(&meta, &bin, &extras);
     cmd.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).kill_on_drop(true);
     let mut child = match cmd.spawn() {
         Ok(c) => c,
@@ -258,7 +335,7 @@ pub async fn send(app: AppHandle, session_id: String, text: String) -> Result<()
     };
     if stdin_prompt {
         if let Some(mut stdin) = child.stdin.take() {
-            let t = text.clone();
+            let t = prompt;
             tokio::spawn(async move {
                 let _ = stdin.write_all(t.as_bytes()).await;
                 let _ = stdin.shutdown().await;

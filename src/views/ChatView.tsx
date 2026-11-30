@@ -1,7 +1,12 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { open as openDialog } from "@tauri-apps/plugin-dialog";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { api } from "../lib/api";
 import { run, useStore } from "../lib/store";
-import type { Access, AgentKind, ModelList, SessionMeta } from "../lib/types";
+import { errMsg, uid } from "../lib/util";
+import type { Access, AgentKind, Attachment, ModelList, SessionMeta, Skill } from "../lib/types";
+import { AttachmentChip } from "../components/Attachments";
+import { SCOPE_LABEL, SkillMenu, filterSkills } from "../components/SkillMenu";
 import { ChatItemView } from "../components/ChatItemView";
 import { promptDialog } from "../components/Dialogs";
 import { Loading } from "../components/Loading";
@@ -56,6 +61,40 @@ function useModelList(agent: AgentKind) {
   return { list, loading, refresh };
 }
 
+/** An attachment in the composer: saved (`att`) or still being saved. */
+interface PendingAtt {
+  key: string;
+  name: string;
+  mime: string;
+  size: number;
+  att?: Attachment;
+  preview?: string;
+}
+
+/** Composer attachments per session, kept while switching sessions. */
+const draftAtts = new Map<string, PendingAtt[]>();
+
+const skillCache = new Map<string, { at: number; list: Skill[] }>();
+
+function readAsDataUrl(file: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(String(r.result));
+    r.onerror = () => reject(r.error ?? new Error("读取文件失败"));
+    r.readAsDataURL(file);
+  });
+}
+
+function pastedName(file: File): string {
+  const d = new Date();
+  const p = (n: number) => String(n).padStart(2, "0");
+  const stamp = `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
+  const ext = (file.type.split("/")[1] ?? "bin").replace("jpeg", "jpg").replace("svg+xml", "svg");
+  // Clipboard images are all called "image.png"; give them distinct names.
+  if (!file.name || /^image\.\w+$/i.test(file.name)) return `paste-${stamp}.${ext}`;
+  return file.name;
+}
+
 /** Value used in the picker for "no --model flag, use the CLI's own default". */
 const DEFAULT_VALUE = "";
 
@@ -79,6 +118,7 @@ export function ChatView({ session }: { session: SessionMeta }) {
   const loaded = useStore((s) => !!s.transcripts[session.id]);
   const [text, setText] = useState("");
   const scroller = useRef<HTMLDivElement>(null);
+  const input = useRef<HTMLTextAreaElement>(null);
   const stick = useRef(true);
   const running = session.status === "running";
   const motion = useMotion();
@@ -95,6 +135,157 @@ export function ChatView({ session }: { session: SessionMeta }) {
   const streamingAt = running && items[items.length - 1]?.kind === "assistant" ? items.length - 1 : -1;
   const since = running ? turnStart(items) : null;
 
+  // ---------- attachments ----------
+  const sid = useRef(session.id);
+  sid.current = session.id;
+  const [atts, setAttsState] = useState<PendingAtt[]>(() => draftAtts.get(session.id) ?? []);
+  const updateAtts = useCallback((sessionId: string, f: (prev: PendingAtt[]) => PendingAtt[]) => {
+    const next = f(draftAtts.get(sessionId) ?? []);
+    draftAtts.set(sessionId, next);
+    if (sid.current === sessionId) setAttsState(next);
+  }, []);
+  const [dragOver, setDragOver] = useState(false);
+
+  /** Pasted/dropped data without a path on disk: saved by the backend. */
+  const addBlobs = useCallback(
+    (files: File[]) => {
+      const sessionId = sid.current;
+      for (const file of files) {
+        const key = uid();
+        const name = pastedName(file);
+        const mime = file.type || "application/octet-stream";
+        const preview = mime.startsWith("image/") ? URL.createObjectURL(file) : undefined;
+        updateAtts(sessionId, (p) => [...p, { key, name, mime, size: file.size, preview }]);
+        readAsDataUrl(file)
+          .then((data) => api.attachmentSave(sessionId, name, mime, data))
+          .then((att) => updateAtts(sessionId, (p) => p.map((x) => (x.key === key ? { ...x, att } : x))))
+          .catch((e) => {
+            updateAtts(sessionId, (p) => p.filter((x) => x.key !== key));
+            if (preview) URL.revokeObjectURL(preview);
+            useStore.getState().toast(`无法添加附件 ${name}：${errMsg(e)}`, "error");
+          });
+      }
+    },
+    [updateAtts],
+  );
+
+  /** Files on disk: referenced in place. */
+  const addPaths = useCallback(
+    async (paths: string[]) => {
+      const sessionId = sid.current;
+      const list = await run(() => api.attachmentInfo(paths));
+      if (!list) return;
+      updateAtts(sessionId, (p) => {
+        const have = new Set(p.map((x) => x.att?.path));
+        const fresh = list.filter((a) => !have.has(a.path)).map((att) => ({ key: uid(), name: att.name, mime: att.mime, size: att.size, att }));
+        return [...p, ...fresh];
+      });
+    },
+    [updateAtts],
+  );
+
+  const removeAtt = (key: string) =>
+    updateAtts(session.id, (p) => {
+      const x = p.find((a) => a.key === key);
+      if (x?.preview) URL.revokeObjectURL(x.preview);
+      return p.filter((a) => a.key !== key);
+    });
+
+  const pickFiles = async () => {
+    const r = await openDialog({ multiple: true, directory: false, title: "选择附件" });
+    if (!r) return;
+    addPaths(Array.isArray(r) ? r : [r]);
+  };
+
+  // Files dragged onto the window (the native drop gives real paths).
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    let live = true;
+    let webview;
+    try {
+      webview = getCurrentWebview();
+    } catch {
+      return;
+    }
+    webview
+      .onDragDropEvent((e) => {
+        const t = e.payload.type;
+        if (t === "enter" || t === "over") setDragOver(true);
+        else if (t === "leave") setDragOver(false);
+        else if (t === "drop") {
+          setDragOver(false);
+          if (e.payload.paths.length) addPaths(e.payload.paths);
+        }
+      })
+      .then((u) => {
+        if (live) unlisten = u;
+        else u();
+      })
+      .catch(() => {});
+    return () => {
+      live = false;
+      unlisten?.();
+    };
+  }, [addPaths]);
+
+  // ---------- skills ----------
+  const [skills, setSkills] = useState<Skill[] | null>(() => skillCache.get(session.id)?.list ?? null);
+  const loadSkills = useCallback((force = false) => {
+    const sessionId = sid.current;
+    const c = skillCache.get(sessionId);
+    if (c && !force && Date.now() - c.at < 30_000) {
+      setSkills(c.list);
+      return;
+    }
+    if (force || !c) setSkills(c?.list ?? null);
+    api
+      .skillList(sessionId)
+      .then((list) => {
+        skillCache.set(sessionId, { at: Date.now(), list });
+        if (sid.current === sessionId) setSkills(list);
+      })
+      .catch(() => sid.current === sessionId && setSkills((s) => s ?? []));
+  }, []);
+  const [caret, setCaret] = useState(0);
+  const [menuClosed, setMenuClosed] = useState(false);
+  const [active, setActive] = useState(0);
+  const firstWs = text.search(/\s/);
+  const tokenEnd = firstWs < 0 ? text.length : firstWs;
+  const menuOpen = !running && !menuClosed && text.startsWith("/") && caret >= 1 && caret <= tokenEnd;
+  const query = menuOpen ? text.slice(1, caret) : "";
+  const shownSkills = menuOpen ? filterSkills(skills ?? [], query) : [];
+  const invoked = text.startsWith("/") ? skills?.find((s) => s.name === text.slice(1, tokenEnd)) : undefined;
+
+  useEffect(() => {
+    if (menuOpen) loadSkills();
+  }, [menuOpen, loadSkills]);
+  useEffect(() => setActive(0), [query]);
+
+  const syncCaret = () => setCaret(input.current?.selectionStart ?? 0);
+  const pickSkill = (s: Skill) => {
+    const rest = text.slice(tokenEnd).replace(/^\s*/, "");
+    const next = `/${s.name} ${rest}`;
+    setText(next);
+    sessionStorageSet(`draft.${session.id}`, next);
+    const pos = s.name.length + 2;
+    setCaret(pos);
+    requestAnimationFrame(() => {
+      input.current?.focus();
+      input.current?.setSelectionRange(pos, pos);
+    });
+  };
+  const openSkills = () => {
+    const next = text.startsWith("/") ? text : text ? `/ ${text}` : "/";
+    setText(next);
+    setMenuClosed(false);
+    setCaret(1);
+    loadSkills(true);
+    requestAnimationFrame(() => {
+      input.current?.focus();
+      input.current?.setSelectionRange(1, 1);
+    });
+  };
+
   useEffect(() => {
     if (!loaded) loadTranscript(session.id);
   }, [session.id, loaded, loadTranscript]);
@@ -108,16 +299,30 @@ export function ChatView({ session }: { session: SessionMeta }) {
     stick.current = true;
     const draft = sessionStorageGet(`draft.${session.id}`);
     setText(draft ?? "");
+    setAttsState(draftAtts.get(session.id) ?? []);
+    setMenuClosed(false);
+    setSkills(skillCache.get(session.id)?.list ?? null);
   }, [session.id]);
+
+  const uploading = atts.some((a) => !a.att);
+  const canSend = !running && !uploading && (!!text.trim() || atts.length > 0);
 
   const send = async () => {
     const t = text.trim();
-    if (!t || running) return;
+    if (!canSend) return;
+    const sessionId = session.id;
+    const sent = atts;
     setText("");
-    sessionStorageSet(`draft.${session.id}`, "");
+    sessionStorageSet(`draft.${sessionId}`, "");
+    updateAtts(sessionId, () => []);
     stick.current = true;
-    const ok = await run(() => api.sessionSend(session.id, t));
-    if (ok === undefined) setText(t);
+    const ok = await run(() => api.sessionSend(sessionId, t, sent.map((a) => a.att!)));
+    if (ok === undefined) {
+      setText(t);
+      updateAtts(sessionId, (p) => [...sent, ...p]);
+    } else {
+      for (const a of sent) if (a.preview) URL.revokeObjectURL(a.preview);
+    }
   };
 
   const patch = async (p: { title?: string; model?: string; access?: Access }) => {
@@ -209,15 +414,78 @@ export function ChatView({ session }: { session: SessionMeta }) {
           ))}
       </div>
 
-      <div className="composer">
+      <div className={`composer ${dragOver ? "drag-over" : ""}`}>
+        {menuOpen && (
+          <SkillMenu
+            skills={skills}
+            shown={shownSkills}
+            active={active}
+            onHover={setActive}
+            onPick={pickSkill}
+            onRefresh={() => loadSkills(true)}
+          />
+        )}
+        {dragOver && <div className="drop-hint">松开以添加附件</div>}
+        {invoked && !menuOpen && (
+          <div className="skill-invoked" title={invoked.path}>
+            <Icon name="zap" size={12} />
+            将使用{invoked.kind === "skill" ? "技能" : "命令"} <b>/{invoked.name}</b>
+            <span className="muted ellipsis">{SCOPE_LABEL[invoked.scope]} · {invoked.source}{invoked.description ? ` · ${invoked.description}` : ""}</span>
+          </div>
+        )}
+        {atts.length > 0 && (
+          <div className="att-row">
+            {atts.map((a) => (
+              <AttachmentChip key={a.key} att={a.att} name={a.name} mime={a.mime} size={a.size} preview={a.preview} pending={!a.att} onRemove={() => removeAtt(a.key)} />
+            ))}
+          </div>
+        )}
         <textarea
+          ref={input}
           value={text}
-          placeholder={running ? "Agent 正在工作，完成后可继续发送…" : "输入消息，Enter 发送，Shift+Enter 换行"}
+          placeholder={running ? "Agent 正在工作，完成后可继续发送…" : "输入消息，Enter 发送，Shift+Enter 换行；/ 调用技能，可粘贴图片或拖入文件"}
           onChange={(e) => {
             setText(e.target.value);
+            setCaret(e.target.selectionStart ?? e.target.value.length);
+            if (!e.target.value.startsWith("/") || e.target.value === "/") setMenuClosed(false);
             sessionStorageSet(`draft.${session.id}`, e.target.value);
           }}
+          onSelect={syncCaret}
+          onBlur={() => setMenuClosed(true)}
+          onFocus={() => setMenuClosed(false)}
+          onPaste={(e) => {
+            const files = Array.from(e.clipboardData.files ?? []);
+            if (!files.length) return;
+            // Copying from an office document / spreadsheet also puts a picture
+            // of it on the clipboard: paste the text then.
+            if (e.clipboardData.getData("text/plain").trim() && e.clipboardData.getData("text/html").trim()) return;
+            e.preventDefault();
+            addBlobs(files);
+          }}
           onKeyDown={(e) => {
+            if (menuOpen && !e.nativeEvent.isComposing) {
+              const n = shownSkills.length;
+              if (e.key === "ArrowDown" && n) {
+                e.preventDefault();
+                setActive((a) => (a + 1) % n);
+                return;
+              }
+              if (e.key === "ArrowUp" && n) {
+                e.preventDefault();
+                setActive((a) => (a - 1 + n) % n);
+                return;
+              }
+              if ((e.key === "Enter" || e.key === "Tab") && !e.shiftKey && n) {
+                e.preventDefault();
+                pickSkill(shownSkills[Math.min(active, n - 1)]);
+                return;
+              }
+              if (e.key === "Escape") {
+                e.preventDefault();
+                setMenuClosed(true);
+                return;
+              }
+            }
             if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
               e.preventDefault();
               send();
@@ -226,6 +494,12 @@ export function ChatView({ session }: { session: SessionMeta }) {
           rows={3}
         />
         <div className="composer-bar">
+          <button type="button" className="icon-btn" title="添加附件（也可粘贴图片或拖入文件）" disabled={running} onClick={pickFiles}>
+            <Icon name="clip" size={15} />
+          </button>
+          <button type="button" className="icon-btn" title="技能与命令（输入 / 调出）" disabled={running} onClick={openSkills}>
+            <Icon name="zap" size={15} />
+          </button>
           <Picker
             icon="spark"
             label={modelLabel}
@@ -265,7 +539,7 @@ export function ChatView({ session }: { session: SessionMeta }) {
           {running ? (
             <button className="btn danger sm" onClick={() => run(() => api.sessionStop(session.id))}><Icon name="stop" size={13} /> 停止</button>
           ) : (
-            <button className="btn primary sm" disabled={!text.trim()} onClick={send}><Icon name="send" size={13} /> 发送</button>
+            <button className="btn primary sm" disabled={!canSend} title={uploading ? "附件处理中…" : undefined} onClick={send}><Icon name="send" size={13} /> 发送</button>
           )}
         </div>
       </div>

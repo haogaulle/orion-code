@@ -3,6 +3,7 @@ import type { ChatItem, MotionSettings, ToolCall, TurnStats } from "../lib/types
 import { confetti, type TurnSummary } from "./ChatMotion";
 import { baseName } from "../lib/util";
 import { InlineEdit } from "./DiffView";
+import { AttachmentChip } from "./Attachments";
 import { Icon } from "./Icon";
 import { Markdown } from "./Markdown";
 
@@ -83,6 +84,35 @@ function TurnFinale({ stats: s, summary, fresh }: { stats: TurnStats; summary?: 
   );
 }
 
+function UserMessage({ item, enter = "" }: { item: ChatItem; enter?: string }) {
+  const text = item.text ?? "";
+  // A leading `/name` invoked a skill or prompt command.
+  const m = /^\/(\S+)/.exec(text);
+  return (
+    <div className={`msg user${enter}`}>
+      <div className="user-stack">
+        {item.attachments?.length ? (
+          <div className="att-row end">
+            {item.attachments.map((a) => <AttachmentChip key={a.path} att={a} name={a.name} mime={a.mime} size={a.size} />)}
+          </div>
+        ) : null}
+        {text && (
+          <div className="bubble pre-wrap">
+            {m ? (
+              <>
+                <span className="skill-tag">/{m[1]}</span>
+                {text.slice(m[0].length)}
+              </>
+            ) : (
+              text
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
 export interface ChatItemProps {
   item: ChatItem;
   /** Arrived after the transcript was opened, so entrance effects may play. */
@@ -98,7 +128,7 @@ export const ChatItemView = memo(function ChatItemView({ item, fresh = false, st
   const enter = fresh && motion?.shimmer ? " enter" : "";
   switch (item.kind) {
     case "user":
-      return <div className={`msg user${enter}`}><div className="bubble pre-wrap">{item.text}</div></div>;
+      return <UserMessage item={item} enter={enter} />;
     case "assistant":
       return <div className={`msg assistant${enter}${streaming && motion?.shimmer ? " streaming" : ""}`}><Markdown text={item.text ?? ""} /></div>;
     case "reasoning":

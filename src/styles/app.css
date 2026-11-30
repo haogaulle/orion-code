@@ -241,6 +241,46 @@ textarea.input { height: auto; padding: 8px 10px; resize: vertical; }
 .composer textarea { width: 100%; resize: none; border: 1px solid var(--line2); border-radius: 10px; background: var(--bg2); padding: 10px 12px; outline: none; user-select: text; min-height: 64px; max-height: 240px; }
 .composer textarea:focus { border-color: var(--accent); }
 .composer-bar { display: flex; align-items: center; gap: 8px; margin-top: 6px; }
+.composer { position: relative; }
+.composer.drag-over textarea { border-color: var(--accent); border-style: dashed; }
+.drop-hint { position: absolute; inset: 6px 12px; display: grid; place-items: center; border: 1.5px dashed var(--accent); border-radius: 10px; background: var(--accent-bg); color: var(--accent); font-size: 13px; pointer-events: none; z-index: 5; }
+.composer-bar .icon-btn:disabled { opacity: .45; cursor: default; }
+
+/* attachments */
+.att-row { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
+.att-row.end { justify-content: flex-end; margin-bottom: 4px; }
+.att-chip { position: relative; display: flex; align-items: center; gap: 7px; height: 44px; max-width: 220px; padding: 0 10px 0 8px; border: 1px solid var(--line2); border-radius: 8px; background: var(--bg2); font-size: 12px; }
+.att-chip.image { padding: 0; width: 64px; height: 64px; max-width: none; overflow: hidden; }
+.att-chip.image img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.att-chip.pending { opacity: .7; }
+.att-icon { display: grid; place-items: center; width: 28px; height: 28px; border-radius: 6px; background: var(--bg3); color: var(--fg2); flex: none; }
+.att-meta { display: flex; flex-direction: column; min-width: 0; line-height: 1.3; }
+.att-name { max-width: 160px; }
+.att-size { font-size: 11px; color: var(--fg3); }
+.att-busy { position: absolute; inset: 0; display: grid; place-items: center; background: rgba(0,0,0,.25); }
+.att-remove { position: absolute; top: 3px; right: 3px; width: 17px; height: 17px; display: none; place-items: center; padding: 0; border: none; border-radius: 50%; background: rgba(0,0,0,.6); color: #fff; cursor: pointer; }
+.att-chip:hover .att-remove { display: grid; }
+.user-stack { display: flex; flex-direction: column; align-items: flex-end; max-width: 75%; }
+.msg.user .user-stack .bubble { max-width: 100%; }
+.skill-tag { display: inline-block; font-family: var(--mono); font-size: 12px; color: var(--purple); background: rgba(187,154,247,.14); border-radius: 4px; padding: 0 5px; margin-right: 2px; }
+
+/* skills */
+.skill-menu { position: absolute; left: 16px; right: 16px; bottom: calc(100% - 4px); z-index: 160; background: var(--bg2); border: 1px solid var(--line2); border-radius: 9px; box-shadow: 0 12px 32px rgba(0,0,0,.35); padding: 4px; }
+.skill-menu-head { display: flex; align-items: center; gap: 10px; padding: 4px 8px 6px; font-size: 11.5px; color: var(--fg2); }
+.link-btn { border: none; background: transparent; color: var(--accent); cursor: pointer; padding: 0; }
+.skill-list { max-height: min(320px, 45vh); overflow-y: auto; }
+.skill-empty { padding: 10px; line-height: 1.6; }
+.skill-item { display: flex; flex-direction: column; gap: 2px; width: 100%; text-align: left; border: none; background: transparent; padding: 6px 10px; border-radius: 6px; cursor: pointer; }
+.skill-item.active { background: var(--accent-bg); }
+.skill-line { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.skill-name { font-family: var(--mono); font-size: 12.5px; color: var(--fg); flex: none; }
+.skill-kind { font-size: 10.5px; padding: 0 5px; border-radius: 4px; background: rgba(187,154,247,.14); color: var(--purple); flex: none; }
+.skill-kind.command { background: var(--green-bg); color: var(--green); }
+.skill-src { font-size: 11px; color: var(--fg3); min-width: 0; }
+.skill-desc { font-size: 11.5px; color: var(--fg2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.skill-invoked { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; font-size: 12px; color: var(--fg2); min-width: 0; }
+.skill-invoked b { font-family: var(--mono); color: var(--purple); font-weight: 500; }
+.skill-invoked .muted { min-width: 0; }
 
 .md { line-height: 1.65; word-break: break-word; }
 .md p { margin: 6px 0; }
