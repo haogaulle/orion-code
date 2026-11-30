@@ -7,12 +7,42 @@ import { MenuItem, openMenu } from "../components/ContextMenu";
 import { confirmDialog, confirmOk, promptDialog } from "../components/Dialogs";
 import { showDiff } from "../components/DiffModal";
 import { Icon } from "../components/Icon";
+import { Loading, ProgressBar, SkeletonRows } from "../components/Loading";
 import { AddWorktreeDialog, AdoptDialog, WorktreePreset } from "../components/WorktreeDialogs";
 import { CommitGraph, CommitGraphHandle } from "./CommitGraph";
 
 const PAGE = 1500;
 
 const samePath = (a: string, b: string) => normPath(a) === normPath(b);
+
+type SideData = { path: string; branches: BranchList; overview: RepoOverview; worktrees: WorktreeEntry[] };
+/** `key` identifies path + filters the log was loaded for. */
+type LogData = { key: string; limit: number; data: LogResult };
+
+/** Progress text shown while a git action runs. */
+const OP_LABEL: Partial<Record<GitAction["op"], string>> = {
+  checkout: "切换分支中",
+  checkoutRemote: "检出中",
+  checkoutCommit: "检出中",
+  createBranch: "创建分支中",
+  renameBranch: "重命名中",
+  deleteBranch: "删除分支中",
+  deleteRemoteBranch: "删除中",
+  createTag: "创建标签中",
+  deleteTag: "删除标签中",
+  merge: "合并中",
+  rebase: "变基中",
+  cherryPick: "Cherry-pick 中",
+  revert: "回滚中",
+  reset: "重置中",
+  push: "推送中",
+  pull: "拉取中",
+  fetch: "抓取中",
+  stash: "暂存中",
+  stashPop: "恢复暂存中",
+  abortMerge: "中止合并中",
+  abortRebase: "中止变基中",
+};
 
 /**
  * Branches, history and worktrees of a repository. `path` is the worktree shown
@@ -23,9 +53,10 @@ export function BranchesView({ path: initialPath }: { path: string }) {
   useEffect(() => setPath(initialPath), [initialPath]);
   const gitTick = useStore((s) => s.gitTick);
   const bumpGit = useStore((s) => s.bumpGit);
-  const [branches, setBranches] = useState<BranchList | null>(null);
-  const [log, setLog] = useState<LogResult | null>(null);
-  const [overview, setOverview] = useState<RepoOverview | null>(null);
+  const [side, setSide] = useState<SideData | null>(null);
+  const [sideLoading, setSideLoading] = useState(false);
+  const [logData, setLogData] = useState<LogData | null>(null);
+  const [logLoading, setLogLoading] = useState(false);
   const [limit, setLimit] = useState(PAGE);
   const [onlyCurrent, setOnlyCurrent] = useState(false);
   const [search, setSearch] = useState("");
@@ -33,47 +64,77 @@ export function BranchesView({ path: initialPath }: { path: string }) {
   const [selected, setSelected] = useState<Commit | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [branchFilter, setBranchFilter] = useState("");
-  const [worktrees, setWorktrees] = useState<WorktreeEntry[]>([]);
   const [wtDialog, setWtDialog] = useState<WorktreePreset | null>(null);
   const [adopting, setAdopting] = useState<WorktreeEntry | null>(null);
   const openers = useStore((s) => s.settings?.openers ?? []);
   const selection = useStore((s) => s.selection);
-  const repoId = worktrees.find((w) => w.repoId)?.repoId;
-  const sourceRepo = useStore((s) => s.repos.find((r) => r.id === repoId));
   const graph = useRef<CommitGraphHandle>(null);
   const loadingMore = useRef(false);
-
-  const reload = useCallback(async () => {
-    try {
-      const [b, l, o, w] = await Promise.all([
-        api.gitBranches(path),
-        api.gitLog(path, limit, onlyCurrent ? "HEAD" : null, query || null),
-        api.repoOverview(path),
-        api.worktreeList(path).catch(() => [] as WorktreeEntry[]),
-      ]);
-      setBranches(b);
-      setLog(l);
-      setOverview(o);
-      setWorktrees(w);
-    } catch (e) {
-      useStore.getState().toast(errMsg(e), "error");
-    } finally {
-      loadingMore.current = false;
-    }
-  }, [path, limit, onlyCurrent, query]);
-
-  useEffect(() => {
-    reload();
-  }, [reload, gitTick]);
+  const busyRef = useRef(false);
+  const sideSeq = useRef(0);
+  const logSeq = useRef(0);
 
   useEffect(() => {
     setSelected(null);
     setLimit(PAGE);
   }, [path]);
 
+  // Branches/overview/worktrees are cheap; the log can take seconds on a big
+  // repo. Load them separately so the sidebar shows up without waiting for the
+  // graph, and drop responses that a newer request (e.g. another worktree) has
+  // superseded.
+  useEffect(() => {
+    const id = ++sideSeq.current;
+    setSideLoading(true);
+    Promise.all([api.gitBranches(path), api.repoOverview(path), api.worktreeList(path).catch(() => [] as WorktreeEntry[])])
+      .then(([branches, overview, worktrees]) => {
+        if (id === sideSeq.current) setSide({ path, branches, overview, worktrees });
+      })
+      .catch((e) => id === sideSeq.current && useStore.getState().toast(errMsg(e), "error"))
+      .finally(() => id === sideSeq.current && setSideLoading(false));
+  }, [path, gitTick]);
+
+  const logKey = `${path}\n${onlyCurrent}\n${query}`;
+  useEffect(() => {
+    const id = ++logSeq.current;
+    setLogLoading(true);
+    api
+      .gitLog(path, limit, onlyCurrent ? "HEAD" : null, query || null)
+      .then((data) => {
+        if (id === logSeq.current) setLogData({ key: logKey, limit, data });
+      })
+      .catch((e) => id === logSeq.current && useStore.getState().toast(errMsg(e), "error"))
+      .finally(() => {
+        if (id !== logSeq.current) return;
+        setLogLoading(false);
+        loadingMore.current = false;
+      });
+  }, [path, limit, onlyCurrent, query, logKey, gitTick]);
+
+  // Data belonging to another worktree is never shown: its menus would act on
+  // the wrong checkout. The worktree list is per repository, so it is kept.
+  const branches = side?.path === path ? side.branches : null;
+  const overview = side?.path === path ? side.overview : null;
+  const worktrees = side?.worktrees ?? [];
+  const repoId = worktrees.find((w) => w.repoId)?.repoId;
+  const sourceRepo = useStore((s) => s.repos.find((r) => r.id === repoId));
+  const logSamePath = !!logData && logData.key.startsWith(`${path}\n`);
+  const log = logSamePath ? logData!.data : null;
+  const logFresh = logData?.key === logKey;
+  /** Filter (全部/当前分支, search) changed: old rows stay, dimmed. */
+  const logStale = logLoading && !!log && !logFresh;
+  const loadingMoreNow = logLoading && logFresh && limit > logData!.limit;
+  const switching = !branches || !log;
+
   const act = async (action: GitAction, ok: string, label?: string) => {
-    setBusy(label ?? ok);
+    if (busyRef.current) {
+      useStore.getState().toast(`请等待「${busy}」完成`, "info");
+      return false;
+    }
+    busyRef.current = true;
+    setBusy(label ?? OP_LABEL[action.op] ?? "处理中");
     const r = await run(() => api.gitAction(path, action), ok);
+    busyRef.current = false;
     setBusy(null);
     bumpGit();
     return r !== undefined;
@@ -91,8 +152,14 @@ export function BranchesView({ path: initialPath }: { path: string }) {
   };
 
   const wtAct = async (action: WorktreeAction, label = "处理中") => {
+    if (busyRef.current) {
+      useStore.getState().toast(`请等待「${busy}」完成`, "info");
+      return;
+    }
+    busyRef.current = true;
     setBusy(label);
     const r = await run(() => api.worktreeAction(path, action));
+    busyRef.current = false;
     setBusy(null);
     if (r) {
       useStore.getState().toast(r.message, r.message.includes("未删除") ? "info" : "success");
@@ -133,13 +200,13 @@ export function BranchesView({ path: initialPath }: { path: string }) {
       ...(w.workspace && !(selection?.kind === "workspace" && selection.id === w.workspace.id) ? [{ label: `前往工作区「${w.workspace.name}」`, onClick: () => useStore.getState().select({ kind: "workspace", id: w.workspace!.id }) }] : []),
       { separator: true },
       w.locked
-        ? { label: "解锁", onClick: () => wtAct({ op: "unlock", path: w.path }) }
+        ? { label: "解锁", onClick: () => wtAct({ op: "unlock", path: w.path }, "解锁中") }
         : {
             label: "锁定…",
             disabled: w.isMain,
             onClick: async () => {
               const reason = await promptDialog({ title: "锁定工作树", label: "锁定原因（可选）", placeholder: "例如：位于移动硬盘上", allowEmpty: true, okText: "锁定" });
-              if (reason !== null) wtAct({ op: "lock", path: w.path, reason });
+              if (reason !== null) wtAct({ op: "lock", path: w.path, reason }, "锁定中");
             },
           },
       {
@@ -301,7 +368,7 @@ export function BranchesView({ path: initialPath }: { path: string }) {
         onContextMenu={(e) => openMenu(e, wtMenu(w))}
         title={`${w.path}\n${w.branch ?? `detached ${w.shortHead ?? ""}`}${w.lockReason ? `\n锁定：${w.lockReason}` : ""}${w.prunableReason ? `\n失效：${w.prunableReason}` : ""}${w.workspace ? `\n工作区：${w.workspace.name}` : ""}`}
       >
-        <Icon name={w.isMain ? "repo" : "folder"} size={13} />
+        {on && switching ? <span className="spinner" title="加载中" /> : <Icon name={w.isMain ? "repo" : "folder"} size={13} />}
         <span className="ellipsis wt-name">{wtName(w)}</span>
         <span className="ellipsis grow wt-branch">{w.branch ?? `@${w.shortHead ?? ""}`}</span>
         {w.locked && <span className="badge warn">锁定</span>}
@@ -340,6 +407,7 @@ export function BranchesView({ path: initialPath }: { path: string }) {
             <Icon name="more" size={15} />
           </button>
         </div>
+        <ProgressBar active={!!busy || sideLoading} />
         {busy && <div className="busy-line"><span className="spinner" /> {busy}…</div>}
         {overview?.state && (
           <div className="state-banner">
@@ -355,7 +423,7 @@ export function BranchesView({ path: initialPath }: { path: string }) {
           </div>
         )}
         <div className="branch-head-info">
-          <Icon name="branch" size={13} /> <b>{current ?? `HEAD (${branches?.head ?? "-"})`}</b>
+          <Icon name="branch" size={13} /> <b>{branches ? current ?? `HEAD (${branches.head ?? "-"})` : "…"}</b>
           {overview?.upstream && <span className="muted"> → {overview.upstream}</span>}
           {!!overview?.ahead && <span className="badge">↑{overview.ahead}</span>}
           {!!overview?.behind && <span className="badge">↓{overview.behind}</span>}
@@ -376,16 +444,17 @@ export function BranchesView({ path: initialPath }: { path: string }) {
                   ...(sourceRepo && !(selection?.kind === "repo" && selection.id === sourceRepo.id)
                     ? [{ label: `打开源仓库「${sourceRepo.name}」`, onClick: () => useStore.getState().select({ kind: "repo", id: sourceRepo.id }) }, { separator: true }]
                     : []),
-                  { label: "清理失效工作树（prune）", onClick: () => wtAct({ op: "prune" }) },
-                  { label: "修复工作树链接（repair）", onClick: () => wtAct({ op: "repair" }) },
+                  { label: "清理失效工作树（prune）", onClick: () => wtAct({ op: "prune" }, "清理中") },
+                  { label: "修复工作树链接（repair）", onClick: () => wtAct({ op: "repair" }, "修复中") },
                 ])
               }
             >
               <Icon name="more" size={12} />
             </button>
           </div>
-          {grouped.worktrees.map(worktreeRow)}
-          <div className="branch-group">本地分支 <span className="muted">{grouped.local.length}</span></div>
+          {side ? grouped.worktrees.map(worktreeRow) : <SkeletonRows rows={2} />}
+          {!branches && <SkeletonRows rows={side ? 8 : 6} />}
+          {branches && <div className="branch-group">本地分支 <span className="muted">{grouped.local.length}</span></div>}
           {grouped.local.map((b) => branchRow(b, localMenu))}
           {grouped.remotes.map(([remote, list]) => (
             <div key={remote}>
@@ -414,7 +483,10 @@ export function BranchesView({ path: initialPath }: { path: string }) {
             {query && <button className="icon-btn" onClick={() => { setSearch(""); setQuery(""); }}><Icon name="x" size={12} /></button>}
           </div>
           <div className="grow" />
-          <span className="muted small">{log ? `${log.commits.length}${log.hasMore ? "+" : ""} 个提交` : "加载中…"}</span>
+          <span className="muted small row">
+            {logLoading && <span className="spinner" />}
+            {log && !logStale ? `${log.commits.length}${log.hasMore ? "+" : ""} 个提交` : "加载中…"}
+          </span>
         </div>
         <div className="history-cols">
           <span style={{ flex: 1 }}>图谱 / 提交信息</span>
@@ -422,7 +494,10 @@ export function BranchesView({ path: initialPath }: { path: string }) {
           <span className="commit-date">时间</span>
           <span className="commit-hash">提交</span>
         </div>
+        <ProgressBar active={logLoading && !loadingMoreNow} />
+        {!log && <SkeletonRows rows={18} graph />}
         {log && (
+          <div className={`col fill ${logStale ? "stale" : ""}`}>
           <CommitGraph
             ref={graph}
             commits={log.commits}
@@ -433,8 +508,10 @@ export function BranchesView({ path: initialPath }: { path: string }) {
             onMenu={commitMenu}
             onNearEnd={onNearEnd}
           />
+          </div>
         )}
-        {log && log.commits.length === 0 && <div className="empty">没有提交</div>}
+        {log && !logStale && log.commits.length === 0 && <div className="empty">没有提交</div>}
+        {loadingMoreNow && <div className="load-more"><span className="spinner" /> 加载更多提交…</div>}
       </div>
 
       {selected && <CommitDetailPane path={path} commit={selected} onClose={() => setSelected(null)} />}
@@ -476,6 +553,7 @@ function CommitDetailPane({ path, commit, onClose }: { path: string; commit: Com
         <button className="icon-btn" onClick={onClose}><Icon name="x" size={14} /></button>
       </div>
       {err && <div className="error-box">{err}</div>}
+      {!d && !err && <Loading />}
       {d && (
         <div className="cd-body">
           <div className="cd-msg pre-wrap">{d.message}</div>

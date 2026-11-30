@@ -8,6 +8,7 @@ import { DiffModalHost } from "./components/DiffModal";
 import { RepoView } from "./views/RepoView";
 import { WorkspaceView } from "./views/WorkspaceView";
 import { Icon } from "./components/Icon";
+import { Loading } from "./components/Loading";
 
 export default function App() {
   const { loaded, init, selection, repos, workspaces } = useStore();
@@ -22,7 +23,9 @@ export default function App() {
     <div className="app">
       <Sidebar />
       <main className="main">
-        {!loaded ? null : repo ? (
+        {!loaded ? (
+          <Loading className="fill" />
+        ) : repo ? (
           <RepoView key={repo.id} repo={repo} />
         ) : ws ? (
           <WorkspaceView key={ws.id} ws={ws} />
