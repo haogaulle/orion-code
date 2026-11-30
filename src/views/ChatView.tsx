@@ -6,7 +6,7 @@ import { run, useStore } from "../lib/store";
 import { errMsg, uid } from "../lib/util";
 import type { Access, AgentKind, Attachment, ModelList, SessionMeta, Skill } from "../lib/types";
 import { AttachmentChip } from "../components/Attachments";
-import { SCOPE_LABEL, SkillMenu, filterSkills } from "../components/SkillMenu";
+import { KIND_LABEL, SCOPE_LABEL, SkillMenu, filterSkills } from "../components/SkillMenu";
 import { ChatItemView } from "../components/ChatItemView";
 import { promptDialog } from "../components/Dialogs";
 import { Loading } from "../components/Loading";
@@ -422,10 +422,10 @@ export function ChatView({ session }: { session: SessionMeta }) {
         )}
         {dragOver && <div className="drop-hint">松开以添加附件</div>}
         {invoked && !menuOpen && (
-          <div className="skill-invoked" title={invoked.path}>
+          <div className="skill-invoked" title={invoked.path || invoked.source}>
             <Icon name="zap" size={12} />
-            将使用{invoked.kind === "skill" ? "技能" : "命令"} <b>/{invoked.name}</b>
-            <span className="muted ellipsis">{SCOPE_LABEL[invoked.scope]} · {invoked.source}{invoked.description ? ` · ${invoked.description}` : ""}</span>
+            将使用{KIND_LABEL[invoked.kind]} <b>/{invoked.name}</b>
+            <span className="muted ellipsis">{invoked.scope === "cli" ? invoked.source : `${SCOPE_LABEL[invoked.scope]} · ${invoked.source}`}{invoked.description ? ` · ${invoked.description}` : ""}</span>
           </div>
         )}
         {atts.length > 0 && (
@@ -470,7 +470,10 @@ export function ChatView({ session }: { session: SessionMeta }) {
                 setActive((a) => (a - 1 + n) % n);
                 return;
               }
-              if ((e.key === "Enter" || e.key === "Tab") && !e.shiftKey && n) {
+              // Enter sends a fully typed command; it only completes a partial one.
+              const typed = text.slice(1, tokenEnd);
+              const exact = (skills ?? []).some((s) => s.name === typed);
+              if ((e.key === "Tab" || (e.key === "Enter" && !exact)) && !e.shiftKey && n) {
                 e.preventDefault();
                 pickSkill(shownSkills[Math.min(active, n - 1)]);
                 return;

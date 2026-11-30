@@ -137,8 +137,9 @@ export interface Skill {
   description: string;
   path: string;
   dir: string;
-  kind: "skill" | "command";
-  scope: "project" | "user" | "plugin" | "custom";
+  /** "builtin": a command of the agent CLI itself (`/compact`, `/init`…). */
+  kind: "skill" | "command" | "builtin";
+  scope: "project" | "user" | "plugin" | "custom" | "cli";
   /** Where it was found, e.g. ".claude/skills". */
   source: string;
 }

@@ -75,6 +75,12 @@ impl Parser for ClaudeParser {
                     if let Some(m) = v.get("model").and_then(Value::as_str).filter(|m| !m.is_empty()) {
                         out.push(Out::Model(m.to_string()));
                     }
+                    if let Some(list) = v.get("slash_commands").and_then(Value::as_array) {
+                        let names: Vec<String> = list.iter().filter_map(Value::as_str).map(String::from).collect();
+                        if !names.is_empty() {
+                            out.push(Out::Commands(names));
+                        }
+                    }
                 }
             }
             "assistant" => {

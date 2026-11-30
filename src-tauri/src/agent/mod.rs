@@ -2,6 +2,7 @@
 //! spawns one non-interactive CLI process that resumes the agent's own session.
 
 pub mod attach;
+pub mod builtin;
 pub mod claude;
 pub mod codex;
 pub mod commitmsg;
@@ -25,6 +26,8 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 #[derive(Default)]
 pub struct Agents {
     running: Mutex<HashMap<String, tokio::sync::oneshot::Sender<()>>>,
+    /// Slash commands the Claude CLI reported in its last `init` event.
+    claude_commands: Mutex<Vec<String>>,
 }
 
 #[derive(Serialize, Clone)]
@@ -175,6 +178,11 @@ struct TurnExtras {
     read_dirs: Vec<String>,
     /// Images passed natively (Codex `--image`).
     images: Vec<String>,
+    /// Run `codex exec review` instead of a turn: custom instructions, or
+    /// `None` for the uncommitted changes.
+    review: Option<Option<String>>,
+    /// Where Codex writes its final message (`--output-last-message`).
+    last_message: Option<std::path::PathBuf>,
 }
 
 fn build_command(meta: &SessionMeta, bin: &str, extras: &TurnExtras) -> (tokio::process::Command, bool) {
@@ -200,6 +208,26 @@ fn build_command(meta: &SessionMeta, bin: &str, extras: &TurnExtras) -> (tokio::
             cmd.args(["--resume", id]);
         }
         (cmd, true)
+    } else if let Some(review) = &extras.review {
+        // A review runs in a thread of its own; the session's thread is kept.
+        cmd.args(["exec", "review", "--json", "--skip-git-repo-check"]);
+        codex_access_args(&mut cmd, &meta.access);
+        if let Some(m) = model {
+            cmd.args(["-m", m]);
+        }
+        if let Some(p) = &extras.last_message {
+            cmd.arg("--output-last-message").arg(p);
+        }
+        match review {
+            Some(_) => {
+                cmd.arg("-");
+                (cmd, true)
+            }
+            None => {
+                cmd.arg("--uncommitted");
+                (cmd, false)
+            }
+        }
     } else {
         cmd.arg("exec");
         if !extras.images.is_empty() {
@@ -213,17 +241,7 @@ fn build_command(meta: &SessionMeta, bin: &str, extras: &TurnExtras) -> (tokio::
             cmd.args(["resume", id]);
         }
         cmd.arg("--json");
-        match meta.access.as_str() {
-            "full" => {
-                cmd.arg("--dangerously-bypass-approvals-and-sandbox");
-            }
-            "readonly" => {
-                cmd.args(["-c", "sandbox_mode=\"read-only\"", "-c", "approval_policy=\"never\""]);
-            }
-            _ => {
-                cmd.args(["-c", "sandbox_mode=\"workspace-write\"", "-c", "approval_policy=\"never\""]);
-            }
-        }
+        codex_access_args(&mut cmd, &meta.access);
         if let Some(m) = model {
             cmd.args(["-m", m]);
         }
@@ -232,10 +250,29 @@ fn build_command(meta: &SessionMeta, bin: &str, extras: &TurnExtras) -> (tokio::
     }
 }
 
-/// Skills and prompt commands visible to a session.
-pub fn session_skills(store: &Store, session_id: &str) -> Result<Vec<skills::Skill>> {
+fn codex_access_args(cmd: &mut tokio::process::Command, access: &str) {
+    match access {
+        "full" => {
+            cmd.arg("--dangerously-bypass-approvals-and-sandbox");
+        }
+        "readonly" => {
+            cmd.args(["-c", "sandbox_mode=\"read-only\"", "-c", "approval_policy=\"never\""]);
+        }
+        _ => {
+            cmd.args(["-c", "sandbox_mode=\"workspace-write\"", "-c", "approval_policy=\"never\""]);
+        }
+    }
+}
+
+/// Skills and prompt commands visible to a session, then the agent CLI's own
+/// built-in commands.
+pub fn session_skills(store: &Store, agents: &Agents, session_id: &str) -> Result<Vec<skills::Skill>> {
     let meta = store.read(|d| d.sessions.iter().find(|s| s.id == session_id).cloned()).ok_or("会话不存在")?;
-    Ok(scope_skills(store, &meta))
+    let mut list = scope_skills(store, &meta);
+    let taken = list.iter().map(|s| s.name.clone()).collect();
+    let reported = agents.claude_commands.lock().clone();
+    list.extend(builtin::list(&meta.agent, &reported, &taken));
+    Ok(list)
 }
 
 fn scope_skills(store: &Store, meta: &SessionMeta) -> Vec<skills::Skill> {
@@ -286,9 +323,23 @@ pub async fn send(app: AppHandle, session_id: String, text: String, attachments:
             if !inside(&skill.dir, &meta.cwd) {
                 extras.read_dirs.push(skill.dir.clone());
             }
+        } else if meta.agent == "codex" {
+            // Claude Code runs its own commands in `-p` mode; `codex exec` has none.
+            let (name, args) = builtin::split(&prompt).unwrap_or_default();
+            match builtin::codex(name, args) {
+                Some(builtin::CodexTurn::Prompt(p)) => prompt = p,
+                Some(builtin::CodexTurn::Review(instructions)) => {
+                    prompt = instructions.clone().unwrap_or_default();
+                    extras.review = Some(instructions);
+                    extras.last_message = Some(std::env::temp_dir().join(format!("orion-review-{session_id}.md")));
+                }
+                Some(builtin::CodexTurn::Status) => return reply_locally(&app, &store, &meta, &text, &attachments, codex_status(&meta)),
+                Some(builtin::CodexTurn::Unsupported(msg)) => return reply_locally(&app, &store, &meta, &text, &attachments, msg),
+                None => {}
+            }
         }
     }
-    if !attachments.is_empty() {
+    if !attachments.is_empty() && extras.review.is_none() {
         let block = attach::prompt_block(&attachments, &meta.agent);
         prompt = if prompt.is_empty() { format!("Please look at the attached files.\n\n{block}") } else { format!("{prompt}\n\n{block}") };
         for a in &attachments {
@@ -324,7 +375,7 @@ pub async fn send(app: AppHandle, session_id: String, text: String, attachments:
         tauri::async_runtime::spawn_blocking(move || snapshot(&t)).await.unwrap_or_default()
     };
     let (mut cmd, stdin_prompt) = build_command(&meta, &bin, &extras);
-    cmd.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).kill_on_drop(true);
+    cmd.stdin(if stdin_prompt { std::process::Stdio::piped() } else { std::process::Stdio::null() }).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).kill_on_drop(true);
     let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => {
@@ -352,10 +403,39 @@ pub async fn send(app: AppHandle, session_id: String, text: String, attachments:
         Box::new(codex::CodexParser::new(meta.cwd.clone()))
     };
     let app2 = app.clone();
+    let keep_thread = extras.review.is_some();
+    let last_message = extras.last_message.take();
     tauri::async_runtime::spawn(async move {
-        run_turn(app2, session_id, child, parser, rx, targets, before).await;
+        run_turn(app2, session_id, child, parser, rx, targets, before, keep_thread, last_message).await;
     });
     Ok(())
+}
+
+/// Answers a slash command without running the agent.
+fn reply_locally(app: &AppHandle, store: &Store, meta: &SessionMeta, text: &str, attachments: &[Attachment], reply: String) -> Result<()> {
+    let user_item = Item { attachments: attachments.to_vec(), ..Item::text(new_id(), "user", text.trim().to_string()) };
+    emit_item(app, store, &meta.id, &user_item);
+    emit_item(app, store, &meta.id, &Item::text(new_id(), "assistant", reply));
+    let m = update_meta(store, &meta.id, |m| m.updated_at = now_ms())?;
+    emit_meta(app, &m);
+    Ok(())
+}
+
+fn codex_status(meta: &SessionMeta) -> String {
+    let model = meta.active_model.clone().or_else(|| meta.model.clone()).or_else(|| default_model("codex")).unwrap_or_else(|| "默认".into());
+    let access = match meta.access.as_str() {
+        "readonly" => "只读",
+        "full" => "完全访问",
+        _ => "可编辑",
+    };
+    format!(
+        "**Codex 会话状态**\n\n- 模型：`{model}`\n- 权限：{access}\n- 工作目录：`{}`\n- 线程 ID：`{}`\n- 已进行 {} 轮，输入 {} / 输出 {} Token",
+        meta.cwd,
+        meta.agent_session_id.as_deref().unwrap_or("（尚未开始）"),
+        meta.turns,
+        meta.input_tokens,
+        meta.output_tokens
+    )
 }
 
 async fn run_turn(
@@ -366,6 +446,8 @@ async fn run_turn(
     mut cancel: tokio::sync::oneshot::Receiver<()>,
     targets: Vec<String>,
     before: Fingerprint,
+    keep_thread: bool,
+    last_message: Option<std::path::PathBuf>,
 ) {
     let store = app.state::<Store>();
     let stdout = child.stdout.take().unwrap();
@@ -379,10 +461,18 @@ async fn run_turn(
     });
     let mut lines = BufReader::new(stdout).lines();
     let mut cancelled = false;
+    let answered = std::sync::atomic::AtomicBool::new(false);
     let handle = |outs: Vec<Out>| {
         for o in outs {
             match o {
-                Out::Item(item) => emit_item(&app, &store, &session_id, &item),
+                Out::Item(item) => {
+                    if item.kind == "assistant" {
+                        answered.store(true, std::sync::atomic::Ordering::Relaxed);
+                    }
+                    emit_item(&app, &store, &session_id, &item)
+                }
+                Out::Commands(list) => *app.state::<Arc<Agents>>().claude_commands.lock() = list,
+                Out::SessionId(_) if keep_thread => {}
                 Out::SessionId(id) => {
                     if let Ok(m) = update_meta(&store, &session_id, |m| m.agent_session_id = Some(id)) {
                         emit_meta(&app, &m);
@@ -443,6 +533,14 @@ async fn run_turn(
     }
     let status = child.wait().await;
     let stderr_tail = stderr_task.await.unwrap_or_default();
+    if let Some(p) = &last_message {
+        if !answered.load(std::sync::atomic::Ordering::Relaxed) {
+            if let Some(t) = std::fs::read_to_string(p).ok().filter(|t| !t.trim().is_empty()) {
+                handle(vec![Out::Item(Item::text(new_id(), "assistant", t))]);
+            }
+        }
+        let _ = std::fs::remove_file(p);
+    }
     handle(parser.finish(cancelled));
     let after = tauri::async_runtime::spawn_blocking(move || snapshot(&targets)).await.unwrap_or_default();
     let touched = snapshot_diff(&before, &after);

@@ -2,7 +2,8 @@ import { useEffect, useRef } from "react";
 import type { Skill } from "../lib/types";
 import { Loading } from "./Loading";
 
-export const SCOPE_LABEL: Record<Skill["scope"], string> = { project: "项目", user: "用户", plugin: "插件", custom: "自定义" };
+export const SCOPE_LABEL: Record<Skill["scope"], string> = { project: "项目", user: "用户", plugin: "插件", custom: "自定义", cli: "内置" };
+export const KIND_LABEL: Record<Skill["kind"], string> = { skill: "技能", command: "命令", builtin: "内置命令" };
 
 /** Skills matching what was typed after `/`: name prefix first, then name/description contains. */
 export function filterSkills(skills: Skill[], query: string): Skill[] {
@@ -62,17 +63,17 @@ export function SkillMenu({
         {shown.map((s, i) => (
           <button
             type="button"
-            key={s.path}
+            key={`${s.kind}:${s.name}:${s.path}`}
             data-i={i}
             className={`skill-item ${i === active ? "active" : ""}`}
             onMouseEnter={() => onHover(i)}
             onClick={() => onPick(s)}
-            title={s.path}
+            title={s.path || s.source}
           >
             <span className="skill-line">
               <span className="skill-name">/{s.name}</span>
-              <span className={`skill-kind ${s.kind}`}>{s.kind === "skill" ? "技能" : "命令"}</span>
-              <span className="skill-src ellipsis">{SCOPE_LABEL[s.scope]} · {s.source}</span>
+              <span className={`skill-kind ${s.kind}`}>{KIND_LABEL[s.kind]}</span>
+              <span className="skill-src ellipsis">{s.scope === "cli" ? s.source : `${SCOPE_LABEL[s.scope]} · ${s.source}`}</span>
             </span>
             {s.description && <span className="skill-desc">{s.description}</span>}
           </button>

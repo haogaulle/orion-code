@@ -72,6 +72,8 @@ pub enum Out {
     /// (absolute path, kind)
     Touch(Vec<(String, String)>),
     Stats(TurnStats),
+    /// Slash commands the CLI reports it accepts (Claude's `init` event).
+    Commands(Vec<String>),
 }
 
 pub trait Parser: Send {
