@@ -126,6 +126,7 @@ export interface WorktreeEntry extends WorktreeInfo {
   /** The directory the repo itself was imported from. */
   isRepoRoot: boolean;
   workspace?: { id: string; name: string } | null;
+  repoId?: string | null;
 }
 
 export type WorktreeAction =

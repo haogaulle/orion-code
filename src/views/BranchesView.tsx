@@ -37,6 +37,9 @@ export function BranchesView({ path: initialPath }: { path: string }) {
   const [wtDialog, setWtDialog] = useState<WorktreePreset | null>(null);
   const [adopting, setAdopting] = useState<WorktreeEntry | null>(null);
   const openers = useStore((s) => s.settings?.openers ?? []);
+  const selection = useStore((s) => s.selection);
+  const repoId = worktrees.find((w) => w.repoId)?.repoId;
+  const sourceRepo = useStore((s) => s.repos.find((r) => r.id === repoId));
   const graph = useRef<CommitGraphHandle>(null);
   const loadingMore = useRef(false);
 
@@ -127,7 +130,7 @@ export function BranchesView({ path: initialPath }: { path: string }) {
       ...openers.map((o) => ({ label: `用 ${o.name} 打开`, disabled: !w.exists, onClick: () => run(() => api.openPath(w.path, o.id)) })),
       { label: "在文件管理器中打开", disabled: !w.exists, onClick: () => run(() => api.openPath(w.path, "explorer")) },
       { label: "复制路径", onClick: () => navigator.clipboard.writeText(w.path) },
-      ...(w.workspace ? [{ label: `前往工作区「${w.workspace.name}」`, onClick: () => useStore.getState().select({ kind: "workspace", id: w.workspace!.id }) }] : []),
+      ...(w.workspace && !(selection?.kind === "workspace" && selection.id === w.workspace.id) ? [{ label: `前往工作区「${w.workspace.name}」`, onClick: () => useStore.getState().select({ kind: "workspace", id: w.workspace!.id }) }] : []),
       { separator: true },
       w.locked
         ? { label: "解锁", onClick: () => wtAct({ op: "unlock", path: w.path }) }
@@ -370,6 +373,9 @@ export function BranchesView({ path: initialPath }: { path: string }) {
               title="更多"
               onClick={(e) =>
                 openMenu(e, [
+                  ...(sourceRepo && !(selection?.kind === "repo" && selection.id === sourceRepo.id)
+                    ? [{ label: `打开源仓库「${sourceRepo.name}」`, onClick: () => useStore.getState().select({ kind: "repo", id: sourceRepo.id }) }, { separator: true }]
+                    : []),
                   { label: "清理失效工作树（prune）", onClick: () => wtAct({ op: "prune" }) },
                   { label: "修复工作树链接（repair）", onClick: () => wtAct({ op: "repair" }) },
                 ])

@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { api } from "../lib/api";
 import { run, useStore } from "../lib/store";
 import type { Workspace, WorkspaceItem } from "../lib/types";
-import { openMenu } from "../components/ContextMenu";
+import { MenuItem, openMenu } from "../components/ContextMenu";
 import { CreateWorkspaceDialog } from "../components/CreateWorkspaceDialog";
 import { confirmDialog, promptDialog } from "../components/Dialogs";
 import { Icon } from "../components/Icon";
@@ -12,11 +12,14 @@ import { ChangesView } from "./ChangesView";
 import { TabBar, useOverview } from "./RepoView";
 import { SessionsView } from "./SessionsView";
 
-type Tab = "sessions" | "trees" | "history" | "changes";
+type Tab = "sessions" | "history" | "changes";
+const TABS: Tab[] = ["sessions", "history", "changes"];
 
-function TreeCard({ ws, item, onHistory }: { ws: Workspace; item: WorkspaceItem; onHistory: () => void }) {
+/** One repo of the workspace in the switcher bar: branch, change count, and actions on right-click. */
+function TreeTab({ ws, item, on, onClick }: { ws: Workspace; item: WorkspaceItem; on: boolean; onClick: () => void }) {
   const o = useOverview(item.path);
   const repo = useStore((s) => s.repos.find((r) => r.id === item.repoId));
+  const openers = useStore((s) => s.settings?.openers ?? []);
   const { refresh, select } = useStore();
   const remove = async () => {
     const r = await confirmDialog({
@@ -27,37 +30,40 @@ function TreeCard({ ws, item, onHistory }: { ws: Workspace; item: WorkspaceItem;
       checkbox: item.createdBranch ? `同时删除分支 ${item.branch}` : undefined,
     });
     if (!r.ok) return;
-    if ((await run(() => api.workspaceRemoveItem(ws.id, item.path, r.checked), "已移除")) !== undefined) refresh();
+    if ((await run(() => api.workspaceRemoveItem(ws.id, item.path, r.checked), "已移除")) !== undefined) {
+      await refresh();
+      useStore.getState().bumpGit();
+    }
   };
+  const menu: MenuItem[] = [
+    ...openers.map((op) => ({ label: `用 ${op.name} 打开`, onClick: () => run(() => api.openPath(item.path, op.id)) })),
+    { label: "在文件管理器中打开", onClick: () => run(() => api.openPath(item.path, "explorer")) },
+    { label: "打开源仓库", disabled: !repo, onClick: () => repo && select({ kind: "repo", id: repo.id }) },
+    { separator: true },
+    { label: "从工作区移除…", danger: true, onClick: remove },
+  ];
   return (
-    <div className="tree-card">
-      <div className="tree-card-head">
-        <Icon name="repo" size={15} />
-        <b>{item.name}</b>
-        <span className="pill"><Icon name="branch" size={12} /> {o?.branch ?? item.branch}</span>
-        {o && o.changes > 0 && <span className="pill warn">{o.changes} 处改动</span>}
-        {o && (o.ahead > 0 || o.behind > 0) && <span className="pill">↑{o.ahead} ↓{o.behind}</span>}
-        {o && !o.exists && <span className="pill danger">目录不存在</span>}
-        <div className="grow" />
-        <button className="icon-btn" onClick={(e) => openMenu(e, [
-          { label: "查看分支与历史", onClick: onHistory },
-          { label: "打开源仓库", disabled: !repo, onClick: () => repo && select({ kind: "repo", id: repo.id }) },
-          { separator: true },
-          { label: "从工作区移除", danger: true, onClick: remove },
-        ])}><Icon name="more" size={15} /></button>
-      </div>
-      <div className="muted mono small ellipsis">{item.path}</div>
-      {o?.lastSubject && <div className="small ellipsis">最近提交：{o.lastSubject}</div>}
-      <div className="row gap">
-        <OpenWith path={item.path} compact />
-        <button className="btn sm" onClick={onHistory}><Icon name="history" size={13} /> 历史</button>
-      </div>
-    </div>
+    <button
+      className={on ? "on" : ""}
+      title={`${item.path}${o?.lastSubject ? `\n最近提交：${o.lastSubject}` : ""}\n右键查看更多操作`}
+      onClick={onClick}
+      onContextMenu={(e) => openMenu(e, menu)}
+    >
+      <Icon name="repo" size={13} /> {item.name}
+      <span className="muted">{o?.branch ?? item.branch}</span>
+      {o && o.changes > 0 && <span className="badge warn">{o.changes}</span>}
+      {o && o.ahead > 0 && <span className="badge">↑{o.ahead}</span>}
+      {o && o.behind > 0 && <span className="badge">↓{o.behind}</span>}
+      {o && !o.exists && <span className="badge warn">目录不存在</span>}
+    </button>
   );
 }
 
 export function WorkspaceView({ ws }: { ws: Workspace }) {
-  const [tab, setTab] = useState<Tab>(() => (localStorage.getItem(`tab.ws.${ws.id}`) as Tab) || "sessions");
+  const [tab, setTab] = useState<Tab>(() => {
+    const saved = localStorage.getItem(`tab.ws.${ws.id}`) as Tab;
+    return TABS.includes(saved) ? saved : "sessions";
+  });
   const [treePath, setTreePath] = useState(ws.items[0]?.path ?? "");
   const [addDialog, setAddDialog] = useState(false);
   const { refresh, select } = useStore();
@@ -118,28 +124,19 @@ export function WorkspaceView({ ws }: { ws: Workspace }) {
       <TabBar
         tab={tab}
         setTab={setTab}
-        tabs={[["sessions", "AI 会话", "chat", sessions], ["trees", "工作树", "repo", ws.items.length], ["history", "分支与历史", "history"], ["changes", "改动", "file"]]}
+        tabs={[["sessions", "AI 会话", "chat", sessions], ["history", "分支与历史", "history", ws.items.length], ["changes", "改动", "file"]]}
       />
       <div className="view-body">
         {tab === "sessions" && <SessionsView scope={{ kind: "workspace", id: ws.id }} />}
-        {tab === "trees" && (
-          <div className="trees">
-            {ws.items.map((i) => <TreeCard key={i.path} ws={ws} item={i} onHistory={() => { setTreePath(i.path); setTab("history"); }} />)}
-            {ws.items.length === 0 && <div className="empty">工作区中还没有仓库</div>}
-          </div>
-        )}
         {tab === "history" && (
           <div className="col fill">
-            {ws.items.length > 1 && (
-              <div className="tree-switch">
-                {ws.items.map((i) => (
-                  <button key={i.path} className={treePath === i.path ? "on" : ""} onClick={() => setTreePath(i.path)}>
-                    <Icon name="repo" size={13} /> {i.name}
-                  </button>
-                ))}
-              </div>
-            )}
-            {treePath ? <BranchesView key={treePath} path={treePath} /> : <div className="empty">没有工作树</div>}
+            <div className="tree-switch">
+              {ws.items.map((i) => (
+                <TreeTab key={i.path} ws={ws} item={i} on={treePath === i.path} onClick={() => setTreePath(i.path)} />
+              ))}
+              <button title="向工作区添加仓库" onClick={() => setAddDialog(true)}><Icon name="plus" size={13} /> 添加仓库</button>
+            </div>
+            {treePath ? <BranchesView key={treePath} path={treePath} /> : <div className="empty">工作区中还没有仓库</div>}
           </div>
         )}
         {tab === "changes" && <ChangesView scope={{ kind: "workspace", id: ws.id }} />}
