@@ -2,7 +2,7 @@ use crate::agent::{self, Agents};
 use crate::error::{blocking, Result};
 use crate::git::{self, branches::GitAction};
 use crate::store::{Repo, Scope, SessionMeta, Settings, Store, Workspace};
-use crate::{open, repos, workspace};
+use crate::{open, repos, workspace, worktrees};
 use serde::Serialize;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -109,6 +109,23 @@ pub fn workspace_rename(store: S<'_>, id: String, name: String) -> Result<Worksp
         }
         Ok(w.clone())
     })
+}
+
+// ---------- worktrees of a repo ----------
+
+#[tauri::command]
+pub async fn worktree_list(app: AppHandle, repo_id: String) -> Result<Vec<worktrees::WorktreeEntry>> {
+    blocking(move || worktrees::list(&store(&app), &repo_id)).await
+}
+
+#[tauri::command]
+pub async fn worktree_add(app: AppHandle, repo_id: String, input: worktrees::AddWorktree) -> Result<String> {
+    blocking(move || worktrees::add(&store(&app), &repo_id, input)).await
+}
+
+#[tauri::command]
+pub async fn worktree_action(app: AppHandle, repo_id: String, action: worktrees::WorktreeAction) -> Result<String> {
+    blocking(move || worktrees::run(&store(&app), &repo_id, action)).await
 }
 
 // ---------- open with ----------
