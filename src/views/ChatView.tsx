@@ -4,6 +4,7 @@ import { run, useStore } from "../lib/store";
 import type { Access, AgentKind, SessionMeta } from "../lib/types";
 import { ChatItemView } from "../components/ChatItemView";
 import { promptDialog } from "../components/Dialogs";
+import { Loading } from "../components/Loading";
 import { Icon } from "../components/Icon";
 import { Picker, type PickerOption } from "../components/Picker";
 
@@ -131,6 +132,7 @@ export function ChatView({ session }: { session: SessionMeta }) {
           stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
         }}
       >
+        {!loaded && <Loading text="加载会话记录" />}
         {items.length === 0 && loaded && (
           <div className="chat-empty">
             <div className="chat-empty-title">在 <b>{session.cwd}</b> 中与 {session.agent === "claude" ? "Claude Code" : "Codex"} 协作</div>
