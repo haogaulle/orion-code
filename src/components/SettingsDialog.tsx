@@ -7,9 +7,8 @@ import { uid } from "../lib/util";
 import { Icon } from "./Icon";
 import { Modal } from "./Modal";
 
-const MOTION_OPTIONS: [key: "shimmer" | "orion" | "finale", label: string, desc: string][] = [
+const MOTION_OPTIONS: [key: "shimmer" | "finale", label: string, desc: string][] = [
   ["shimmer", "流光", "状态行显示当前步骤和计时，工具卡片扫光，完成时勾号描线"],
-  ["orion", "猎户座", "标题栏星图，每完成一步点亮一颗星"],
   ["finale", "完成仪式", "token 数滚动，本轮结束时显示摘要并撒彩纸"],
 ];
 

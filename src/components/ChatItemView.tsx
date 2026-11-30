@@ -149,7 +149,7 @@ export const ChatItemView = memo(function ChatItemView({ item, fresh = false, st
             <span className="tool-name">{t.name}</span>
             <span className="tool-title ellipsis" title={t.title}>{title}</span>
             <span className={`tool-status ${t.status}`}>
-              {t.status === "running" ? <span className="spinner" /> : t.status === "ok" ? (motion?.orion ? <span className={`ok-star${fresh ? " pop" : ""}`}>✦</span> : fresh && motion?.shimmer ? CHECK : "✓") : t.status === "cancelled" ? "⨯" : "!"}
+              {t.status === "running" ? <span className="spinner" /> : t.status === "ok" ? (fresh && motion?.shimmer ? CHECK : "✓") : t.status === "cancelled" ? "⨯" : "!"}
             </span>
           </div>
           {(open || (isTodo && t.status !== "running")) && <ToolBody tool={t} />}

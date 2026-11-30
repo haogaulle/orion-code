@@ -12,7 +12,7 @@ import { promptDialog } from "../components/Dialogs";
 import { Loading } from "../components/Loading";
 import { Icon } from "../components/Icon";
 import { Picker, type PickerOption } from "../components/Picker";
-import { Elapsed, liveStatus, Odometer, OrionStars, turnStart, turnSteps, turnSummaries, useJustFinished, useMotion } from "../components/ChatMotion";
+import { Elapsed, liveStatus, Odometer, turnStart, turnSummaries, useMotion } from "../components/ChatMotion";
 
 const EMPTY: never[] = [];
 
@@ -122,7 +122,6 @@ export function ChatView({ session }: { session: SessionMeta }) {
   const stick = useRef(true);
   const running = session.status === "running";
   const motion = useMotion();
-  const justFinished = useJustFinished(running, session.id);
 
   // Items already in the transcript when it was opened don't replay their entrance effects.
   const base = useRef({ sid: "", n: 0, loaded: false });
@@ -130,7 +129,6 @@ export function ChatView({ session }: { session: SessionMeta }) {
   const freshFrom = base.current.n;
 
   const summaries = useMemo(() => (motion.finale ? turnSummaries(items) : {}), [items, motion.finale]);
-  const steps = useMemo(() => turnSteps(items), [items]);
   // The reply is still streaming while it is the newest item of a running turn.
   const streamingAt = running && items[items.length - 1]?.kind === "assistant" ? items.length - 1 : -1;
   const since = running ? turnStart(items) : null;
@@ -376,9 +374,6 @@ export function ChatView({ session }: { session: SessionMeta }) {
         >
           {session.title}
         </span>
-        {motion.orion && items.length > 0 && (
-          <OrionStars steps={steps.steps} complete={!running && steps.finished === "ok"} celebrate={justFinished} />
-        )}
       </div>
 
       <div

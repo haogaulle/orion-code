@@ -85,7 +85,6 @@ export interface MotionSettings {
   /** Master switch for AI-session animations. */
   enabled: boolean;
   shimmer: boolean;
-  orion: boolean;
   finale: boolean;
 }
 
