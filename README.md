@@ -30,6 +30,16 @@
 | 可编辑（默认） | `--permission-mode acceptEdits` | `-c sandbox_mode="workspace-write" -c approval_policy="never"` |
 | 完全访问 | `--permission-mode bypassPermissions` | `--dangerously-bypass-approvals-and-sandbox` |
 
+模型列表按 CLI 实际使用的供应商实时获取（参考 [magpie](https://github.com/yetone/magpie)），10 分钟缓存，选择器内可刷新：
+
+| | 来源 |
+|---|---|
+| Codex 自定义供应商 | `config.toml` 中 `model_provider`（含 `profile`）指向的 `[model_providers.x]`：`{base_url}/models`，带 `env_key` / `http_headers` / `query_params` |
+| Codex + ChatGPT 登录 | `chatgpt.com/backend-api/codex/models?client_version=<codex --version>`（与 Codex CLI 自己拉取的相同），失败时读 `~/.codex/models_cache.json` |
+| Codex + API Key / Ollama / LM Studio | `api.openai.com/v1/models`（只保留对话模型）/ 本地 `/v1/models` |
+| Claude 第三方供应商 | `ANTHROPIC_BASE_URL`（环境变量或 `settings.json` 的 `env`）下的 `/v1/models`，按 Claude Code 的方式带 `ANTHROPIC_AUTH_TOKEN`/`ANTHROPIC_API_KEY`；`ANTHROPIC_MODEL` 等配置的模型排在前面 |
+| Claude 订阅登录 | 别名 opus/sonnet/haiku + `~/.claude.json` 中 Anthropic 告知该账户的额外模型 + models.dev 的 anthropic 目录（不会用订阅凭据调用 Anthropic API） |
+
 续聊：Claude 使用 `--resume <session_id>`，Codex 使用 `codex exec resume <thread_id>`。提示词通过 stdin 传入。
 macOS/Linux 下应用会读取登录 Shell 的 `PATH`，因此从 Finder/启动器打开也能找到 `claude`/`codex`；也可在设置中填写完整路径。
 

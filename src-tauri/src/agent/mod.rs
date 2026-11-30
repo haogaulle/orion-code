@@ -4,6 +4,7 @@
 pub mod claude;
 pub mod codex;
 pub mod item;
+pub mod models;
 
 use crate::bail;
 use crate::error::Result;

@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api } from "../lib/api";
 import { run, useStore } from "../lib/store";
-import type { Access, AgentKind, SessionMeta } from "../lib/types";
+import type { Access, AgentKind, ModelList, SessionMeta } from "../lib/types";
 import { ChatItemView } from "../components/ChatItemView";
 import { promptDialog } from "../components/Dialogs";
 import { Loading } from "../components/Loading";
@@ -18,18 +18,42 @@ const ACCESS_DESC: Record<Access, string> = {
   full: "跳过所有确认，可执行任意命令",
 };
 
-const MODEL_PRESETS: Record<AgentKind, PickerOption[]> = {
+/** Shown until (or if) the live model list can't be read. */
+const FALLBACK_MODELS: Record<AgentKind, PickerOption[]> = {
   claude: [
     { value: "opus", label: "Opus", desc: "最强，适合复杂任务" },
     { value: "sonnet", label: "Sonnet", desc: "均衡，日常编码" },
     { value: "haiku", label: "Haiku", desc: "最快，简单任务" },
   ],
-  codex: [
-    { value: "gpt-5.1-codex", label: "gpt-5.1-codex" },
-    { value: "gpt-5-codex", label: "gpt-5-codex" },
-    { value: "gpt-5", label: "gpt-5" },
-  ],
+  codex: [],
 };
+
+/** The models the agent's configured provider offers, asked once per app run (or on refresh). */
+const modelListCache: Partial<Record<AgentKind, Promise<ModelList>>> = {};
+function useModelList(agent: AgentKind) {
+  const [list, setList] = useState<ModelList | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [tick, setTick] = useState(0);
+  useEffect(() => {
+    let live = true;
+    const p = (modelListCache[agent] ??= api.agentModels(agent, tick > 0).catch((e) => ({ models: [], source: "", error: String(e) })));
+    setLoading(true);
+    p.then((l) => {
+      if (live) {
+        setList(l);
+        setLoading(false);
+      }
+    });
+    return () => {
+      live = false;
+    };
+  }, [agent, tick]);
+  const refresh = () => {
+    delete modelListCache[agent];
+    setTick((t) => t + 1);
+  };
+  return { list, loading, refresh };
+}
 
 /** Value used in the picker for "no --model flag, use the CLI's own default". */
 const DEFAULT_VALUE = "";
@@ -98,7 +122,9 @@ export function ChatView({ session }: { session: SessionMeta }) {
     return best?.activeModel ?? null;
   });
   const cliDefault = configDefault ?? observedDefault;
-  const presets = MODEL_PRESETS[session.agent];
+  const { list: modelList, loading: modelsLoading, refresh: refreshModels } = useModelList(session.agent);
+  const live: PickerOption[] = (modelList?.models ?? []).map((m) => ({ value: m.id, label: m.label, desc: m.desc && m.desc !== m.id ? m.desc : m.label !== m.id ? m.id : undefined }));
+  const presets = live.length ? live : FALLBACK_MODELS[session.agent];
   const selected = session.model ?? DEFAULT_VALUE;
   const modelOptions: PickerOption[] = [
     { value: DEFAULT_VALUE, label: "默认", desc: cliDefault ? `跟随 CLI 配置 · ${cliDefault}` : "跟随 CLI 配置" },
@@ -107,6 +133,15 @@ export function ChatView({ session }: { session: SessionMeta }) {
   if (selected && !presets.some((o) => o.value === selected)) modelOptions.push({ value: selected, label: selected, desc: "自定义" });
   const presetLabel = presets.find((o) => o.value === selected)?.label ?? selected;
   const modelLabel = session.activeModel || (selected ? presetLabel : cliDefault) || "默认";
+  const modelNote = modelsLoading ? (
+    "正在获取模型列表…"
+  ) : modelList?.error ? (
+    <span className="warn" title={modelList.error}>
+      {live.length ? `部分来源不可用 · ${modelList.source}` : "未能获取模型列表"}：{modelList.error.length > 120 ? modelList.error.slice(0, 120) + "…" : modelList.error}
+    </span>
+  ) : modelList?.source ? (
+    `来源：${modelList.source}`
+  ) : null;
 
   return (
     <div className="chat">
@@ -168,14 +203,19 @@ export function ChatView({ session }: { session: SessionMeta }) {
             options={modelOptions}
             value={selected}
             disabled={running}
+            note={modelNote}
+            searchable={10}
             onSelect={(v) => patch({ model: v })}
-            footer={{
-              label: "自定义模型…",
-              onClick: async () => {
-                const m = await promptDialog({ title: "自定义模型", label: "输入 CLI 支持的模型名称或别名", initial: session.model ?? "" });
-                if (m && m.trim()) patch({ model: m.trim() });
+            footer={[
+              { label: modelsLoading ? "正在刷新…" : "刷新模型列表", onClick: refreshModels },
+              {
+                label: "自定义模型…",
+                onClick: async () => {
+                  const m = await promptDialog({ title: "自定义模型", label: "输入 CLI 支持的模型名称或别名", initial: session.model ?? "" });
+                  if (m && m.trim()) patch({ model: m.trim() });
+                },
               },
-            }}
+            ]}
           />
           <Picker
             label={ACCESS_LABEL[session.access]}
