@@ -124,6 +124,12 @@ pub struct Settings {
     pub motion: MotionSettings,
     /// Extra folders scanned for skills / prompt commands.
     pub skill_dirs: Vec<String>,
+    /// Agent that writes AI commit messages: "" (follow `default_agent`) | "claude" | "codex".
+    pub commit_agent: String,
+    /// Model for commit messages; empty uses the CLI's default.
+    pub commit_model: String,
+    /// System prompt for commit messages; empty uses the built-in one.
+    pub commit_prompt: String,
 }
 
 /// Animations in the AI session view. Missing fields (older state.json) default to on.
@@ -160,6 +166,9 @@ impl Default for Settings {
             openers: default_openers(),
             motion: MotionSettings::default(),
             skill_dirs: vec![],
+            commit_agent: String::new(),
+            commit_model: String::new(),
+            commit_prompt: String::new(),
         }
     }
 }

@@ -3,6 +3,7 @@ import { useStore } from "./lib/store";
 import { Sidebar } from "./components/Sidebar";
 import { Toasts } from "./components/Toasts";
 import { DialogHost } from "./components/Dialogs";
+import { CommitDialogHost } from "./components/CommitDialog";
 import { ContextMenuHost } from "./components/ContextMenu";
 import { DiffModalHost } from "./components/DiffModal";
 import { RepoView } from "./views/RepoView";
@@ -40,6 +41,7 @@ export default function App() {
       </main>
       <Toasts />
       <DialogHost />
+      <CommitDialogHost />
       <ContextMenuHost />
       <DiffModalHost />
     </div>

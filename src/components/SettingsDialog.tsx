@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import { api } from "../lib/api";
 import { run, useStore } from "../lib/store";
-import type { AgentStatus, MotionSettings, Opener, Settings } from "../lib/types";
+import type { AgentStatus, ModelOption, MotionSettings, Opener, Settings } from "../lib/types";
+import { commitAgentOf } from "./CommitDialog";
 import { uid } from "../lib/util";
 import { Icon } from "./Icon";
 import { Modal } from "./Modal";
@@ -16,19 +17,43 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
   const { settings, setSettings } = useStore();
   const [s, setS] = useState<Settings | null>(settings);
   const [agents, setAgents] = useState<AgentStatus[] | null>(null);
+  const [defaultPrompt, setDefaultPrompt] = useState<string | null>(null);
+  const [models, setModels] = useState<ModelOption[]>([]);
+  const commitAgent = commitAgentOf(s);
 
   const check = () => {
     setAgents(null);
     api.agentsCheck().then(setAgents).catch(() => setAgents([]));
   };
   useEffect(check, []);
+  useEffect(() => {
+    api
+      .commitMessageDefaultPrompt()
+      .then((d) => {
+        setDefaultPrompt(d);
+        // Show the built-in prompt for editing when none is set.
+        setS((prev) => (prev && !prev.commitPrompt?.trim() ? { ...prev, commitPrompt: d } : prev));
+      })
+      .catch(() => setDefaultPrompt(""));
+  }, []);
+  useEffect(() => {
+    setModels([]);
+    api.agentModels(commitAgent).then((l) => setModels(l.models)).catch(() => {});
+  }, [commitAgent]);
   if (!s) return null;
 
   const setMotion = (m: Partial<MotionSettings>) => setS({ ...s, motion: { ...s.motion, ...m } });
   const setOpener =(i: number, o: Partial<Opener>) => setS({ ...s, openers: s.openers.map((x, j) => (j === i ? { ...x, ...o } : x)) });
 
   const save = async () => {
-    const clean = { ...s, skillDirs: (s.skillDirs ?? []).map((d) => d.trim()).filter(Boolean) };
+    const prompt = (s.commitPrompt ?? "").trim();
+    const clean = {
+      ...s,
+      skillDirs: (s.skillDirs ?? []).map((d) => d.trim()).filter(Boolean),
+      commitModel: (s.commitModel ?? "").trim(),
+      // Unchanged built-in prompt is stored as "" so later app versions can improve it.
+      commitPrompt: prompt === (defaultPrompt ?? "").trim() ? "" : s.commitPrompt,
+    };
     const r = await run(() => api.settingsUpdate(clean), "设置已保存");
     if (r) {
       setSettings(r);
@@ -95,6 +120,47 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
             <option value="full">完全访问（跳过所有确认）</option>
           </select>
         </div>
+      </div>
+
+      <h4 className="section-title row">
+        <span className="grow">AI 提交信息</span>
+        <button className="btn sm" disabled={defaultPrompt === null} onClick={() => setS({ ...s, commitPrompt: defaultPrompt ?? "" })}>恢复默认提示词</button>
+      </h4>
+      <div className="hint">在提交对话框中点「AI 生成」，所选 Agent 会以只读方式读取全部改动（含未跟踪文件）和最近的提交记录，按下方系统提示词撰写提交信息。</div>
+      <div className="grid2">
+        <div className="field">
+          <div className="field-label">使用的 Agent</div>
+          <select className="input" value={s.commitAgent ?? ""} onChange={(e) => setS({ ...s, commitAgent: e.target.value as Settings["commitAgent"], commitModel: "" })}>
+            <option value="">跟随默认 Agent（{s.defaultAgent === "codex" ? "Codex" : "Claude Code"}）</option>
+            <option value="claude">Claude Code</option>
+            <option value="codex">Codex</option>
+          </select>
+        </div>
+        <div className="field">
+          <div className="field-label">模型</div>
+          <input
+            className="input mono"
+            list="commit-models"
+            value={s.commitModel ?? ""}
+            placeholder="留空使用 CLI 默认模型"
+            onChange={(e) => setS({ ...s, commitModel: e.target.value })}
+          />
+          <datalist id="commit-models">
+            {models.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
+          </datalist>
+        </div>
+      </div>
+      <div className="field">
+        <div className="field-label">系统提示词</div>
+        <textarea
+          className="input mono"
+          rows={9}
+          style={{ width: "100%", resize: "vertical" }}
+          value={s.commitPrompt ?? ""}
+          placeholder={defaultPrompt === null ? "加载中…" : "留空使用内置提示词"}
+          onChange={(e) => setS({ ...s, commitPrompt: e.target.value })}
+        />
+        <div className="hint">改动内容（diff、文件状态、最近 10 条提交标题）会自动附在提示词之后，无需在此引用。</div>
       </div>
 
       <h4 className="section-title">会话动效</h4>

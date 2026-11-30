@@ -4,6 +4,7 @@
 pub mod attach;
 pub mod claude;
 pub mod codex;
+pub mod commitmsg;
 pub mod item;
 pub mod models;
 pub mod skills;
