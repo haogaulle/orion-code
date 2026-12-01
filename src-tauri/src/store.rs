@@ -187,14 +187,7 @@ pub fn default_openers() -> Vec<Opener> {
         program: program.into(),
         args: args.iter().map(|s| s.to_string()).collect(),
     };
-    let chatgpt = if cfg!(target_os = "macos") {
-        o("chatgpt", "ChatGPT", "open", &["-a", "ChatGPT", "{path}"])
-    } else if cfg!(windows) {
-        o("chatgpt", "ChatGPT", "cmd", &["/c", "start", "", "ChatGPT", "{path}"])
-    } else {
-        o("chatgpt", "ChatGPT", "chatgpt", &["{path}"])
-    };
-    vec![o("vscode", "VS Code", "code", &["{path}"]), chatgpt]
+    vec![o("vscode", "VS Code", "code", &["{path}"])]
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -229,6 +222,8 @@ impl Store {
                 s.status = "idle".into();
             }
         }
+        // The built-in ChatGPT opener was removed; drop it from older settings.
+        data.settings.openers.retain(|o| o.id != "chatgpt");
         if data.settings.openers.is_empty() {
             data.settings.openers = default_openers();
         }

@@ -1,4 +1,4 @@
-//! Open a path with an external application (VS Code, ChatGPT, file manager…).
+//! Open a path with an external application (VS Code, file manager…).
 
 use crate::bail;
 use crate::error::Result;

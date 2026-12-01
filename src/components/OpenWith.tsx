@@ -2,9 +2,9 @@ import { api } from "../lib/api";
 import { run, useStore } from "../lib/store";
 import { Icon } from "./Icon";
 
-const ICONS: Record<string, string> = { vscode: "code", chatgpt: "spark" };
+const ICONS: Record<string, string> = { vscode: "code" };
 
-/** Buttons to open a path in VS Code / ChatGPT / file manager (+ custom openers). */
+/** Buttons to open a path in VS Code / file manager (+ custom openers). */
 export function OpenWith({ path, workspaceId, compact }: { path: string; workspaceId?: string; compact?: boolean }) {
   const openers = useStore((s) => s.settings?.openers ?? []);
   return (
