@@ -50,6 +50,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
       ...s,
       skillDirs: (s.skillDirs ?? []).map((d) => d.trim()).filter(Boolean),
       commitModel: (s.commitModel ?? "").trim(),
+      terminalShell: (s.terminalShell ?? "").trim(),
       // Unchanged built-in prompt is stored as "" so later app versions can improve it.
       commitPrompt: prompt === (defaultPrompt ?? "").trim() ? "" : s.commitPrompt,
     };
@@ -119,6 +120,18 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
             <option value="full">完全访问（跳过所有确认）</option>
           </select>
         </div>
+      </div>
+
+      <h4 className="section-title">终端</h4>
+      <div className="field">
+        <div className="field-label">Shell 程序</div>
+        <input
+          className="input mono"
+          value={s.terminalShell ?? ""}
+          placeholder={navigator.userAgent.includes("Windows") ? "留空自动选择：pwsh（PowerShell 7）或 powershell" : "留空使用 $SHELL（登录模式）"}
+          onChange={(e) => setS({ ...s, terminalShell: e.target.value })}
+        />
+        <div className="hint">程序名或完整路径，可附带参数，例如 <span className="mono">cmd.exe</span>、<span className="mono">C:/Program Files/Git/bin/bash.exe --login</span>。对之后新开的终端生效。</div>
       </div>
 
       <h4 className="section-title row">

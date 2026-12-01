@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 import type * as T from "./types";
 
 export const api = {
@@ -62,4 +62,10 @@ export const api = {
   commitMessageCancel: (taskId: string) => invoke<boolean>("commit_message_cancel", { taskId }),
   commitMessageDefaultPrompt: () => invoke<string>("commit_message_default_prompt"),
   sessionClearFiles: (id: string) => invoke<T.SessionMeta>("session_clear_files", { id }),
+
+  termOpen: (id: string, cwd: string, cols: number, rows: number, onEvent: Channel<T.TermEvent>) =>
+    invoke<void>("term_open", { id, cwd, cols, rows, onEvent }),
+  termWrite: (id: string, data: string) => invoke<void>("term_write", { id, data }),
+  termResize: (id: string, cols: number, rows: number) => invoke<void>("term_resize", { id, cols, rows }),
+  termClose: (id: string) => invoke<void>("term_close", { id }),
 };

@@ -79,6 +79,8 @@ export interface Settings {
   commitModel: string;
   /** System prompt for AI commit messages; "" uses the built-in one. */
   commitPrompt: string;
+  /** Shell for integrated terminals (program plus optional arguments); "" picks the platform default. */
+  terminalShell: string;
 }
 
 export interface MotionSettings {
@@ -338,3 +340,5 @@ export interface ItemSpec {
   createBranch: boolean;
   base?: string | null;
 }
+
+export type TermEvent = { type: "data"; data: string } | { type: "exit"; code: number | null };

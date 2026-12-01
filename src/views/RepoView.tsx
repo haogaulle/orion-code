@@ -1,6 +1,7 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api } from "../lib/api";
-import { run, useStore } from "../lib/store";
+import { run, scopeKey, useStore } from "../lib/store";
+import { paneCount, useTerms } from "../lib/terminal";
 import type { Repo, RepoOverview } from "../lib/types";
 import { openMenu } from "../components/ContextMenu";
 import { CreateWorkspaceDialog } from "../components/CreateWorkspaceDialog";
@@ -10,9 +11,28 @@ import { OpenWith } from "../components/OpenWith";
 import { BranchesView } from "./BranchesView";
 import { ChangesView } from "./ChangesView";
 import { SessionsView } from "./SessionsView";
+import { TerminalPanel } from "./TerminalPanel";
 
-export type Tab = "sessions" | "history" | "changes";
-const TABS: Tab[] = ["sessions", "history", "changes"];
+export type Tab = "sessions" | "history" | "changes" | "terminal";
+const TABS: Tab[] = ["sessions", "history", "changes", "terminal"];
+
+/** Ctrl+` shows the terminal tab, and returns to the previous tab when pressed again. */
+export function useTerminalToggle(tab: string, setTab: (t: any) => void) {
+  const prev = useRef(tab === "terminal" ? "sessions" : tab);
+  useEffect(() => {
+    if (tab !== "terminal") prev.current = tab;
+  }, [tab]);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey && e.code === "Backquote") {
+        e.preventDefault();
+        setTab(tab === "terminal" ? prev.current : "terminal");
+      }
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [tab, setTab]);
+}
 
 export function TabBar({ tab, setTab, tabs }: { tab: string; setTab: (t: any) => void; tabs: [string, string, string, number?][] }) {
   return (
@@ -50,6 +70,9 @@ export function RepoView({ repo }: { repo: Repo }) {
   const o = useOverview(repo.path);
   const { refresh, select } = useStore();
   const sessions = useStore((s) => s.sessions.filter((x) => x.scope.kind === "repo" && x.scope.id === repo.id).length);
+  const termKey = scopeKey({ kind: "repo", id: repo.id });
+  const terms = useTerms((s) => paneCount(s.scopes[termKey]));
+  useTerminalToggle(tab, setTab);
 
   useEffect(() => {
     try {
@@ -90,11 +113,12 @@ export function RepoView({ repo }: { repo: Repo }) {
           <button className="icon-btn" onClick={(e) => openMenu(e, [{ label: "移除仓库", danger: true, onClick: remove }])}><Icon name="more" size={16} /></button>
         </div>
       </header>
-      <TabBar tab={tab} setTab={setTab} tabs={[["sessions", "AI 会话", "chat", sessions], ["history", "分支与历史", "history"], ["changes", "改动", "file", o?.changes]]} />
+      <TabBar tab={tab} setTab={setTab} tabs={[["sessions", "AI 会话", "chat", sessions], ["history", "分支与历史", "history"], ["changes", "改动", "file", o?.changes], ["terminal", "终端", "terminal", terms]]} />
       <div className="view-body">
         {tab === "sessions" && <SessionsView scope={{ kind: "repo", id: repo.id }} />}
         {tab === "history" && <BranchesView path={repo.path} />}
         {tab === "changes" && <ChangesView scope={{ kind: "repo", id: repo.id }} />}
+        {tab === "terminal" && <TerminalPanel scope={termKey} places={[{ path: repo.path, label: repo.name }]} />}
       </div>
       {wsDialog && <CreateWorkspaceDialog preselect={[repo.id]} onClose={() => setWsDialog(false)} />}
     </div>
