@@ -6,12 +6,6 @@ import { errMsg, samePath, uid } from "./util";
 
 export type Selection = Scope | null;
 
-/**
- * How the sidebar organises work: by workspaces (several repos' worktrees in
- * one folder) plus repos, or by each repository's own worktrees.
- */
-export type Layout = "workspace" | "worktree";
-
 export interface Toast {
   id: string;
   kind: "info" | "error" | "success";
@@ -32,8 +26,7 @@ interface State {
   toasts: Toast[];
   /** Bumped whenever git state may have changed, so views refetch. */
   gitTick: number;
-  layout: Layout;
-  /** `git worktree list` per repo id (loaded while worktrees are shown). */
+  /** `git worktree list` per repo id, for the sidebar's 工作树 section and worktree views. */
   worktrees: Record<string, WorktreeEntry[]>;
 
   init: () => Promise<void>;
@@ -47,7 +40,6 @@ interface State {
   dismissToast: (id: string) => void;
   bumpGit: () => void;
   setSettings: (s: Settings) => void;
-  setLayout: (l: Layout) => void;
   /** Reload the worktree lists of all repos, or of one. */
   loadWorktrees: (repoId?: string) => Promise<void>;
 }
@@ -65,7 +57,6 @@ export const useStore = create<State>((set, get) => ({
   transcripts: {},
   toasts: [],
   gitTick: 0,
-  layout: localStorageGet("orion.layout") === "worktree" ? "worktree" : "workspace",
   worktrees: {},
 
   init: async () => {
@@ -155,10 +146,6 @@ export const useStore = create<State>((set, get) => ({
   dismissToast: (id) => set({ toasts: get().toasts.filter((t) => t.id !== id) }),
   bumpGit: () => set({ gitTick: get().gitTick + 1 }),
   setSettings: (s) => set({ settings: s }),
-  setLayout: (layout) => {
-    set({ layout });
-    localStorageSet("orion.layout", layout);
-  },
   loadWorktrees: async (repoId) => {
     const targets = get().repos.filter((r) => !repoId || r.id === repoId);
     const lists = await Promise.all(targets.map((r) => api.worktreeList(r.path).catch(() => [] as WorktreeEntry[])));

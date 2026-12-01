@@ -16,15 +16,14 @@ import { Icon } from "./components/Icon";
 import { Loading } from "./components/Loading";
 
 export default function App() {
-  const { loaded, init, selection, repos, workspaces, layout, worktrees, gitTick, loadWorktrees } = useStore();
+  const { loaded, init, selection, repos, workspaces, worktrees, gitTick, loadWorktrees } = useStore();
   useEffect(() => {
     init();
   }, [init]);
-  // Worktree lists feed the worktree layout and worktree views; git actions may change them.
-  const needWorktrees = layout === "worktree" || selection?.kind === "worktree";
+  // Worktree lists feed the sidebar's 工作树 section and worktree views; git actions may change them.
   useEffect(() => {
-    if (loaded && needWorktrees) loadWorktrees();
-  }, [loaded, needWorktrees, repos, gitTick, loadWorktrees]);
+    if (loaded) loadWorktrees();
+  }, [loaded, repos, gitTick, loadWorktrees]);
   // Close the terminals and open files of repositories / workspaces / worktrees that were removed.
   useEffect(() => {
     if (!loaded) return;
