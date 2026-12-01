@@ -344,6 +344,8 @@ export interface ItemSpec {
   branch: string;
   createBranch: boolean;
   base?: string | null;
+  /** Use this existing linked worktree instead (moved into the workspace folder). */
+  existing?: string | null;
 }
 
 export type TermEvent = { type: "data"; data: string } | { type: "exit"; code: number | null };

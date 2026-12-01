@@ -1,6 +1,6 @@
 import { useEffect, useState, type MouseEvent } from "react";
 import { api } from "../lib/api";
-import { run, useStore } from "../lib/store";
+import { linkedWorktrees, run, useStore } from "../lib/store";
 import type { Repo, WorktreeEntry } from "../lib/types";
 import { baseName, samePath } from "../lib/util";
 import { MenuItem, openMenu } from "./ContextMenu";
@@ -8,12 +8,7 @@ import { CreateWorkspaceDialog } from "./CreateWorkspaceDialog";
 import { Icon } from "./Icon";
 import { ImportRepoDialog } from "./ImportRepoDialog";
 import { SettingsDialog } from "./SettingsDialog";
-import { AddWorktreeDialog } from "./WorktreeDialogs";
-
-/** Linked worktrees of a repo: everything except the directory the repo was imported from. */
-export function linkedWorktrees(repo: Repo, list: WorktreeEntry[] | undefined): WorktreeEntry[] {
-  return (list ?? []).filter((w) => !w.isRepoRoot && !samePath(w.path, repo.path));
-}
+import { AddWorktreeDialog, AdoptDialog } from "./WorktreeDialogs";
 
 export function Sidebar() {
   const { repos, workspaces, sessions, selection, select } = useStore();
@@ -131,7 +126,17 @@ const REPO_FILTER_KEY = "orion.wtRepoFilter";
  * work of its own (sessions, files, terminal…).
  */
 function WorktreeSection({ filter, onAdd }: { filter: string; onAdd: (r: Repo) => void }) {
-  const { repos, worktrees, sessions, selection, select, loadWorktrees } = useStore();
+  const { repos, worktrees, sessions, selection, select, loadWorktrees, refresh, bumpGit } = useStore();
+  const [adopting, setAdopting] = useState<{ repo: Repo; w: WorktreeEntry } | null>(null);
+  const adopt = async (repo: Repo, w: WorktreeEntry, workspaceId: string) => {
+    const r = await run(() => api.worktreeAction(repo.path, { op: "adoptToWorkspace", path: w.path, workspaceId }));
+    if (!r) return;
+    useStore.getState().toast(r.message, "success");
+    await Promise.all([refresh(), loadWorktrees(repo.id)]);
+    const sel = useStore.getState().selection;
+    if (r.path && sel?.kind === "worktree" && samePath(sel.id, w.path)) select({ kind: "worktree", id: r.path });
+    bumpGit();
+  };
   const [repoFilter, setRepoFilterState] = useState<string>(() => {
     try {
       return localStorage.getItem(REPO_FILTER_KEY) ?? "";
@@ -204,6 +209,9 @@ function WorktreeSection({ filter, onAdd }: { filter: string; onAdd: (r: Repo) =
               { label: `只看 ${repo.name} 的工作树`, disabled: filterRepo?.id === repo.id, onClick: () => setRepoFilter(repo.id) },
               { label: `在 ${repo.name} 中新建工作树…`, onClick: () => onAdd(repo) },
               { separator: true },
+              w.workspace
+                ? { label: `前往工作区「${w.workspace.name}」`, onClick: () => select({ kind: "workspace", id: w.workspace!.id }) }
+                : { label: "移入工作区…", disabled: w.isMain || !w.exists || w.locked, onClick: () => setAdopting({ repo, w }) },
               { label: "复制路径", onClick: () => navigator.clipboard.writeText(w.path) },
             ])
           }
@@ -226,6 +234,7 @@ function WorktreeSection({ filter, onAdd }: { filter: string; onAdd: (r: Repo) =
         </div>
       )}
       {all.length > 0 && shown.length === 0 && <div className="side-empty">没有匹配的工作树</div>}
+      {adopting && <AdoptDialog wt={adopting.w} onClose={() => setAdopting(null)} onSubmit={(wsId) => adopt(adopting.repo, adopting.w, wsId)} />}
     </div>
   );
 }

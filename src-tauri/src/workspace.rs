@@ -16,6 +16,10 @@ pub struct ItemSpec {
     /// Create `branch` from `base` (otherwise check out the existing branch).
     pub create_branch: bool,
     pub base: Option<String>,
+    /// Use this existing linked worktree of the repo instead: it is moved
+    /// into the workspace folder (branch and changes stay as they are).
+    #[serde(default)]
+    pub existing: Option<String>,
 }
 
 #[derive(Deserialize, Debug)]
@@ -48,6 +52,9 @@ pub(crate) fn unique_folder(ws_path: &Path, taken: &[String], base: &str) -> Str
 }
 
 fn add_worktree(store: &Store, ws_path: &Path, taken: &[String], spec: &ItemSpec) -> Result<WorkspaceItem> {
+    if let Some(existing) = spec.existing.as_deref().filter(|p| !p.trim().is_empty()) {
+        return crate::worktrees::adopt_into(store, ws_path, taken, existing, Some(&spec.repo_id));
+    }
     let repo = store
         .read(|d| d.repos.iter().find(|r| r.id == spec.repo_id).cloned())
         .ok_or_else(|| crate::error::AppError::Msg("仓库不存在".into()))?;
@@ -129,8 +136,16 @@ pub fn create(store: &Store, input: CreateWorkspace) -> Result<Workspace> {
         match add_worktree(store, &ws_path, &taken, spec) {
             Ok(item) => items.push(item),
             Err(e) => {
-                for it in &items {
-                    let _ = remove_worktree(store, it, true);
+                // Undo: move adopted worktrees back, remove the ones we created.
+                for (it, sp) in items.iter().zip(&input.items) {
+                    match sp.existing.as_deref().filter(|p| !p.trim().is_empty()) {
+                        Some(orig) => {
+                            let _ = crate::worktrees::move_back(store, &it.path, orig);
+                        }
+                        None => {
+                            let _ = remove_worktree(store, it, true);
+                        }
+                    }
                 }
                 let _ = std::fs::remove_dir_all(&ws_path);
                 return Err(e);

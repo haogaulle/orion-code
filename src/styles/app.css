@@ -186,6 +186,8 @@ textarea.input { height: auto; padding: 8px 10px; resize: vertical; }
 .side-section.side-ws, .side-section.side-wt { max-height: 32%; flex-shrink: 0; }
 .side-count { margin-left: 6px; font-weight: 400; letter-spacing: 0; color: var(--fg3); }
 .side-head-title { flex: 1; }
+.seg-tabs.sm.ws-source { margin: 8px 0 6px; }
+.ws-existing { display: flex; flex-direction: column; gap: 4px; }
 .side-filter { display: inline-flex; align-items: center; gap: 3px; max-width: 110px; margin-right: 2px; padding: 1px 6px; border: 1px solid transparent; border-radius: 5px; background: transparent; color: var(--fg3); font-size: 11px; font-weight: 400; letter-spacing: 0; text-transform: none; cursor: pointer; }
 .side-filter:hover:not(:disabled) { background: var(--bg3); color: var(--fg2); }
 .side-filter.on { border-color: var(--accent); color: var(--accent); background: var(--accent-bg); }

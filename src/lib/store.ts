@@ -191,3 +191,8 @@ export async function run<T>(fn: () => Promise<T>, ok?: string): Promise<T | und
     return undefined;
   }
 }
+
+/** Linked worktrees of a repo: everything except the directory the repo was imported from. */
+export function linkedWorktrees(repo: Repo, list: WorktreeEntry[] | undefined): WorktreeEntry[] {
+  return (list ?? []).filter((w) => !w.isRepoRoot && !samePath(w.path, repo.path));
+}
