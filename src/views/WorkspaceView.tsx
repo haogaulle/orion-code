@@ -45,6 +45,7 @@ function TreeTab({ ws, item, on, onClick, onTerminal }: { ws: Workspace; item: W
     { label: "在文件管理器中打开", onClick: () => run(() => api.openPath(item.path, "explorer")) },
     { label: "在终端中打开", onClick: onTerminal },
     { label: "打开源仓库", disabled: !repo, onClick: () => repo && select({ kind: "repo", id: repo.id }) },
+    { label: "作为独立工作单元打开", disabled: !repo || (o ? !o.exists : false), onClick: () => select({ kind: "worktree", id: item.path }) },
     { separator: true },
     { label: "从工作区移除…", danger: true, onClick: remove },
   ];

@@ -1,10 +1,10 @@
 import { create } from "zustand";
 import { listen } from "@tauri-apps/api/event";
 import { api } from "./api";
-import type { ChatItem, Repo, Scope, SessionMeta, Settings, Workspace } from "./types";
-import { errMsg, uid } from "./util";
+import type { ChatItem, Repo, Scope, SessionMeta, Settings, Workspace, WorktreeEntry } from "./types";
+import { errMsg, samePath, uid } from "./util";
 
-export type Selection = { kind: "repo"; id: string } | { kind: "workspace"; id: string } | null;
+export type Selection = Scope | null;
 
 export interface Toast {
   id: string;
@@ -26,6 +26,8 @@ interface State {
   toasts: Toast[];
   /** Bumped whenever git state may have changed, so views refetch. */
   gitTick: number;
+  /** `git worktree list` per repo id, for the sidebar's 工作树 section and worktree views. */
+  worktrees: Record<string, WorktreeEntry[]>;
 
   init: () => Promise<void>;
   refresh: () => Promise<void>;
@@ -38,6 +40,8 @@ interface State {
   dismissToast: (id: string) => void;
   bumpGit: () => void;
   setSettings: (s: Settings) => void;
+  /** Reload the worktree lists of all repos, or of one. */
+  loadWorktrees: (repoId?: string) => Promise<void>;
 }
 
 export const scopeKey = (s: Scope) => `${s.kind}:${s.id}`;
@@ -53,6 +57,7 @@ export const useStore = create<State>((set, get) => ({
   transcripts: {},
   toasts: [],
   gitTick: 0,
+  worktrees: {},
 
   init: async () => {
     await get().refresh();
@@ -62,7 +67,12 @@ export const useStore = create<State>((set, get) => ({
     if (saved) {
       try {
         const s = JSON.parse(saved) as Selection;
-        if (s && ((s.kind === "repo" && repos.some((r) => r.id === s.id)) || (s.kind === "workspace" && workspaces.some((w) => w.id === s.id)))) {
+        if (
+          s &&
+          ((s.kind === "repo" && repos.some((r) => r.id === s.id)) ||
+            (s.kind === "workspace" && workspaces.some((w) => w.id === s.id)) ||
+            (s.kind === "worktree" && repos.length > 0))
+        ) {
           selection = s;
         }
       } catch {
@@ -136,7 +146,24 @@ export const useStore = create<State>((set, get) => ({
   dismissToast: (id) => set({ toasts: get().toasts.filter((t) => t.id !== id) }),
   bumpGit: () => set({ gitTick: get().gitTick + 1 }),
   setSettings: (s) => set({ settings: s }),
+  loadWorktrees: async (repoId) => {
+    const targets = get().repos.filter((r) => !repoId || r.id === repoId);
+    const lists = await Promise.all(targets.map((r) => api.worktreeList(r.path).catch(() => [] as WorktreeEntry[])));
+    const live = new Set(get().repos.map((r) => r.id));
+    const next = Object.fromEntries(Object.entries(get().worktrees).filter(([id]) => live.has(id)));
+    targets.forEach((r, i) => (next[r.id] = lists[i]));
+    set({ worktrees: next });
+  },
 }));
+
+/** The imported repo a worktree belongs to, with its worktree entry, from the loaded lists. */
+export function findWorktree(worktrees: Record<string, WorktreeEntry[]>, path: string): { repoId: string; entry: WorktreeEntry } | undefined {
+  for (const [repoId, list] of Object.entries(worktrees)) {
+    const entry = list.find((w) => samePath(w.path, path));
+    if (entry) return { repoId, entry };
+  }
+  return undefined;
+}
 
 function localStorageGet(k: string): string | null {
   try {
@@ -163,4 +190,9 @@ export async function run<T>(fn: () => Promise<T>, ok?: string): Promise<T | und
     useStore.getState().toast(errMsg(e), "error");
     return undefined;
   }
+}
+
+/** Linked worktrees of a repo: everything except the directory the repo was imported from. */
+export function linkedWorktrees(repo: Repo, list: WorktreeEntry[] | undefined): WorktreeEntry[] {
+  return (list ?? []).filter((w) => !w.isRepoRoot && !samePath(w.path, repo.path));
 }

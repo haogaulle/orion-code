@@ -1,18 +1,31 @@
-import { useState } from "react";
-import { useStore } from "../lib/store";
+import { useEffect, useState, type MouseEvent } from "react";
+import { api } from "../lib/api";
+import { linkedWorktrees, run, useStore } from "../lib/store";
+import type { Repo, WorktreeEntry } from "../lib/types";
+import { baseName, samePath } from "../lib/util";
+import { MenuItem, openMenu } from "./ContextMenu";
 import { CreateWorkspaceDialog } from "./CreateWorkspaceDialog";
 import { Icon } from "./Icon";
 import { ImportRepoDialog } from "./ImportRepoDialog";
 import { SettingsDialog } from "./SettingsDialog";
+import { AddWorktreeDialog, AdoptDialog } from "./WorktreeDialogs";
 
 export function Sidebar() {
   const { repos, workspaces, sessions, selection, select } = useStore();
   const [dialog, setDialog] = useState<"import" | "workspace" | "settings" | null>(null);
+  const [addingWt, setAddingWt] = useState<Repo | null>(null);
   const [filter, setFilter] = useState("");
 
   const running = (kind: "repo" | "workspace", id: string) =>
     sessions.some((s) => s.scope.kind === kind && s.scope.id === id && s.status === "running");
   const f = filter.toLowerCase();
+
+  const repoMenu = (r: Repo): MenuItem[] => [
+    { label: "新建工作树…", onClick: () => setAddingWt(r) },
+    { separator: true },
+    ...(useStore.getState().settings?.openers ?? []).map((o) => ({ label: `用 ${o.name} 打开`, onClick: () => run(() => api.openPath(r.path, o.id)) })),
+    { label: "在文件管理器中打开", onClick: () => run(() => api.openPath(r.path, "explorer")) },
+  ];
 
   return (
     <aside className="sidebar">
@@ -22,10 +35,10 @@ export function Sidebar() {
       </div>
       <div className="side-search">
         <Icon name="search" size={13} />
-        <input placeholder="搜索仓库 / 工作区" value={filter} onChange={(e) => setFilter(e.target.value)} />
+        <input placeholder="搜索工作区 / 工作树 / 仓库" value={filter} onChange={(e) => setFilter(e.target.value)} />
       </div>
 
-      <div className="side-section">
+      <div className="side-section side-ws">
         <div className="side-head">
           <span>工作区</span>
           <button className="icon-btn" title="新建工作区" onClick={() => setDialog("workspace")}><Icon name="plus" size={14} /></button>
@@ -47,6 +60,8 @@ export function Sidebar() {
         {workspaces.length === 0 && <div className="side-empty">从一个或多个仓库拉出工作树，组成工作区</div>}
       </div>
 
+      <WorktreeSection filter={f} onAdd={setAddingWt} />
+
       <div className="side-section grow">
         <div className="side-head">
           <span>仓库</span>
@@ -57,13 +72,24 @@ export function Sidebar() {
             key={r.id}
             className={`side-item ${selection?.kind === "repo" && selection.id === r.id ? "active" : ""}`}
             onClick={() => select({ kind: "repo", id: r.id })}
-            title={r.path}
+            onContextMenu={(e) => openMenu(e, repoMenu(r))}
+            title={`${r.path}\n右键可新建工作树`}
           >
             <Icon name="repo" size={15} />
             <div className="side-text">
               <div className="ellipsis">{r.name}</div>
             </div>
             {running("repo", r.id) && <span className="pulse" title="有会话正在运行" />}
+            <button
+              className="icon-btn side-add"
+              title="新建工作树"
+              onClick={(e) => {
+                e.stopPropagation();
+                setAddingWt(r);
+              }}
+            >
+              <Icon name="plus" size={13} />
+            </button>
           </div>
         ))}
         {repos.length === 0 && <div className="side-empty">通过本地目录或 Git 链接导入仓库</div>}
@@ -76,6 +102,143 @@ export function Sidebar() {
       {dialog === "import" && <ImportRepoDialog onClose={() => setDialog(null)} />}
       {dialog === "workspace" && <CreateWorkspaceDialog onClose={() => setDialog(null)} />}
       {dialog === "settings" && <SettingsDialog onClose={() => setDialog(null)} />}
+      {addingWt && (
+        <AddWorktreeDialog
+          repoPath={addingWt.path}
+          mainPath={useStore.getState().worktrees[addingWt.id]?.[0]?.path ?? addingWt.path}
+          onClose={() => setAddingWt(null)}
+          onDone={async (p) => {
+            await useStore.getState().loadWorktrees(addingWt.id);
+            select({ kind: "worktree", id: p });
+            useStore.getState().bumpGit();
+          }}
+        />
+      )}
     </aside>
   );
+}
+
+const REPO_FILTER_KEY = "orion.wtRepoFilter";
+
+/**
+ * The 工作树 section: a flat list of the linked worktrees of every imported
+ * repo, narrowed by the repo filter in its header. Each one opens as a unit of
+ * work of its own (sessions, files, terminal…).
+ */
+function WorktreeSection({ filter, onAdd }: { filter: string; onAdd: (r: Repo) => void }) {
+  const { repos, worktrees, sessions, selection, select, loadWorktrees, refresh, bumpGit } = useStore();
+  const [adopting, setAdopting] = useState<{ repo: Repo; w: WorktreeEntry } | null>(null);
+  const adopt = async (repo: Repo, w: WorktreeEntry, workspaceId: string) => {
+    const r = await run(() => api.worktreeAction(repo.path, { op: "adoptToWorkspace", path: w.path, workspaceId }));
+    if (!r) return;
+    useStore.getState().toast(r.message, "success");
+    await Promise.all([refresh(), loadWorktrees(repo.id)]);
+    const sel = useStore.getState().selection;
+    if (r.path && sel?.kind === "worktree" && samePath(sel.id, w.path)) select({ kind: "worktree", id: r.path });
+    bumpGit();
+  };
+  const [repoFilter, setRepoFilterState] = useState<string>(() => {
+    try {
+      return localStorage.getItem(REPO_FILTER_KEY) ?? "";
+    } catch {
+      return "";
+    }
+  });
+  const setRepoFilter = (id: string) => {
+    setRepoFilterState(id);
+    try {
+      localStorage.setItem(REPO_FILTER_KEY, id);
+    } catch {
+      /* ignore */
+    }
+  };
+  // A filtered repo that was removed falls back to all repos.
+  const filterRepo = repos.find((r) => r.id === repoFilter);
+
+  // Pick up worktrees created or removed outside the app when the window regains focus.
+  useEffect(() => {
+    const onFocus = () => loadWorktrees();
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, [loadWorktrees]);
+
+  const isRunning = (path: string) => sessions.some((s) => s.status === "running" && s.scope.kind === "worktree" && samePath(s.scope.id, path));
+
+  const all = (filterRepo ? [filterRepo] : repos).flatMap((r) => linkedWorktrees(r, worktrees[r.id]).map((w) => ({ repo: r, w })));
+  const shown = filter ? all.filter(({ repo, w }) => repo.name.toLowerCase().includes(filter) || wtMatches(w, filter)) : all;
+  const multiRepo = !filterRepo && repos.length > 1;
+
+  const pickRepo = (e: MouseEvent) =>
+    openMenu(e, [
+      { label: `${!filterRepo ? "✓ " : "\u2003"}全部仓库`, onClick: () => setRepoFilter("") },
+      { separator: true },
+      ...repos.map((r) => {
+        const n = linkedWorktrees(r, worktrees[r.id]).length;
+        return { label: `${filterRepo?.id === r.id ? "✓ " : "\u2003"}${r.name}${n ? `（${n}）` : ""}`, onClick: () => setRepoFilter(r.id) };
+      }),
+    ]);
+
+  const add = (e: MouseEvent) => {
+    if (filterRepo) return onAdd(filterRepo);
+    if (repos.length === 1) return onAdd(repos[0]);
+    openMenu(e, [{ label: "在哪个仓库中新建工作树？", disabled: true }, ...repos.map((r) => ({ label: r.name, onClick: () => onAdd(r) }))]);
+  };
+
+  return (
+    <div className="side-section side-wt">
+      <div className="side-head">
+        <span className="side-head-title">
+          工作树{all.length > 0 && <span className="side-count">{all.length}</span>}
+        </span>
+        <button className={`side-filter ${filterRepo ? "on" : ""}`} disabled={repos.length === 0} title="按仓库筛选工作树" onClick={pickRepo}>
+          <span className="ellipsis">{filterRepo?.name ?? "全部仓库"}</span>
+          <Icon name="chevron" size={10} className="caret" />
+        </button>
+        <button className="icon-btn" title={filterRepo ? `在 ${filterRepo.name} 中新建工作树` : "新建工作树"} disabled={repos.length === 0} onClick={add}>
+          <Icon name="plus" size={14} />
+        </button>
+      </div>
+      {shown.map(({ repo, w }) => (
+        <div
+          key={w.path}
+          className={`side-item wt-item ${selection?.kind === "worktree" && samePath(selection.id, w.path) ? "active" : ""} ${w.exists ? "" : "missing"}`}
+          onClick={() => select({ kind: "worktree", id: w.path })}
+          onContextMenu={(e) =>
+            openMenu(e, [
+              { label: "打开源仓库", onClick: () => select({ kind: "repo", id: repo.id }) },
+              { label: `只看 ${repo.name} 的工作树`, disabled: filterRepo?.id === repo.id, onClick: () => setRepoFilter(repo.id) },
+              { label: `在 ${repo.name} 中新建工作树…`, onClick: () => onAdd(repo) },
+              { separator: true },
+              w.workspace
+                ? { label: `前往工作区「${w.workspace.name}」`, onClick: () => select({ kind: "workspace", id: w.workspace!.id }) }
+                : { label: "移入工作区…", disabled: w.isMain || !w.exists || w.locked, onClick: () => setAdopting({ repo, w }) },
+              { label: "复制路径", onClick: () => navigator.clipboard.writeText(w.path) },
+            ])
+          }
+          title={`${w.path}\n仓库：${repo.name}\n${w.branch ?? `detached ${w.shortHead ?? ""}`}${w.lockReason ? `\n锁定：${w.lockReason}` : ""}${w.workspace ? `\n工作区：${w.workspace.name}` : ""}`}
+        >
+          <Icon name="branch" size={14} />
+          <div className="side-text">
+            <div className="ellipsis">{w.branch ?? `@${w.shortHead ?? ""}`}</div>
+            <div className="side-sub ellipsis">{multiRepo ? `${repo.name} · ${baseName(w.path)}` : baseName(w.path)}</div>
+          </div>
+          {w.locked && <span className="badge warn">锁定</span>}
+          {!w.exists && <span className="badge warn">失效</span>}
+          {w.workspace && <span className="wt-mark" title={`属于工作区「${w.workspace.name}」`}>WS</span>}
+          {isRunning(w.path) && <span className="pulse" title="有会话正在运行" />}
+        </div>
+      ))}
+      {all.length === 0 && (
+        <div className="side-empty">
+          {filterRepo ? `${filterRepo.name} 还没有其他工作树` : "在仓库上新建工作树，每个工作树都有独立的 AI 会话、文件与终端"}
+        </div>
+      )}
+      {all.length > 0 && shown.length === 0 && <div className="side-empty">没有匹配的工作树</div>}
+      {adopting && <AdoptDialog wt={adopting.w} onClose={() => setAdopting(null)} onSubmit={(wsId) => adopt(adopting.repo, adopting.w, wsId)} />}
+    </div>
+  );
+}
+
+function wtMatches(w: WorktreeEntry, f: string) {
+  return baseName(w.path).toLowerCase().includes(f) || (w.branch ?? "").toLowerCase().includes(f);
 }

@@ -7,6 +7,7 @@ pub mod codex;
 pub mod commitmsg;
 pub mod item;
 pub mod models;
+pub mod resume;
 pub mod skills;
 
 use crate::bail;
@@ -60,10 +61,17 @@ pub struct AgentStatus {
 }
 
 pub fn scope_cwd(store: &Store, scope: &Scope) -> Result<String> {
+    if let Scope::Worktree(path) = scope {
+        if !Path::new(path).is_dir() {
+            bail!("工作树目录不存在: {path}");
+        }
+        return Ok(crate::proc::norm(path));
+    }
     store
         .read(|d| match scope {
             Scope::Repo(id) => d.repos.iter().find(|r| &r.id == id).map(|r| r.path.clone()),
             Scope::Workspace(id) => d.workspaces.iter().find(|w| &w.id == id).map(|w| w.path.clone()),
+            Scope::Worktree(_) => None,
         })
         .ok_or_else(|| "仓库或工作区不存在".into())
 }
@@ -78,6 +86,10 @@ pub fn scope_targets(store: &Store, scope: &Scope) -> Vec<(String, String)> {
             .filter(|w| &w.id == id)
             .flat_map(|w| w.items.iter().map(|i| (i.name.clone(), i.path.clone())))
             .collect(),
+        Scope::Worktree(path) => {
+            let name = Path::new(path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.clone());
+            vec![(name, path.clone())]
+        }
     })
 }
 
@@ -120,12 +132,17 @@ pub fn create(store: &Store, input: CreateSession) -> Result<SessionMeta> {
         bail!("不支持的 Agent: {}", input.agent);
     }
     let cwd = scope_cwd(store, &input.scope)?;
+    // Worktree scopes are keyed by path: store it in the canonical form.
+    let scope = match input.scope {
+        Scope::Worktree(_) => Scope::Worktree(cwd.clone()),
+        s => s,
+    };
     let now = now_ms();
     let meta = SessionMeta {
         id: new_id(),
         title: input.title.filter(|t| !t.trim().is_empty()).unwrap_or_else(|| "新会话".into()),
         agent: input.agent,
-        scope: input.scope,
+        scope,
         cwd,
         agent_session_id: None,
         model: input.model.filter(|m| !m.trim().is_empty()),
@@ -302,6 +319,19 @@ pub async fn send(app: AppHandle, session_id: String, text: String, attachments:
         }
     }
 
+    // A moved worktree gives its sessions a new cwd; Claude looks up transcripts by cwd.
+    if meta.agent == "claude" {
+        if let (Some(id), Some(projects)) = (meta.agent_session_id.clone(), resume::claude_projects_dir()) {
+            let cwd = meta.cwd.clone();
+            let r = tauri::async_runtime::spawn_blocking(move || resume::prepare(&projects, &cwd, &id)).await.unwrap_or(resume::Resume::Ready);
+            if r == resume::Resume::Missing {
+                let m = update_meta(&store, &session_id, |m| m.agent_session_id = None)?;
+                emit_meta(&app, &m);
+                emit_item(&app, &store, &session_id, &Item::notice("warn", "找不到 Claude Code 中这个会话的记录，已开始新的 Agent 会话：上方的对话仍然保留，但 Agent 不记得之前的上下文"));
+            }
+        }
+    }
+
     let user_item = Item { attachments: attachments.clone(), ..Item::text(new_id(), "user", text.trim().to_string()) };
     emit_item(&app, &store, &session_id, &user_item);
     let meta = update_meta(&store, &session_id, |m| {
@@ -456,6 +486,12 @@ async fn run_turn(
         let code = status.as_ref().ok().and_then(|s| s.code()).map(|c| c.to_string()).unwrap_or_else(|| "?".into());
         let msg = if stderr_tail.trim().is_empty() { format!("进程异常退出 (exit {code})") } else { format!("进程异常退出 (exit {code}):\n{}", stderr_tail.trim()) };
         emit_item(&app, &store, &session_id, &Item::notice("error", msg));
+        if resume::is_missing_session_error(&stderr_tail) {
+            if let Ok(m) = update_meta(&store, &session_id, |m| m.agent_session_id = None) {
+                emit_meta(&app, &m);
+            }
+            emit_item(&app, &store, &session_id, &Item::notice("warn", "Agent 端找不到要续接的会话，已重置。请重新发送这条消息，Agent 将从新会话开始（不记得之前的上下文）"));
+        }
     }
     app.state::<Arc<Agents>>().running.lock().remove(&session_id);
     if let Ok(m) = update_meta(&store, &session_id, |m| {

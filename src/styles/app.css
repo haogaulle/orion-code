@@ -175,7 +175,6 @@ textarea.input { height: auto; padding: 8px 10px; resize: vertical; }
 .side-search input { flex: 1; min-width: 0; border: none; outline: none; background: transparent; user-select: text; }
 .side-search.small { height: 26px; margin: 6px 8px; font-size: 12px; }
 .side-section { display: flex; flex-direction: column; overflow-y: auto; padding-bottom: 6px; min-height: 0; }
-.side-section:first-of-type { max-height: 45%; }
 .side-head { display: flex; align-items: center; justify-content: space-between; padding: 8px 10px 4px 16px; font-size: 11px; font-weight: 600; letter-spacing: .06em; color: var(--fg3); text-transform: uppercase; }
 .side-item { display: flex; align-items: center; gap: 9px; margin: 1px 8px; padding: 6px 8px; border-radius: 7px; cursor: pointer; color: var(--fg2); }
 .side-item:hover { background: var(--bg3); }
@@ -184,6 +183,19 @@ textarea.input { height: auto; padding: 8px 10px; resize: vertical; }
 .side-text { flex: 1; min-width: 0; }
 .side-sub { font-size: 11px; color: var(--fg3); }
 .side-empty { padding: 6px 16px; font-size: 12px; color: var(--fg3); }
+.side-section.side-ws, .side-section.side-wt { max-height: 32%; flex-shrink: 0; }
+.side-count { margin-left: 6px; font-weight: 400; letter-spacing: 0; color: var(--fg3); }
+.side-head-title { flex: 1; }
+.seg-tabs.sm.ws-source { margin: 8px 0 6px; }
+.ws-existing { display: flex; flex-direction: column; gap: 4px; }
+.side-filter { display: inline-flex; align-items: center; gap: 3px; max-width: 110px; margin-right: 2px; padding: 1px 6px; border: 1px solid transparent; border-radius: 5px; background: transparent; color: var(--fg3); font-size: 11px; font-weight: 400; letter-spacing: 0; text-transform: none; cursor: pointer; }
+.side-filter:hover:not(:disabled) { background: var(--bg3); color: var(--fg2); }
+.side-filter.on { border-color: var(--accent); color: var(--accent); background: var(--accent-bg); }
+.side-filter .caret { flex: none; transform: rotate(90deg); opacity: .7; }
+.side-item .side-add { display: none; padding: 2px; }
+.side-item:hover .side-add { display: inline-flex; }
+.side-item.wt-item { padding: 4px 8px; }
+.side-item.wt-item.missing { opacity: .55; }
 .side-foot { padding: 8px; border-top: 1px solid var(--line); }
 
 /* view */

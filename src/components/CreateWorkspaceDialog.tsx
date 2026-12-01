@@ -1,16 +1,21 @@
 import { useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { api } from "../lib/api";
-import { useStore } from "../lib/store";
-import type { ItemSpec, Workspace } from "../lib/types";
-import { errMsg } from "../lib/util";
+import { linkedWorktrees, useStore } from "../lib/store";
+import type { ItemSpec, Workspace, WorktreeEntry } from "../lib/types";
+import { baseName, errMsg } from "../lib/util";
 import { BranchPicker } from "./BranchPicker";
 import { Icon } from "./Icon";
 import { Modal } from "./Modal";
 
 /** Create a workspace, or (with `workspace`) add more repos to an existing one. */
 export function CreateWorkspaceDialog({ onClose, preselect, workspace }: { onClose: () => void; preselect?: string[]; workspace?: Workspace }) {
-  const { repos, settings, refresh, select, toast } = useStore();
+  const { repos, settings, refresh, select, toast, worktrees, loadWorktrees, bumpGit } = useStore();
+  /** Existing worktrees of a repo that can be moved into a workspace. */
+  const adoptable = (repoId: string): WorktreeEntry[] => {
+    const r = repos.find((x) => x.id === repoId);
+    return r ? linkedWorktrees(r, worktrees[r.id]).filter((w) => !w.isMain && !w.workspace && w.exists && !w.locked) : [];
+  };
   const [name, setName] = useState(workspace?.name ?? "");
   const [parent, setParent] = useState(settings?.workspaceRoot ?? "");
   const [specs, setSpecs] = useState<Record<string, ItemSpec>>(() =>
@@ -60,6 +65,11 @@ export function CreateWorkspaceDialog({ onClose, preselect, workspace }: { onClo
       setError(errMsg(e));
       await refresh();
     } finally {
+      // Adopted worktrees moved: refresh the 工作树 list and views.
+      if (chosen.some((c) => c.existing)) {
+        await loadWorktrees();
+        bumpGit();
+      }
       setBusy(false);
     }
   };
@@ -71,9 +81,11 @@ export function CreateWorkspaceDialog({ onClose, preselect, workspace }: { onClo
       onClose={() => !busy && onClose()}
       footer={
         <>
-          <span className="muted grow">已选择 {chosen.length} 个仓库，每个仓库会在工作区目录下创建一个 git worktree</span>
+          <span className="muted grow">
+            已选择 {chosen.length} 个仓库，每个仓库会在工作区目录下{chosen.some((c) => c.existing) ? "创建或移入" : "创建"}一个 git worktree
+          </span>
           <button className="btn" disabled={busy} onClick={onClose}>取消</button>
-          <button className="btn primary" disabled={busy || !chosen.length || (!workspace && !name.trim()) || chosen.some((c) => !c.branch.trim())} onClick={submit}>
+          <button className="btn primary" disabled={busy || !chosen.length || (!workspace && !name.trim()) || chosen.some((c) => (c.existing ? false : !c.branch.trim()))} onClick={submit}>
             {busy ? "创建中…" : workspace ? "添加" : "创建"}
           </button>
         </>
@@ -112,7 +124,33 @@ export function CreateWorkspaceDialog({ onClose, preselect, workspace }: { onClo
                   <b>{r.name}</b>
                   <span className="muted ellipsis">{disabled ? "已在工作区中" : r.path}</span>
                 </label>
-                {on && <BranchPicker path={r.path} value={specs[r.id]} defaultNew={defaultBranch} onChange={(v) => setSpecs({ ...specs, [r.id]: v })} />}
+                {on && (() => {
+                  const spec = specs[r.id];
+                  const own = adoptable(r.id);
+                  const setSpec = (v: ItemSpec) => setSpecs({ ...specs, [r.id]: v });
+                  return (
+                    <>
+                      {own.length > 0 && (
+                        <div className="seg-tabs sm ws-source">
+                          <button className={spec.existing ? "" : "on"} onClick={() => setSpec({ ...spec, existing: null })}>新建工作树</button>
+                          <button className={spec.existing ? "on" : ""} onClick={() => setSpec({ ...spec, existing: spec.existing ?? own[0].path })}>使用已有工作树（{own.length}）</button>
+                        </div>
+                      )}
+                      {spec.existing ? (
+                        <div className="ws-existing">
+                          <select className="input" value={spec.existing} onChange={(e) => setSpec({ ...spec, existing: e.target.value })}>
+                            {own.map((w) => (
+                              <option key={w.path} value={w.path}>{`${w.branch ?? `@${w.shortHead ?? ""}`}  —  ${baseName(w.path)}`}</option>
+                            ))}
+                          </select>
+                          <div className="muted small">将通过 git worktree move 移入工作区目录，分支、未提交的改动和该工作树的 AI 会话都会保留。</div>
+                        </div>
+                      ) : (
+                        <BranchPicker path={r.path} value={spec} defaultNew={defaultBranch} onChange={setSpec} />
+                      )}
+                    </>
+                  );
+                })()}
               </div>
             );
           })}

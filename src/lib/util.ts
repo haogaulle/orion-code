@@ -28,6 +28,8 @@ export function normPath(p: string): string {
   return p.replace(/\\/g, "/").replace(/\/+$/, "");
 }
 
+export const samePath = (a: string, b: string) => normPath(a) === normPath(b);
+
 /** Path of `p` relative to `root` if inside it, else null. */
 export function relTo(root: string, p: string): string | null {
   const r = normPath(root);

@@ -16,6 +16,10 @@ pub struct ItemSpec {
     /// Create `branch` from `base` (otherwise check out the existing branch).
     pub create_branch: bool,
     pub base: Option<String>,
+    /// Use this existing linked worktree of the repo instead: it is moved
+    /// into the workspace folder (branch and changes stay as they are).
+    #[serde(default)]
+    pub existing: Option<String>,
 }
 
 #[derive(Deserialize, Debug)]
@@ -48,6 +52,9 @@ pub(crate) fn unique_folder(ws_path: &Path, taken: &[String], base: &str) -> Str
 }
 
 fn add_worktree(store: &Store, ws_path: &Path, taken: &[String], spec: &ItemSpec) -> Result<WorkspaceItem> {
+    if let Some(existing) = spec.existing.as_deref().filter(|p| !p.trim().is_empty()) {
+        return crate::worktrees::adopt_into(store, ws_path, taken, existing, Some(&spec.repo_id));
+    }
     let repo = store
         .read(|d| d.repos.iter().find(|r| r.id == spec.repo_id).cloned())
         .ok_or_else(|| crate::error::AppError::Msg("仓库不存在".into()))?;
@@ -129,8 +136,16 @@ pub fn create(store: &Store, input: CreateWorkspace) -> Result<Workspace> {
         match add_worktree(store, &ws_path, &taken, spec) {
             Ok(item) => items.push(item),
             Err(e) => {
-                for it in &items {
-                    let _ = remove_worktree(store, it, true);
+                // Undo: move adopted worktrees back, remove the ones we created.
+                for (it, sp) in items.iter().zip(&input.items) {
+                    match sp.existing.as_deref().filter(|p| !p.trim().is_empty()) {
+                        Some(orig) => {
+                            let _ = crate::worktrees::move_back(store, &it.path, orig);
+                        }
+                        None => {
+                            let _ = remove_worktree(store, it, true);
+                        }
+                    }
                 }
                 let _ = std::fs::remove_dir_all(&ws_path);
                 return Err(e);
@@ -157,6 +172,7 @@ pub fn remove_item(store: &Store, ws_id: &str, item_path: &str, delete_branch: b
     let ws = store.read(|d| d.workspaces.iter().find(|w| w.id == ws_id).cloned()).ok_or("工作区不存在")?;
     let item = ws.items.iter().find(|i| i.path == item_path).cloned().ok_or("工作树不存在")?;
     remove_worktree(store, &item, delete_branch)?;
+    store.drop_sessions(|s| matches!(s, crate::store::Scope::Worktree(p) if crate::worktrees::same_path(&item.path, p)))?;
     forget_item(store, ws_id, item_path)
 }
 
@@ -197,17 +213,13 @@ pub fn delete(store: &Store, ws_id: &str, delete_branches: bool) -> Result<()> {
     if dir.exists() {
         std::fs::remove_dir_all(dir)?;
     }
-    let sessions: Vec<String> = store.read(|d| {
-        d.sessions.iter().filter(|s| s.scope == crate::store::Scope::Workspace(ws_id.to_string())).map(|s| s.id.clone()).collect()
-    });
-    for sid in &sessions {
-        store.delete_transcript(sid);
-    }
     store.write(|d| {
         d.workspaces.retain(|w| w.id != ws_id);
-        d.sessions.retain(|s| !sessions.contains(&s.id));
         Ok(())
-    })
+    })?;
+    let ws_id = ws_id.to_string();
+    store.drop_sessions(|s| *s == crate::store::Scope::Workspace(ws_id.clone()))?;
+    store.drop_sessions(|s| matches!(s, crate::store::Scope::Worktree(p) if ws.items.iter().any(|i| crate::worktrees::same_path(&i.path, p))))
 }
 
 /// Refresh the recorded branch of each worktree (it may have been switched).
