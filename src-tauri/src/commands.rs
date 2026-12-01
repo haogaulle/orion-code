@@ -2,7 +2,7 @@ use crate::agent::{self, Agents};
 use crate::error::{blocking, Result};
 use crate::git::{self, branches::GitAction};
 use crate::store::{Repo, Scope, SessionMeta, Settings, Store, Workspace};
-use crate::{open, repos, workspace, worktrees};
+use crate::{open, repos, terminal, workspace, worktrees};
 use serde::Serialize;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -344,4 +344,35 @@ pub fn commit_message_cancel(task_id: String) -> bool {
 #[tauri::command]
 pub fn commit_message_default_prompt() -> &'static str {
     agent::commitmsg::DEFAULT_PROMPT
+}
+
+// ---------- integrated terminals ----------
+
+#[tauri::command]
+pub fn term_open(
+    app: AppHandle,
+    id: String,
+    cwd: String,
+    cols: u16,
+    rows: u16,
+    on_event: tauri::ipc::Channel<terminal::TermEvent>,
+) -> Result<()> {
+    let shell = store(&app).read(|d| d.settings.terminal_shell.clone());
+    let terms = app.state::<Arc<terminal::Terminals>>();
+    terminal::open(&terms, id, &cwd, &shell, cols, rows, on_event)
+}
+
+#[tauri::command]
+pub fn term_write(terms: State<'_, Arc<terminal::Terminals>>, id: String, data: String) -> Result<()> {
+    terms.write(&id, &data)
+}
+
+#[tauri::command]
+pub fn term_resize(terms: State<'_, Arc<terminal::Terminals>>, id: String, cols: u16, rows: u16) -> Result<()> {
+    terms.resize(&id, cols, rows)
+}
+
+#[tauri::command]
+pub fn term_close(terms: State<'_, Arc<terminal::Terminals>>, id: String) {
+    terms.close(&id);
 }

@@ -26,6 +26,7 @@ which = "8"
 log = "0.4"
 ureq = "2"
 toml = "0.8"
+portable-pty = "0.9"
 
 [profile.release]
 codegen-units = 1

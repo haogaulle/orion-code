@@ -6,6 +6,7 @@ mod open;
 mod proc;
 mod repos;
 mod store;
+mod terminal;
 mod workspace;
 mod worktrees;
 
@@ -25,6 +26,7 @@ pub fn run() {
             let store = store::Store::load(dir)?;
             app.manage(store);
             app.manage(Arc::new(agent::Agents::default()));
+            app.manage(Arc::new(terminal::Terminals::default()));
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -68,7 +70,17 @@ pub fn run() {
             commands::commit_message_generate,
             commands::commit_message_cancel,
             commands::commit_message_default_prompt,
+            commands::term_open,
+            commands::term_write,
+            commands::term_resize,
+            commands::term_close,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Orion Code");
+        .build(tauri::generate_context!())
+        .expect("error while running Orion Code")
+        .run(|app, event| {
+            if let tauri::RunEvent::Exit = event {
+                // Don't leave shells (and whatever they started) running after the app quits.
+                app.state::<Arc<terminal::Terminals>>().close_all();
+            }
+        });
 }

@@ -130,6 +130,8 @@ pub struct Settings {
     pub commit_model: String,
     /// System prompt for commit messages; empty uses the built-in one.
     pub commit_prompt: String,
+    /// Shell for integrated terminals (program plus optional arguments); empty picks the platform default.
+    pub terminal_shell: String,
 }
 
 /// Animations in the AI session view. Missing fields (older state.json) default to on.
@@ -167,6 +169,7 @@ impl Default for Settings {
             commit_agent: String::new(),
             commit_model: String::new(),
             commit_prompt: String::new(),
+            terminal_shell: String::new(),
         }
     }
 }
