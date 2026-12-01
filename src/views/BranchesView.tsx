@@ -10,6 +10,7 @@ import { Icon } from "../components/Icon";
 import { Loading, ProgressBar, SkeletonRows } from "../components/Loading";
 import { AddWorktreeDialog, AdoptDialog, WorktreePreset } from "../components/WorktreeDialogs";
 import { CommitGraph, CommitGraphHandle } from "./CommitGraph";
+import { abortOp, continueOp, OP_NAME, skipOp, useRepoOp } from "../components/OpBar";
 
 const PAGE = 1500;
 
@@ -41,6 +42,9 @@ const OP_LABEL: Partial<Record<GitAction["op"], string>> = {
   abortMerge: "中止合并中",
   abortRebase: "中止变基中",
 };
+
+/** Actions that can stop on conflicts and leave an operation to continue. */
+const CAN_CONFLICT = new Set<GitAction["op"]>(["merge", "rebase", "cherryPick", "revert", "pull"]);
 
 /**
  * Branches, history and worktrees of a repository. `path` is the worktree shown
@@ -133,6 +137,7 @@ export function BranchesView({ path: initialPath }: { path: string }) {
   // the wrong checkout. The worktree list is per repository, so it is kept.
   const branches = side?.path === path ? side.branches : null;
   const overview = side?.path === path ? side.overview : null;
+  const [repoOp, reloadOp] = useRepoOp(path, overview?.state);
   const worktrees = side?.worktrees ?? [];
   const repoId = worktrees.find((w) => w.repoId)?.repoId;
   const sourceRepo = useStore((s) => s.repos.find((r) => r.id === repoId));
@@ -151,7 +156,19 @@ export function BranchesView({ path: initialPath }: { path: string }) {
     }
     busyRef.current = true;
     setBusy(label ?? OP_LABEL[action.op] ?? "处理中");
-    const r = await run(() => api.gitAction(path, action), ok);
+    let r: string | undefined;
+    try {
+      r = await api.gitAction(path, action);
+      useStore.getState().toast(ok, "success");
+    } catch (e) {
+      // Stopped on conflicts: point at where to resolve them instead of git's raw output.
+      const op = CAN_CONFLICT.has(action.op) ? await api.gitOpState(path).catch(() => null) : null;
+      if (op && op.conflicts > 0) {
+        useStore.getState().toast(`${OP_NAME[op.kind]}出现 ${op.conflicts} 个冲突：请在「改动」或会话的改动面板中解决，然后点「继续${OP_NAME[op.kind]}」`, "info");
+      } else {
+        useStore.getState().toast(errMsg(e), "error");
+      }
+    }
     busyRef.current = false;
     setBusy(null);
     bumpGit();
@@ -440,9 +457,14 @@ export function BranchesView({ path: initialPath }: { path: string }) {
         {busy && <div className="busy-line"><span className="spinner" /> {busy}…</div>}
         {overview?.state && (
           <div className="state-banner">
-            正在{overview.state === "merging" ? "合并" : overview.state === "rebasing" ? "变基" : overview.state}，请解决冲突后提交
-            {overview.state === "merging" && <button className="btn xs" onClick={() => act({ op: "abortMerge" }, "已中止合并")}>中止</button>}
-            {overview.state === "rebasing" && <button className="btn xs" onClick={() => act({ op: "abortRebase" }, "已中止变基")}>中止</button>}
+            <span className="grow">
+              {repoOp
+                ? `正在${OP_NAME[repoOp.kind]}${repoOp.total && repoOp.total > 1 ? `（${repoOp.step ?? "?"}/${repoOp.total}）` : ""}${repoOp.conflicts ? `，${repoOp.conflicts} 个冲突待解决` : "，冲突已解决"}`
+                : `正在${overview.state}`}
+            </span>
+            {repoOp && <button className="btn xs" disabled={!!busy} onClick={() => continueOp(path, repoOp, () => { bumpGit(); reloadOp(); })}>继续</button>}
+            {repoOp && repoOp.kind !== "merging" && <button className="btn xs" disabled={!!busy} onClick={() => skipOp(path, repoOp, () => { bumpGit(); reloadOp(); })}>跳过</button>}
+            {repoOp && <button className="btn xs" disabled={!!busy} onClick={() => abortOp(path, repoOp, () => { bumpGit(); reloadOp(); })}>中止</button>}
           </div>
         )}
         {viewing && worktrees.length > 1 && (

@@ -18,6 +18,12 @@ pub struct ChangedFile {
     pub deletions: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub old_path: Option<String>,
+    /// Conflicted only: git's two-letter code ("UU" both modified, "UD" deleted by them, ...).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub conflict: Option<String>,
+    /// Conflicted only: the file still holds conflict markers.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub markers: bool,
 }
 
 fn classify(x: u8, y: u8) -> &'static str {
@@ -47,10 +53,15 @@ pub fn status(repo: &Path) -> Result<Vec<ChangedFile>> {
         } else {
             None
         };
+        let status = classify(x, y);
+        let conflict = (status == "conflicted").then(|| String::from_utf8_lossy(&[x, y]).into_owned());
+        let markers = conflict.is_some() && super::op::has_markers(&repo.join(&path));
         files.push(ChangedFile {
             abs: format!("{root}/{path}"),
             path,
-            status: classify(x, y).into(),
+            status: status.into(),
+            conflict,
+            markers,
             staged: x != b' ' && x != b'?',
             additions: 0,
             deletions: 0,

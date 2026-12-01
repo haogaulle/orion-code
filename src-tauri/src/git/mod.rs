@@ -4,6 +4,7 @@ pub mod branches;
 pub mod diff;
 pub mod graph;
 pub mod log;
+pub mod op;
 pub mod status;
 
 use crate::bail;

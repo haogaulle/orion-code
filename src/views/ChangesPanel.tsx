@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../lib/api";
 import { run, useStore } from "../lib/store";
-import type { ChangedFile, RepoChanges, Scope, SessionMeta } from "../lib/types";
+import type { ChangedFile, RepoChanges, RepoOp, Scope, SessionMeta } from "../lib/types";
 import { baseName, normPath, relTo, STATUS_LETTER } from "../lib/util";
 import { openMenu } from "../components/ContextMenu";
 import { confirmOk } from "../components/Dialogs";
@@ -9,6 +9,10 @@ import { commitMessageDialog } from "../components/CommitDialog";
 import { showDiff } from "../components/DiffModal";
 import { Icon } from "../components/Icon";
 import { Loading } from "../components/Loading";
+import { conflictMenu, conflictTitle, OpBar } from "../components/OpBar";
+
+/** Conflicted files first, the rest in git's order. */
+export const conflictsFirst = (files: ChangedFile[]) => [...files.filter((f) => f.status === "conflicted"), ...files.filter((f) => f.status !== "conflicted")];
 
 export function useScopeChanges(scope: Scope, pollWhile = false) {
   const gitTick = useStore((s) => s.gitTick);
@@ -54,16 +58,17 @@ export async function discardFiles(repoPath: string, files: string[], after: () 
   if ((await run(() => api.gitAction(repoPath, { op: "discard", files }), "已放弃修改")) !== undefined) after();
 }
 
-export function FileRow({ f, repoPath, onChanged, dim }: { f: ChangedFile; repoPath: string; onChanged: () => void; dim?: boolean }) {
+export function FileRow({ f, repoPath, onChanged, dim, op }: { f: ChangedFile; repoPath: string; onChanged: () => void; dim?: boolean; op?: RepoOp | null }) {
   const dir = f.path.includes("/") ? f.path.slice(0, f.path.lastIndexOf("/")) : "";
   const openers = useStore((s) => s.settings?.openers ?? []);
   return (
     <div
       className={`file-row ${dim ? "dim" : ""}`}
-      title={f.path}
+      title={f.status === "conflicted" ? `${f.path}\n${conflictTitle(f)}` : f.path}
       onClick={() => showDiff(repoPath, f.path)}
       onContextMenu={(e) =>
         openMenu(e, [
+          ...(dim ? [] : conflictMenu(repoPath, f, op, onChanged)),
           { label: "查看差异", onClick: () => showDiff(repoPath, f.path) },
           ...openers.filter((o) => o.id === "vscode").map((o) => ({ label: `用 ${o.name} 打开`, onClick: () => run(() => api.openPath(f.abs, o.id)) })),
           { separator: true },
@@ -74,6 +79,7 @@ export function FileRow({ f, repoPath, onChanged, dim }: { f: ChangedFile; repoP
       <span className={`st st-${f.status}`}>{STATUS_LETTER[f.status] ?? "?"}</span>
       <span className="file-name ellipsis">{baseName(f.path)}</span>
       <span className="file-dir ellipsis">{dir}</span>
+      {!dim && f.markers && <span className="badge warn" title={conflictTitle(f)}>未解决</span>}
       {!dim && (
         <span className="file-stat">
           {f.additions > 0 && <span className="add">+{f.additions}</span>}
@@ -110,14 +116,19 @@ export function ChangesPanel({ scope, session }: { scope: Scope; session?: Sessi
     return [...groups.values()];
   }, [session, changes]);
 
+  const after = () => {
+    reload();
+    useStore.getState().bumpGit();
+  };
   const total = changes?.reduce((n, r) => n + r.files.length, 0) ?? 0;
+  const inOp = changes?.some((r) => r.op) ?? false;
   const sessionCount = session?.files.length ?? 0;
 
   return (
     <aside className="changes-panel">
       <div className="panel-tabs">
         <button className={tab === "session" ? "on" : ""} onClick={() => setTab("session")}>本会话 <span className="count">{sessionCount}</span></button>
-        <button className={tab === "all" ? "on" : ""} onClick={() => setTab("all")}>全部改动 <span className="count">{total}</span></button>
+        <button className={tab === "all" ? "on" : ""} onClick={() => setTab("all")}>全部改动 <span className={`count ${inOp ? "warn" : ""}`}>{total}</span></button>
         <div className="grow" />
         <button className={`icon-btn ${loading && !running ? "spinning" : ""}`} title="刷新" onClick={reload}><Icon name="refresh" size={13} /></button>
       </div>
@@ -127,12 +138,22 @@ export function ChangesPanel({ scope, session }: { scope: Scope; session?: Sessi
           <>
             {!session && <div className="empty">选择一个会话</div>}
             {session && sessionCount === 0 && <div className="empty">该会话还没有修改文件</div>}
+            {changes.filter((r) => r.op && !sessionGroups.some((g) => g.repo.path === r.path)).map((repo) => (
+              <div key={repo.path} className="repo-group">
+                {(changes.length > 1 || scope.kind === "workspace") && (
+                  <div className="repo-group-head"><Icon name="repo" size={12} /> {repo.name} <span className="muted">{repo.branch}</span></div>
+                )}
+                <OpBar repoPath={repo.path} op={repo.op!} files={repo.files} after={after} session={session} />
+                {repo.files.filter((f) => f.status === "conflicted").map((f) => <FileRow key={f.path} f={f} repoPath={repo.path} onChanged={after} op={repo.op} />)}
+              </div>
+            ))}
             {sessionGroups.map(({ repo, files }) => (
               <div key={repo.path} className="repo-group">
                 {(changes.length > 1 || scope.kind === "workspace") && (
                   <div className="repo-group-head"><Icon name="repo" size={12} /> {repo.name} <span className="muted">{repo.branch}</span></div>
                 )}
-                {files.map(({ f, live }) => <FileRow key={f.path} f={f} repoPath={repo.path} onChanged={reload} dim={!live} />)}
+                {repo.op && <OpBar repoPath={repo.path} op={repo.op} files={repo.files} after={after} session={session} />}
+                {files.map(({ f, live }) => <FileRow key={f.path} f={f} repoPath={repo.path} onChanged={after} dim={!live} op={repo.op} />)}
               </div>
             ))}
             {session && sessionCount > 0 && (
@@ -151,12 +172,13 @@ export function ChangesPanel({ scope, session }: { scope: Scope; session?: Sessi
                 <div className="repo-group-head">
                   <Icon name="repo" size={12} /> {repo.name} <span className="muted">{repo.branch}</span>
                   <div className="grow" />
-                  {repo.files.length > 0 && (
-                    <button className="btn xs" onClick={() => commitRepo(repo, () => { reload(); useStore.getState().bumpGit(); })}>提交</button>
+                  {repo.files.length > 0 && !repo.op && (
+                    <button className="btn xs" onClick={() => commitRepo(repo, after)}>提交</button>
                   )}
                 </div>
                 {repo.error && <div className="error-box small">{repo.error}</div>}
-                {repo.files.map((f) => <FileRow key={f.path} f={f} repoPath={repo.path} onChanged={reload} />)}
+                {repo.op && <OpBar repoPath={repo.path} op={repo.op} files={repo.files} after={after} session={session} />}
+                {conflictsFirst(repo.files).map((f) => <FileRow key={f.path} f={f} repoPath={repo.path} onChanged={after} op={repo.op} />)}
                 {!repo.error && repo.files.length === 0 && <div className="muted small pad">工作区干净</div>}
               </div>
             ))}

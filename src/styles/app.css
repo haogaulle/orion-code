@@ -703,3 +703,11 @@ body.resizing-row .xterm, body.resizing-col .xterm { pointer-events: none; }
 .qo-row.on { background: var(--accent-bg); color: var(--fg); }
 .qo-name { color: var(--fg); flex: none; }
 .qo-dir { color: var(--fg3); font-size: 11.5px; font-family: var(--mono); min-width: 0; }
+
+/* An operation (merge / rebase / cherry-pick / revert) stopped on conflicts. */
+.op-bar { margin: 2px 8px 6px; padding: 7px 9px; border-radius: 6px; background: var(--yellow-bg); color: var(--fg); display: flex; flex-direction: column; gap: 5px; font-size: 12px; }
+.op-bar-title { font-weight: 600; color: var(--yellow); }
+.op-bar-status { color: var(--fg2); }
+.op-bar-status .ok { color: var(--green); }
+.op-bar-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+.panel-tabs .count.warn { background: var(--yellow-bg); color: var(--yellow); }

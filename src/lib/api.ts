@@ -41,6 +41,7 @@ export const api = {
   gitStatus: (path: string) => invoke<T.ChangedFile[]>("git_status", { path }),
   gitFileDiff: (path: string, file: string) => invoke<string>("git_file_diff", { path, file }),
   gitAction: (path: string, action: T.GitAction) => invoke<string>("git_action", { path, action }),
+  gitOpState: (path: string) => invoke<T.RepoOp | null>("git_op_state", { path }),
   scopeChanges: (scope: T.Scope) => invoke<T.RepoChanges[]>("scope_changes", { scope }),
 
   sessionCreate: (input: { scope: T.Scope; agent: T.AgentKind; title?: string; model?: string; access?: T.Access }) =>

@@ -8,7 +8,8 @@ import { DiffView } from "../components/DiffView";
 import { openMenu } from "../components/ContextMenu";
 import { Icon } from "../components/Icon";
 import { Loading, ProgressBar } from "../components/Loading";
-import { commitRepo, discardFiles, useScopeChanges } from "./ChangesPanel";
+import { commitRepo, conflictsFirst, discardFiles, useScopeChanges } from "./ChangesPanel";
+import { conflictMenu, conflictTitle, OpBar } from "../components/OpBar";
 
 /** Full-page working-tree changes with inline diff, for a repo or workspace. */
 export function ChangesView({ scope }: { scope: Scope }) {
@@ -51,7 +52,7 @@ export function ChangesView({ scope }: { scope: Scope }) {
               <div className="repo-group-head">
                 <Icon name="repo" size={12} /> {repo.name} <span className="muted">{repo.branch}</span>
                 <div className="grow" />
-                {repo.files.length > 0 && (
+                {repo.files.length > 0 && !repo.op && (
                   <>
                     <button className="btn xs" onClick={() => discardFiles(repo.path, repo.files.map((f) => f.path), after)}>全部放弃</button>
                     <button className="btn xs primary" onClick={() => commitRepo(repo, after)}>提交</button>
@@ -59,17 +60,19 @@ export function ChangesView({ scope }: { scope: Scope }) {
                 )}
               </div>
               {repo.error && <div className="error-box small">{repo.error}</div>}
-              {repo.files.map((f) => (
+              {repo.op && <OpBar repoPath={repo.path} op={repo.op} files={repo.files} after={after} />}
+              {conflictsFirst(repo.files).map((f) => (
                 <div
                   key={f.path}
                   className={`file-row ${sel?.repo === repo.path && sel.file === f.path ? "sel" : ""}`}
-                  title={f.path}
+                  title={f.status === "conflicted" ? `${f.path}\n${conflictTitle(f)}` : f.path}
                   onClick={() => setSel({ repo: repo.path, file: f.path })}
                   onDoubleClick={() => f.status !== "deleted" && openFile(f.abs)}
                   onContextMenu={(e) =>
                     openMenu(e, [
+                      ...conflictMenu(repo.path, f, repo.op, after),
                       { label: "打开文件", disabled: f.status === "deleted", onClick: () => openFile(f.abs) },
-                      { label: "提交此文件…", onClick: () => commitRepo(repo, after, [f.path]) },
+                      ...(repo.op ? [] : [{ label: "提交此文件…", onClick: () => commitRepo(repo, after, [f.path]) }]),
                       { separator: true },
                       { label: "放弃修改", danger: true, onClick: () => discardFiles(repo.path, [f.path], after) },
                     ])
@@ -78,6 +81,7 @@ export function ChangesView({ scope }: { scope: Scope }) {
                   <span className={`st st-${f.status}`}>{STATUS_LETTER[f.status]}</span>
                   <span className="file-name ellipsis">{baseName(f.path)}</span>
                   <span className="file-dir ellipsis">{f.path.includes("/") ? f.path.slice(0, f.path.lastIndexOf("/")) : ""}</span>
+                  {f.markers && <span className="badge warn" title={conflictTitle(f)}>未解决</span>}
                   <span className="file-stat">
                     {f.additions > 0 && <span className="add">+{f.additions}</span>}
                     {f.deletions > 0 && <span className="del">-{f.deletions}</span>}

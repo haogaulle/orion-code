@@ -185,6 +185,11 @@ pub async fn git_file_diff(path: String, file: String) -> Result<String> {
 }
 
 #[tauri::command]
+pub async fn git_op_state(path: String) -> Result<Option<git::op::RepoOp>> {
+    blocking(move || git::op::detect(&PathBuf::from(path))).await
+}
+
+#[tauri::command]
 pub async fn git_action(path: String, action: GitAction) -> Result<String> {
     blocking(move || git::branches::run(&PathBuf::from(path), action)).await
 }
@@ -197,6 +202,8 @@ pub struct RepoChanges {
     branch: Option<String>,
     files: Vec<git::status::ChangedFile>,
     error: Option<String>,
+    /// A merge / rebase / cherry-pick / revert in progress.
+    op: Option<git::op::RepoOp>,
 }
 
 /// Working-tree changes for every repo/worktree within a scope.
@@ -213,7 +220,8 @@ pub async fn scope_changes(app: AppHandle, scope: Scope) -> Result<Vec<RepoChang
                         Ok(f) => (f, None),
                         Err(e) => (vec![], Some(e.to_string())),
                     };
-                    RepoChanges { branch: git::current_branch(&p), name, path, files, error }
+                    let op = git::op::detect(&p).ok().flatten();
+                    RepoChanges { branch: git::current_branch(&p), name, path, files, error, op }
                 })
             })
             .collect();
