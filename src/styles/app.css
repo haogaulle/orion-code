@@ -210,6 +210,10 @@ textarea.input { height: auto; padding: 8px 10px; resize: vertical; }
 .session-item { margin: 2px 8px; padding: 7px 9px; border-radius: 7px; cursor: pointer; }
 .session-item:hover { background: var(--bg3); }
 .session-item.active { background: var(--accent-bg); }
+.session-item.picked { background: var(--accent-bg); box-shadow: inset 0 0 0 1px var(--accent); }
+.session-item { user-select: none; }
+.session-check { margin: 0; flex: none; }
+.session-select-bar { display: flex; align-items: center; gap: 4px; padding: 0 10px 8px; font-size: 12px; color: var(--fg2); }
 .session-sub { display: flex; gap: 8px; font-size: 11px; color: var(--fg3); margin-top: 3px; align-items: center; }
 .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--fg3); flex: none; }
 .dot.running { background: var(--green); animation: pulse 1.6s infinite; }

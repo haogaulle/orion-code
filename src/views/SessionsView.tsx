@@ -1,8 +1,8 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type MouseEvent } from "react";
 import { api } from "../lib/api";
 import { run, scopeKey, useStore } from "../lib/store";
 import type { AgentKind, Scope } from "../lib/types";
-import { timeAgo } from "../lib/util";
+import { errMsg, timeAgo } from "../lib/util";
 import { openMenu } from "../components/ContextMenu";
 import { confirmOk, promptDialog } from "../components/Dialogs";
 import { Icon } from "../components/Icon";
@@ -15,6 +15,10 @@ export function SessionsView({ scope }: { scope: Scope }) {
   const active = useStore((s) => s.activeSession[scopeKey(scope)]);
   const setActive = useStore((s) => s.setActiveSession);
   const [showPanel, setShowPanel] = useState(true);
+  /** Multi-select: in select mode a plain click toggles; Ctrl/⌘-click and Shift-click work anytime. */
+  const [selectMode, setSelectMode] = useState(false);
+  const [picked, setPicked] = useState<Set<string>>(new Set());
+  const [anchor, setAnchor] = useState<string | null>(null);
 
   const sessions = all
     .filter((s) => s.scope.kind === scope.kind && s.scope.id === scope.id)
@@ -24,6 +28,105 @@ export function SessionsView({ scope }: { scope: Scope }) {
   useEffect(() => {
     if (current && current.id !== active) setActive(scope, current.id);
   }, [current, active, scope, setActive]);
+
+  // Drop ids that no longer exist in this scope (deleted elsewhere, scope switched).
+  const ids = sessions.map((s) => s.id);
+  const idsKey = ids.join("|");
+  useEffect(() => {
+    setPicked((p) => {
+      const next = new Set([...p].filter((id) => ids.includes(id)));
+      return next.size === p.size ? p : next;
+    });
+  }, [idsKey]);
+  useEffect(() => {
+    setSelectMode(false);
+    setPicked(new Set());
+    setAnchor(null);
+  }, [scope.kind, scope.id]);
+
+  const selecting = selectMode || picked.size > 0;
+  const exitSelect = () => {
+    setSelectMode(false);
+    setPicked(new Set());
+    setAnchor(null);
+  };
+
+  useEffect(() => {
+    if (!selecting) return;
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && exitSelect();
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [selecting]);
+
+  const toggle = (id: string) => {
+    setPicked((p) => {
+      const next = new Set(p);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+    setAnchor(id);
+  };
+
+  const selectRange = (id: string, additive: boolean) => {
+    const from = anchor ? ids.indexOf(anchor) : -1;
+    const to = ids.indexOf(id);
+    if (from < 0 || to < 0) return toggle(id);
+    const [a, b] = from < to ? [from, to] : [to, from];
+    setPicked((p) => new Set([...(additive ? p : []), ...ids.slice(a, b + 1)]));
+  };
+
+  const onItemClick = (e: MouseEvent, id: string) => {
+    const mod = e.ctrlKey || e.metaKey;
+    if (e.shiftKey) {
+      e.preventDefault();
+      // Shift-click outside select mode starts the range at the open session.
+      if (!anchor && current) setAnchor(current.id);
+      return selectRange(id, mod);
+    }
+    if (mod) {
+      // First Ctrl-click also picks the open session, like a file manager.
+      if (picked.size === 0 && !selectMode && current && current.id !== id) {
+        setPicked(new Set([current.id, id]));
+        setAnchor(id);
+        return;
+      }
+      return toggle(id);
+    }
+    if (selectMode) return toggle(id);
+    if (picked.size > 0) exitSelect();
+    setActive(scope, id);
+  };
+
+  const removeMany = async (list: string[]) => {
+    if (list.length === 0) return;
+    if (list.length === 1) return remove(list[0]);
+    const running = sessions.filter((s) => list.includes(s.id) && s.status === "running").length;
+    const ok = await confirmOk({
+      title: "删除会话",
+      message:
+        `将删除选中的 ${list.length} 个会话的记录（不会撤销已修改的文件）。` +
+        (running > 0 ? `其中 ${running} 个正在运行，会先被停止。` : ""),
+      danger: true,
+      okText: `删除 ${list.length} 个`,
+    });
+    if (!ok) return;
+    let failed = 0;
+    let lastErr: unknown;
+    for (const id of list) {
+      try {
+        await api.sessionDelete(id);
+        useStore.getState().removeSession(id);
+      } catch (e) {
+        failed++;
+        lastErr = e;
+      }
+    }
+    const done = list.length - failed;
+    if (failed > 0) useStore.getState().toast(`${failed} 个会话删除失败：${errMsg(lastErr)}`, "error");
+    else useStore.getState().toast(`已删除 ${done} 个会话`, "success");
+    exitSelect();
+  };
 
   const create = async (agent: AgentKind) => {
     const m = await run(() => api.sessionCreate({ scope, agent, access: settings?.defaultAccess }));
@@ -65,22 +168,62 @@ export function SessionsView({ scope }: { scope: Scope }) {
             ▾
           </button>
         </div>
+        {selecting && (
+          <div className="session-select-bar">
+            <span className="grow">已选 {picked.size} 个</span>
+            <button
+              className="btn xs ghost"
+              onClick={() => setPicked(picked.size === ids.length ? new Set() : new Set(ids))}
+            >
+              {picked.size === ids.length && ids.length > 0 ? "全不选" : "全选"}
+            </button>
+            <button className="btn xs danger" disabled={picked.size === 0} onClick={() => removeMany([...picked])}>
+              <Icon name="trash" size={12} /> 删除
+            </button>
+            <button className="btn xs ghost" onClick={exitSelect}>取消</button>
+          </div>
+        )}
         <div className="session-items">
           {sessions.map((s) => (
             <div
               key={s.id}
-              className={`session-item ${current?.id === s.id ? "active" : ""}`}
-              onClick={() => setActive(scope, s.id)}
-              onContextMenu={(e) =>
+              className={`session-item ${current?.id === s.id && !selecting ? "active" : ""} ${picked.has(s.id) ? "picked" : ""}`}
+              onClick={(e) => onItemClick(e, s.id)}
+              onContextMenu={(e) => {
+                // Right-clicking a picked row acts on the whole selection.
+                if (picked.size > 1 && picked.has(s.id)) {
+                  const list = [...picked];
+                  return openMenu(e, [
+                    { label: `删除所选 ${list.length} 个会话`, danger: true, onClick: () => removeMany(list) },
+                    { label: "取消选择", onClick: exitSelect },
+                  ]);
+                }
                 openMenu(e, [
                   { label: "重命名", onClick: () => rename(s.id, s.title) },
                   { label: "停止", disabled: s.status !== "running", onClick: () => run(() => api.sessionStop(s.id)) },
+                  {
+                    label: "多选",
+                    onClick: () => {
+                      setSelectMode(true);
+                      setPicked(new Set([s.id]));
+                      setAnchor(s.id);
+                    },
+                  },
                   { separator: true },
                   { label: "删除会话", danger: true, onClick: () => remove(s.id) },
-                ])
-              }
+                ]);
+              }}
             >
               <div className="row">
+                {selecting && (
+                  <input
+                    type="checkbox"
+                    className="session-check"
+                    checked={picked.has(s.id)}
+                    onClick={(e) => e.stopPropagation()}
+                    onChange={() => toggle(s.id)}
+                  />
+                )}
                 <span className={`dot ${s.status}`} />
                 <span className="ellipsis grow">{s.title}</span>
               </div>
