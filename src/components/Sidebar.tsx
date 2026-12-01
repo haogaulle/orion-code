@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type MouseEvent } from "react";
 import { api } from "../lib/api";
 import { run, useStore } from "../lib/store";
 import type { Repo, WorktreeEntry } from "../lib/types";
@@ -9,16 +9,6 @@ import { Icon } from "./Icon";
 import { ImportRepoDialog } from "./ImportRepoDialog";
 import { SettingsDialog } from "./SettingsDialog";
 import { AddWorktreeDialog } from "./WorktreeDialogs";
-
-const COLLAPSED_KEY = "orion.wtCollapsed";
-
-function loadCollapsed(): Set<string> {
-  try {
-    return new Set(JSON.parse(localStorage.getItem(COLLAPSED_KEY) ?? "[]"));
-  } catch {
-    return new Set();
-  }
-}
 
 /** Linked worktrees of a repo: everything except the directory the repo was imported from. */
 export function linkedWorktrees(repo: Repo, list: WorktreeEntry[] | undefined): WorktreeEntry[] {
@@ -133,13 +123,32 @@ export function Sidebar() {
   );
 }
 
+const REPO_FILTER_KEY = "orion.wtRepoFilter";
+
 /**
- * The 工作树 section: the linked worktrees of every imported repo, grouped by
- * repo. Each one opens as a unit of work of its own (sessions, files, terminal…).
+ * The 工作树 section: a flat list of the linked worktrees of every imported
+ * repo, narrowed by the repo filter in its header. Each one opens as a unit of
+ * work of its own (sessions, files, terminal…).
  */
 function WorktreeSection({ filter, onAdd }: { filter: string; onAdd: (r: Repo) => void }) {
   const { repos, worktrees, sessions, selection, select, loadWorktrees } = useStore();
-  const [collapsed, setCollapsed] = useState(loadCollapsed);
+  const [repoFilter, setRepoFilterState] = useState<string>(() => {
+    try {
+      return localStorage.getItem(REPO_FILTER_KEY) ?? "";
+    } catch {
+      return "";
+    }
+  });
+  const setRepoFilter = (id: string) => {
+    setRepoFilterState(id);
+    try {
+      localStorage.setItem(REPO_FILTER_KEY, id);
+    } catch {
+      /* ignore */
+    }
+  };
+  // A filtered repo that was removed falls back to all repos.
+  const filterRepo = repos.find((r) => r.id === repoFilter);
 
   // Pick up worktrees created or removed outside the app when the window regains focus.
   useEffect(() => {
@@ -148,87 +157,75 @@ function WorktreeSection({ filter, onAdd }: { filter: string; onAdd: (r: Repo) =
     return () => window.removeEventListener("focus", onFocus);
   }, [loadWorktrees]);
 
-  const toggle = (id: string) => {
-    const next = new Set(collapsed);
-    next.has(id) ? next.delete(id) : next.add(id);
-    setCollapsed(next);
-    try {
-      localStorage.setItem(COLLAPSED_KEY, JSON.stringify([...next]));
-    } catch {
-      /* ignore */
-    }
-  };
   const isRunning = (path: string) => sessions.some((s) => s.status === "running" && s.scope.kind === "worktree" && samePath(s.scope.id, path));
 
-  const groups = repos
-    .map((r) => {
-      const linked = linkedWorktrees(r, worktrees[r.id]);
-      const repoHit = r.name.toLowerCase().includes(filter);
-      const shown = filter && !repoHit ? linked.filter((w) => wtMatches(w, filter)) : linked;
-      return { repo: r, linked, shown, forced: !!filter && !repoHit };
-    })
-    .filter((g) => g.shown.length > 0);
-  const total = repos.reduce((n, r) => n + linkedWorktrees(r, worktrees[r.id]).length, 0);
+  const all = (filterRepo ? [filterRepo] : repos).flatMap((r) => linkedWorktrees(r, worktrees[r.id]).map((w) => ({ repo: r, w })));
+  const shown = filter ? all.filter(({ repo, w }) => repo.name.toLowerCase().includes(filter) || wtMatches(w, filter)) : all;
+  const multiRepo = !filterRepo && repos.length > 1;
+
+  const pickRepo = (e: MouseEvent) =>
+    openMenu(e, [
+      { label: `${!filterRepo ? "✓ " : "\u2003"}全部仓库`, onClick: () => setRepoFilter("") },
+      { separator: true },
+      ...repos.map((r) => {
+        const n = linkedWorktrees(r, worktrees[r.id]).length;
+        return { label: `${filterRepo?.id === r.id ? "✓ " : "\u2003"}${r.name}${n ? `（${n}）` : ""}`, onClick: () => setRepoFilter(r.id) };
+      }),
+    ]);
+
+  const add = (e: MouseEvent) => {
+    if (filterRepo) return onAdd(filterRepo);
+    if (repos.length === 1) return onAdd(repos[0]);
+    openMenu(e, [{ label: "在哪个仓库中新建工作树？", disabled: true }, ...repos.map((r) => ({ label: r.name, onClick: () => onAdd(r) }))]);
+  };
 
   return (
     <div className="side-section side-wt">
       <div className="side-head">
-        <span>工作树{total > 0 && <span className="side-count">{total}</span>}</span>
-        <button
-          className="icon-btn"
-          title="新建工作树"
-          disabled={repos.length === 0}
-          onClick={(e) =>
-            repos.length === 1
-              ? onAdd(repos[0])
-              : openMenu(e, [{ label: "在哪个仓库中新建工作树？", disabled: true }, ...repos.map((r) => ({ label: r.name, onClick: () => onAdd(r) }))])
-          }
-        >
+        <span className="side-head-title">
+          工作树{all.length > 0 && <span className="side-count">{all.length}</span>}
+        </span>
+        <button className={`side-filter ${filterRepo ? "on" : ""}`} disabled={repos.length === 0} title="按仓库筛选工作树" onClick={pickRepo}>
+          <span className="ellipsis">{filterRepo?.name ?? "全部仓库"}</span>
+          <Icon name="chevron" size={10} className="caret" />
+        </button>
+        <button className="icon-btn" title={filterRepo ? `在 ${filterRepo.name} 中新建工作树` : "新建工作树"} disabled={repos.length === 0} onClick={add}>
           <Icon name="plus" size={14} />
         </button>
       </div>
-      {groups.map(({ repo: r, linked, shown, forced }) => {
-        const open = forced || !collapsed.has(r.id);
-        return (
-          <div key={r.id}>
-            <div
-              className="side-group"
-              onClick={() => toggle(r.id)}
-              onContextMenu={(e) =>
-                openMenu(e, [
-                  { label: "新建工作树…", onClick: () => onAdd(r) },
-                  { label: "打开仓库", onClick: () => select({ kind: "repo", id: r.id }) },
-                ])
-              }
-              title={r.path}
-            >
-              <span className={`wt-chev ${open ? "open" : ""}`}><Icon name="chevron" size={10} /></span>
-              <span className="ellipsis grow">{r.name}</span>
-              <span className="muted">{linked.length}</span>
-            </div>
-            {open &&
-              shown.map((w) => (
-                <div
-                  key={w.path}
-                  className={`side-item wt-item ${selection?.kind === "worktree" && samePath(selection.id, w.path) ? "active" : ""} ${w.exists ? "" : "missing"}`}
-                  onClick={() => select({ kind: "worktree", id: w.path })}
-                  title={`${w.path}\n${w.branch ?? `detached ${w.shortHead ?? ""}`}${w.lockReason ? `\n锁定：${w.lockReason}` : ""}${w.workspace ? `\n工作区：${w.workspace.name}` : ""}`}
-                >
-                  <Icon name="branch" size={14} />
-                  <div className="side-text">
-                    <div className="ellipsis">{w.branch ?? `@${w.shortHead ?? ""}`}</div>
-                    <div className="side-sub ellipsis">{baseName(w.path)}</div>
-                  </div>
-                  {w.locked && <span className="badge warn">锁定</span>}
-                  {!w.exists && <span className="badge warn">失效</span>}
-                  {w.workspace && <span className="wt-mark" title={`属于工作区「${w.workspace.name}」`}>WS</span>}
-                  {isRunning(w.path) && <span className="pulse" title="有会话正在运行" />}
-                </div>
-              ))}
+      {shown.map(({ repo, w }) => (
+        <div
+          key={w.path}
+          className={`side-item wt-item ${selection?.kind === "worktree" && samePath(selection.id, w.path) ? "active" : ""} ${w.exists ? "" : "missing"}`}
+          onClick={() => select({ kind: "worktree", id: w.path })}
+          onContextMenu={(e) =>
+            openMenu(e, [
+              { label: "打开源仓库", onClick: () => select({ kind: "repo", id: repo.id }) },
+              { label: `只看 ${repo.name} 的工作树`, disabled: filterRepo?.id === repo.id, onClick: () => setRepoFilter(repo.id) },
+              { label: `在 ${repo.name} 中新建工作树…`, onClick: () => onAdd(repo) },
+              { separator: true },
+              { label: "复制路径", onClick: () => navigator.clipboard.writeText(w.path) },
+            ])
+          }
+          title={`${w.path}\n仓库：${repo.name}\n${w.branch ?? `detached ${w.shortHead ?? ""}`}${w.lockReason ? `\n锁定：${w.lockReason}` : ""}${w.workspace ? `\n工作区：${w.workspace.name}` : ""}`}
+        >
+          <Icon name="branch" size={14} />
+          <div className="side-text">
+            <div className="ellipsis">{w.branch ?? `@${w.shortHead ?? ""}`}</div>
+            <div className="side-sub ellipsis">{multiRepo ? `${repo.name} · ${baseName(w.path)}` : baseName(w.path)}</div>
           </div>
-        );
-      })}
-      {total === 0 && <div className="side-empty">在仓库上新建工作树，每个工作树都有独立的 AI 会话、文件与终端</div>}
+          {w.locked && <span className="badge warn">锁定</span>}
+          {!w.exists && <span className="badge warn">失效</span>}
+          {w.workspace && <span className="wt-mark" title={`属于工作区「${w.workspace.name}」`}>WS</span>}
+          {isRunning(w.path) && <span className="pulse" title="有会话正在运行" />}
+        </div>
+      ))}
+      {all.length === 0 && (
+        <div className="side-empty">
+          {filterRepo ? `${filterRepo.name} 还没有其他工作树` : "在仓库上新建工作树，每个工作树都有独立的 AI 会话、文件与终端"}
+        </div>
+      )}
+      {all.length > 0 && shown.length === 0 && <div className="side-empty">没有匹配的工作树</div>}
     </div>
   );
 }
