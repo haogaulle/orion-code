@@ -3,6 +3,7 @@ mod commands;
 mod error;
 mod files;
 mod git;
+mod link;
 mod open;
 mod proc;
 mod repos;
