@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { api } from "../lib/api";
 import { run, scopeKey, useStore } from "../lib/store";
 import { paneCount, useTerms } from "../lib/terminal";
+import { dirtyCount, useFiles } from "../lib/files";
 import type { Repo, RepoOverview } from "../lib/types";
 import { openMenu } from "../components/ContextMenu";
 import { CreateWorkspaceDialog } from "../components/CreateWorkspaceDialog";
@@ -10,11 +11,24 @@ import { Icon } from "../components/Icon";
 import { OpenWith } from "../components/OpenWith";
 import { BranchesView } from "./BranchesView";
 import { ChangesView } from "./ChangesView";
+import { FilesView } from "./FilesView";
 import { SessionsView } from "./SessionsView";
 import { TerminalPanel } from "./TerminalPanel";
 
-export type Tab = "sessions" | "history" | "changes" | "terminal";
-const TABS: Tab[] = ["sessions", "history", "changes", "terminal"];
+export type Tab = "sessions" | "files" | "history" | "changes" | "terminal";
+const TABS: Tab[] = ["sessions", "files", "history", "changes", "terminal"];
+
+/** Switch to the Files tab when something (e.g. the changes list) opens a file in this scope. */
+export function useFilesShow(key: string, setTab: (t: any) => void) {
+  const req = useFiles((s) => s.scopes[key]?.showReq ?? 0);
+  const seen = useRef(req);
+  useEffect(() => {
+    if (req !== seen.current) {
+      seen.current = req;
+      setTab("files");
+    }
+  }, [req, setTab]);
+}
 
 /** Ctrl+` shows the terminal tab, and returns to the previous tab when pressed again. */
 export function useTerminalToggle(tab: string, setTab: (t: any) => void) {
@@ -72,7 +86,13 @@ export function RepoView({ repo }: { repo: Repo }) {
   const sessions = useStore((s) => s.sessions.filter((x) => x.scope.kind === "repo" && x.scope.id === repo.id).length);
   const termKey = scopeKey({ kind: "repo", id: repo.id });
   const terms = useTerms((s) => paneCount(s.scopes[termKey]));
+  const unsaved = useFiles((s) => dirtyCount(s.scopes[termKey]));
   useTerminalToggle(tab, setTab);
+  useFilesShow(termKey, setTab);
+  const openTerminal = (path: string, label: string) => {
+    useTerms.getState().newTab(termKey, path, label);
+    setTab("terminal");
+  };
 
   useEffect(() => {
     try {
@@ -113,9 +133,10 @@ export function RepoView({ repo }: { repo: Repo }) {
           <button className="icon-btn" onClick={(e) => openMenu(e, [{ label: "移除仓库", danger: true, onClick: remove }])}><Icon name="more" size={16} /></button>
         </div>
       </header>
-      <TabBar tab={tab} setTab={setTab} tabs={[["sessions", "AI 会话", "chat", sessions], ["history", "分支与历史", "history"], ["changes", "改动", "file", o?.changes], ["terminal", "终端", "terminal", terms]]} />
+      <TabBar tab={tab} setTab={setTab} tabs={[["sessions", "AI 会话", "chat", sessions], ["files", "文件", "folder", unsaved], ["history", "分支与历史", "history"], ["changes", "改动", "file", o?.changes], ["terminal", "终端", "terminal", terms]]} />
       <div className="view-body">
         {tab === "sessions" && <SessionsView scope={{ kind: "repo", id: repo.id }} />}
+        {tab === "files" && <FilesView scope={{ kind: "repo", id: repo.id }} root={repo.path} rootName={repo.name} onTerminal={openTerminal} />}
         {tab === "history" && <BranchesView path={repo.path} />}
         {tab === "changes" && <ChangesView scope={{ kind: "repo", id: repo.id }} />}
         {tab === "terminal" && <TerminalPanel scope={termKey} places={[{ path: repo.path, label: repo.name }]} />}

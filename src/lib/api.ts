@@ -68,4 +68,16 @@ export const api = {
   termWrite: (id: string, data: string) => invoke<void>("term_write", { id, data }),
   termResize: (id: string, cols: number, rows: number) => invoke<void>("term_resize", { id, cols, rows }),
   termClose: (id: string) => invoke<void>("term_close", { id }),
+
+  /** File browsing/editing; `rel` paths are relative to `root` (a repo or workspace folder). */
+  fsListDir: (root: string, rel: string) => invoke<T.FsEntry[]>("fs_list_dir", { root, rel }),
+  fsRead: (root: string, rel: string) => invoke<T.FileContent>("fs_read_file", { root, rel }),
+  /** Fails with a message starting "CONFLICT" when the file changed since `expectedMtime` (unless `force`). */
+  fsWrite: (root: string, rel: string, text: string, encoding: string, expectedMtime: number | null, force = false) =>
+    invoke<number>("fs_write_file", { root, rel, text, encoding, expectedMtime, force }),
+  fsStat: (root: string, rels: string[]) => invoke<(number | null)[]>("fs_stat", { root, rels }),
+  fsCreate: (root: string, rel: string, dir: boolean) => invoke<string>("fs_create", { root, rel, dir }),
+  fsRename: (root: string, from: string, to: string) => invoke<string>("fs_rename", { root, from, to }),
+  fsDelete: (root: string, rel: string) => invoke<void>("fs_delete", { root, rel }),
+  fsIndex: (root: string) => invoke<string[]>("fs_index", { root }),
 };

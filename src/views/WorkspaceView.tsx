@@ -2,20 +2,23 @@ import { useEffect, useState } from "react";
 import { api } from "../lib/api";
 import { run, scopeKey, useStore } from "../lib/store";
 import { paneCount, useTerms } from "../lib/terminal";
+import { dirtyCount, useFiles } from "../lib/files";
 import type { Workspace, WorkspaceItem } from "../lib/types";
 import { MenuItem, openMenu } from "../components/ContextMenu";
 import { CreateWorkspaceDialog } from "../components/CreateWorkspaceDialog";
 import { confirmDialog, promptDialog } from "../components/Dialogs";
 import { Icon } from "../components/Icon";
+import { relTo } from "../lib/util";
 import { OpenWith } from "../components/OpenWith";
 import { BranchesView } from "./BranchesView";
 import { ChangesView } from "./ChangesView";
-import { TabBar, useOverview, useTerminalToggle } from "./RepoView";
+import { FilesView } from "./FilesView";
+import { TabBar, useFilesShow, useOverview, useTerminalToggle } from "./RepoView";
 import { SessionsView } from "./SessionsView";
 import { TerminalPanel } from "./TerminalPanel";
 
-type Tab = "sessions" | "history" | "changes" | "terminal";
-const TABS: Tab[] = ["sessions", "history", "changes", "terminal"];
+type Tab = "sessions" | "files" | "history" | "changes" | "terminal";
+const TABS: Tab[] = ["sessions", "files", "history", "changes", "terminal"];
 
 /** One repo of the workspace in the switcher bar: branch, change count, and actions on right-click. */
 function TreeTab({ ws, item, on, onClick, onTerminal }: { ws: Workspace; item: WorkspaceItem; on: boolean; onClick: () => void; onTerminal: () => void }) {
@@ -73,7 +76,9 @@ export function WorkspaceView({ ws }: { ws: Workspace }) {
   const sessions = useStore((s) => s.sessions.filter((x) => x.scope.kind === "workspace" && x.scope.id === ws.id).length);
   const termKey = scopeKey({ kind: "workspace", id: ws.id });
   const terms = useTerms((s) => paneCount(s.scopes[termKey]));
+  const unsaved = useFiles((s) => dirtyCount(s.scopes[termKey]));
   useTerminalToggle(tab, setTab);
+  useFilesShow(termKey, setTab);
   const openTerminal = (path: string, label: string) => {
     useTerms.getState().newTab(termKey, path, label);
     setTab("terminal");
@@ -134,7 +139,7 @@ export function WorkspaceView({ ws }: { ws: Workspace }) {
       <TabBar
         tab={tab}
         setTab={setTab}
-        tabs={[["sessions", "AI 会话", "chat", sessions], ["history", "分支与历史", "history", ws.items.length], ["changes", "改动", "file"], ["terminal", "终端", "terminal", terms]]}
+        tabs={[["sessions", "AI 会话", "chat", sessions], ["files", "文件", "folder", unsaved], ["history", "分支与历史", "history", ws.items.length], ["changes", "改动", "file"], ["terminal", "终端", "terminal", terms]]}
       />
       <div className="view-body">
         {tab === "sessions" && <SessionsView scope={{ kind: "workspace", id: ws.id }} />}
@@ -148,6 +153,15 @@ export function WorkspaceView({ ws }: { ws: Workspace }) {
             </div>
             {treePath ? <BranchesView key={treePath} path={treePath} /> : <div className="empty">工作区中还没有仓库</div>}
           </div>
+        )}
+        {tab === "files" && (
+          <FilesView
+            scope={{ kind: "workspace", id: ws.id }}
+            root={ws.path}
+            rootName={ws.name}
+            repoDirs={Object.fromEntries(ws.items.flatMap((i) => { const r = relTo(ws.path, i.path); return r && !r.includes("/") ? [[r, i.branch]] : []; }))}
+            onTerminal={openTerminal}
+          />
         )}
         {tab === "changes" && <ChangesView scope={{ kind: "workspace", id: ws.id }} />}
         {tab === "terminal" && (

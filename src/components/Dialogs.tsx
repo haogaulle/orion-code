@@ -10,11 +10,14 @@ interface ConfirmOpts {
   checkbox?: string;
   /** Several checkboxes; their states are returned in `checks` (after `checkbox`, if any). */
   checkboxes?: (string | false | undefined)[];
+  /** A third button (e.g. "不保存"); choosing it resolves with `alt: true` and `ok: false`. */
+  altText?: string;
 }
 export interface ConfirmResult {
   ok: boolean;
   checked: boolean;
   checks: boolean[];
+  alt: boolean;
 }
 interface PromptOpts {
   title: string;
@@ -60,8 +63,8 @@ function ConfirmView({ p, done }: { p: Extract<Pending, { type: "confirm" }>; do
   const [checked, setChecked] = useState(false);
   const boxes = p.opts.checkboxes ?? [];
   const [checks, setChecks] = useState<boolean[]>(() => boxes.map(() => false));
-  const close = (ok: boolean) => {
-    p.resolve({ ok, checked, checks });
+  const close = (ok: boolean, alt = false) => {
+    p.resolve({ ok, checked, checks, alt });
     done();
   };
   return (
@@ -71,6 +74,7 @@ function ConfirmView({ p, done }: { p: Extract<Pending, { type: "confirm" }>; do
       width={440}
       footer={
         <>
+          {p.opts.altText && <button className="btn" style={{ marginRight: "auto" }} onClick={() => close(false, true)}>{p.opts.altText}</button>}
           <button className="btn" onClick={() => close(false)}>取消</button>
           <button className={p.opts.danger ? "btn danger" : "btn primary"} autoFocus onClick={() => close(true)}>
             {p.opts.okText ?? "确定"}
