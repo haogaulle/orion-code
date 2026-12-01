@@ -56,11 +56,24 @@ fn push_clipped(out: &mut String, text: &str, budget: usize) -> bool {
     false
 }
 
-/// Everything `commitAll` would commit (`git add -A`), described as text,
-/// without touching the index.
-pub fn collect_context(repo: &Path) -> Result<String> {
+/// Everything a commit would take in, described as text, without touching
+/// the index: all changes (`git add -A`), or only `files` when given.
+pub fn collect_context(repo: &Path, files: Option<&[String]>) -> Result<String> {
     let has_head = crate::git::has_head(repo);
-    let status = git(repo, &["status", "--porcelain=v1", "--untracked-files=all"])?;
+    // Literal pathspecs limiting each query to the selection.
+    let spec: Vec<String> = files.unwrap_or_default().iter().map(|f| format!(":(literal){f}")).collect();
+    let q = |base: &[&str]| -> Result<String> {
+        let mut args: Vec<&str> = base.to_vec();
+        if files.is_some() {
+            args.push("--");
+            args.extend(spec.iter().map(String::as_str));
+        }
+        git(repo, &args)
+    };
+    if files.is_some_and(|f| f.is_empty()) {
+        bail!("没有选择要提交的文件");
+    }
+    let status = q(&["status", "--porcelain=v1", "--untracked-files=all"])?;
     if status.trim().is_empty() {
         bail!("没有需要提交的改动");
     }
@@ -70,19 +83,19 @@ pub fn collect_context(repo: &Path) -> Result<String> {
     // Tracked changes, staged and unstaged together.
     let (stat, diff) = if has_head {
         (
-            git(repo, &["diff", "HEAD", "--stat=120", "--no-color"]).unwrap_or_default(),
-            git(repo, &["diff", "HEAD", "--no-color", "--no-ext-diff", "-U3"]).unwrap_or_default(),
+            q(&["diff", "HEAD", "--stat=120", "--no-color"]).unwrap_or_default(),
+            q(&["diff", "HEAD", "--no-color", "--no-ext-diff", "-U3"]).unwrap_or_default(),
         )
     } else {
         (
-            git(repo, &["diff", "--cached", "--stat=120", "--no-color"]).unwrap_or_default(),
-            git(repo, &["diff", "--cached", "--no-color", "--no-ext-diff", "-U3"]).unwrap_or_default(),
+            q(&["diff", "--cached", "--stat=120", "--no-color"]).unwrap_or_default(),
+            q(&["diff", "--cached", "--no-color", "--no-ext-diff", "-U3"]).unwrap_or_default(),
         )
     };
 
     let mut body = String::new();
     let mut room = push_clipped(&mut body, &diff, MAX_DIFF);
-    let untracked = git(repo, &["ls-files", "--others", "--exclude-standard"]).unwrap_or_default();
+    let untracked = q(&["ls-files", "--others", "--exclude-standard"]).unwrap_or_default();
     for f in untracked.lines().filter(|l| !l.is_empty()) {
         let header = format!("\n--- new file: {f}\n");
         let content = match std::fs::read(repo.join(f)) {
@@ -143,11 +156,14 @@ pub struct GenerateInput<'a> {
     pub bin: &'a str,
     pub model: Option<String>,
     pub system_prompt: &'a str,
+    /// Describe only these paths; all changes when `None`.
+    pub files: Option<Vec<String>>,
 }
 
 pub async fn generate(input: GenerateInput<'_>) -> Result<String> {
     let repo = input.repo.clone();
-    let context = crate::error::blocking(move || collect_context(Path::new(&repo))).await?;
+    let files = input.files.clone();
+    let context = crate::error::blocking(move || collect_context(Path::new(&repo), files.as_deref())).await?;
     let prompt = build_prompt(input.system_prompt, &context);
     let model = input.model.filter(|m| !m.trim().is_empty());
 
@@ -284,13 +300,20 @@ mod tests {
         g(&["commit", "-q", "-m", "Initial commit"]);
         std::fs::write(dir.join("a.txt"), "one\ntwo\n").unwrap();
         std::fs::write(dir.join("b.txt"), "brand new\n").unwrap();
-        let ctx = collect_context(&dir).unwrap();
+        let ctx = collect_context(&dir, None).unwrap();
         assert!(ctx.contains("Initial commit"));
         assert!(ctx.contains("+two"));
         assert!(ctx.contains("new file: b.txt"));
         assert!(ctx.contains("brand new"));
         // The index is left alone.
         assert!(g(&["diff", "--cached", "--name-only"]).trim().is_empty());
+        // A selection narrows it to those files.
+        let only_b = collect_context(&dir, Some(&["b.txt".to_string()])).unwrap();
+        assert!(only_b.contains("brand new"));
+        assert!(!only_b.contains("+two"));
+        let only_a = collect_context(&dir, Some(&["a.txt".to_string()])).unwrap();
+        assert!(only_a.contains("+two"));
+        assert!(!only_a.contains("brand new"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

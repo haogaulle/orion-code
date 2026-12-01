@@ -57,7 +57,13 @@ export function ChangesView({ scope }: { scope: Scope }) {
                   className={`file-row ${sel?.repo === repo.path && sel.file === f.path ? "sel" : ""}`}
                   title={f.path}
                   onClick={() => setSel({ repo: repo.path, file: f.path })}
-                  onContextMenu={(e) => openMenu(e, [{ label: "放弃修改", danger: true, onClick: () => discardFiles(repo.path, [f.path], after) }])}
+                  onContextMenu={(e) =>
+                    openMenu(e, [
+                      { label: "提交此文件…", onClick: () => commitRepo(repo, after, [f.path]) },
+                      { separator: true },
+                      { label: "放弃修改", danger: true, onClick: () => discardFiles(repo.path, [f.path], after) },
+                    ])
+                  }
                 >
                   <span className={`st st-${f.status}`}>{STATUS_LETTER[f.status]}</span>
                   <span className="file-name ellipsis">{baseName(f.path)}</span>
