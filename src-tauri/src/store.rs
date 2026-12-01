@@ -132,6 +132,10 @@ pub struct Settings {
     pub commit_prompt: String,
     /// Shell for integrated terminals (program plus optional arguments); empty picks the platform default.
     pub terminal_shell: String,
+    /// CSS font-family list for terminals (e.g. a Nerd Font); empty uses the built-in monospace stack.
+    pub terminal_font_family: String,
+    /// Terminal font size in px; 0 uses the default.
+    pub terminal_font_size: u32,
 }
 
 /// Animations in the AI session view. Missing fields (older state.json) default to on.
@@ -170,6 +174,8 @@ impl Default for Settings {
             commit_model: String::new(),
             commit_prompt: String::new(),
             terminal_shell: String::new(),
+            terminal_font_family: String::new(),
+            terminal_font_size: 0,
         }
     }
 }

@@ -587,3 +587,4 @@ body.resizing-row .xterm, body.resizing-col .xterm { pointer-events: none; }
 .term-host { position: absolute; inset: 0; }
 .term-host .xterm { height: 100%; }
 .term-host .xterm-viewport { background-color: transparent !important; }
+.term-font-preview { margin: 8px 0 18px; padding: 8px 12px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg); white-space: pre; overflow-x: auto; line-height: 1.4; }

@@ -81,6 +81,10 @@ export interface Settings {
   commitPrompt: string;
   /** Shell for integrated terminals (program plus optional arguments); "" picks the platform default. */
   terminalShell: string;
+  /** CSS font-family list for terminals (e.g. a Nerd Font); "" uses the built-in monospace stack. */
+  terminalFontFamily: string;
+  /** Terminal font size in px; 0 uses the default. */
+  terminalFontSize: number;
 }
 
 export interface MotionSettings {

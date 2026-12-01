@@ -1,11 +1,75 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { api } from "../lib/api";
 import { run, useStore } from "../lib/store";
 import type { AgentStatus, ModelOption, MotionSettings, Opener, Settings } from "../lib/types";
 import { commitAgentOf } from "./CommitDialog";
 import { uid } from "../lib/util";
+import { DEFAULT_FONT_SIZE, fontInstalled, fontNames } from "../lib/terminal";
 import { Icon } from "./Icon";
 import { Modal } from "./Modal";
+
+/** Popular terminal fonts (Nerd Font builds first); only installed ones are suggested. */
+const FONT_CANDIDATES = [
+  "JetBrainsMono Nerd Font", "JetBrainsMono Nerd Font Mono", "CaskaydiaCove Nerd Font", "CaskaydiaCove Nerd Font Mono", "CaskaydiaMono Nerd Font",
+  "MesloLGS NF", "MesloLGS Nerd Font", "Hack Nerd Font", "FiraCode Nerd Font", "FiraMono Nerd Font", "SauceCodePro Nerd Font",
+  "Iosevka Nerd Font", "Iosevka Term", "UbuntuMono Nerd Font", "DejaVuSansM Nerd Font", "Maple Mono NF", "Maple Mono NF CN", "Sarasa Term SC Nerd",
+  "Cascadia Code", "Cascadia Mono", "Cascadia Code NF", "Cascadia Mono NF", "JetBrains Mono", "Fira Code", "Source Code Pro", "Hack", "Consolas",
+  "Sarasa Mono SC", "Sarasa Term SC", "Menlo", "SF Mono", "Monaco",
+];
+
+/** Nerd Font glyphs: branch, folder, Powerline separators, git, terminal. */
+const NERD_SAMPLE = "\ue0a0 main \ue0b0 \uf07c ~/repo \ue0b1 \uf418 \ue795 ✓ 中文 0Oo1lI";
+
+function TerminalFontFields({ s, setS }: { s: Settings; setS: (s: Settings) => void }) {
+  const installed = useMemo(() => FONT_CANDIDATES.filter(fontInstalled), []);
+  const first = fontNames(s.terminalFontFamily ?? "")[0];
+  const ok = useMemo(() => (first ? fontInstalled(first) : null), [first]);
+  const size = s.terminalFontSize || DEFAULT_FONT_SIZE;
+  return (
+    <>
+      <div className="grid2" style={{ gridTemplateColumns: "1fr 140px" }}>
+        <div className="field">
+          <div className="field-label">字体</div>
+          <input
+            className="input mono"
+            list="term-fonts"
+            value={s.terminalFontFamily ?? ""}
+            placeholder="留空使用内置等宽字体；可填多个，用逗号分隔"
+            onChange={(e) => setS({ ...s, terminalFontFamily: e.target.value })}
+          />
+          <datalist id="term-fonts">
+            {installed.map((f) => (
+              <option key={f} value={f} />
+            ))}
+          </datalist>
+          <div className={`hint ${ok === false ? "bad" : ok ? "ok" : ""}`}>
+            {ok === null
+              ? installed.some((f) => /Nerd|NF\b/.test(f))
+                ? "已检测到 Nerd Font，可从下拉建议中选择"
+                : "Starship、oh-my-posh、Powerlevel10k 等主题需要 Nerd Font 才能显示图标"
+              : ok
+                ? `✓ 已安装「${first}」`
+                : `✗ 未检测到「${first}」，将依次回退到后面的字体和内置等宽字体`}
+          </div>
+        </div>
+        <div className="field">
+          <div className="field-label">字号</div>
+          <input
+            className="input"
+            type="number"
+            min={8}
+            max={36}
+            value={size}
+            onChange={(e) => setS({ ...s, terminalFontSize: Math.max(0, Math.round(Number(e.target.value) || 0)) })}
+          />
+        </div>
+      </div>
+      <div className="term-font-preview" style={{ fontFamily: s.terminalFontFamily?.trim() ? `${fontNames(s.terminalFontFamily).map((f) => `"${f}"`).join(", ")}, var(--mono)` : "var(--mono)", fontSize: Math.min(36, Math.max(8, size)) }}>
+        {NERD_SAMPLE}
+      </div>
+    </>
+  );
+}
 
 const MOTION_OPTIONS: [key: "shimmer" | "finale", label: string, desc: string][] = [
   ["shimmer", "流光", "状态行显示当前步骤和计时，工具卡片扫光，完成时勾号描线"],
@@ -51,6 +115,8 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
       skillDirs: (s.skillDirs ?? []).map((d) => d.trim()).filter(Boolean),
       commitModel: (s.commitModel ?? "").trim(),
       terminalShell: (s.terminalShell ?? "").trim(),
+      terminalFontFamily: (s.terminalFontFamily ?? "").trim(),
+      terminalFontSize: s.terminalFontSize && s.terminalFontSize !== DEFAULT_FONT_SIZE ? Math.min(36, Math.max(8, s.terminalFontSize)) : 0,
       // Unchanged built-in prompt is stored as "" so later app versions can improve it.
       commitPrompt: prompt === (defaultPrompt ?? "").trim() ? "" : s.commitPrompt,
     };
@@ -133,6 +199,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
         />
         <div className="hint">程序名或完整路径，可附带参数，例如 <span className="mono">cmd.exe</span>、<span className="mono">C:/Program Files/Git/bin/bash.exe --login</span>。对之后新开的终端生效。</div>
       </div>
+      <TerminalFontFields s={s} setS={setS} />
 
       <h4 className="section-title row">
         <span className="grow">AI 提交信息</span>

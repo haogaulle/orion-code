@@ -14,6 +14,7 @@ import { Terminal, type ITheme } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
 import { api } from "./api";
+import { useStore } from "./store";
 import type { TermEvent } from "./types";
 import { errMsg, uid } from "./util";
 
@@ -446,17 +447,82 @@ lightQuery.addEventListener("change", () => {
   for (const p of rt.values()) p.term.options.theme = t;
 });
 
-function fontFamily() {
+export const DEFAULT_FONT_SIZE = 13;
+const GENERIC_FONTS = new Set(["monospace", "serif", "sans-serif", "system-ui", "ui-monospace", "cursive", "fantasy"]);
+
+function builtinFonts() {
   const mono = getComputedStyle(document.documentElement).getPropertyValue("--mono").trim();
   return isWindows ? `"Cascadia Mono", ${mono || "Consolas, monospace"}` : mono || "Menlo, monospace";
 }
 
+/** Split a CSS font-family list into bare family names. */
+export function fontNames(list: string): string[] {
+  return list
+    .split(",")
+    .map((f) => f.trim().replace(/^["']|["']$/g, "").trim())
+    .filter(Boolean);
+}
+
+/** Quote names as needed so a user-typed list ("JetBrainsMono Nerd Font, Consolas") is valid CSS. */
+function cssFontList(list: string): string {
+  return fontNames(list)
+    .map((f) => (GENERIC_FONTS.has(f.toLowerCase()) ? f : `"${f.replace(/"/g, "")}"`))
+    .join(", ");
+}
+
+/** Font family / size from settings; the user's fonts come first, the built-in stack is the fallback. */
+export function terminalFont(): { family: string; size: number } {
+  const s = useStore.getState().settings;
+  const custom = cssFontList(s?.terminalFontFamily ?? "");
+  const size = Math.round(s?.terminalFontSize || DEFAULT_FONT_SIZE);
+  return { family: custom ? `${custom}, ${builtinFonts()}` : builtinFonts(), size: Math.min(36, Math.max(8, size)) };
+}
+
+/**
+ * Whether a font is installed: text drawn with it falls back to a generic
+ * family when it is missing, so the width matches that family's.
+ */
+export function fontInstalled(name: string): boolean {
+  const ctx = document.createElement("canvas").getContext("2d");
+  if (!ctx || !name.trim()) return false;
+  const sample = "mmmmmmmmmmlli10OO@#WwQq\ue0a0\uf07c";
+  for (const base of ["monospace", "serif", "sans-serif"]) {
+    ctx.font = `48px ${base}`;
+    const w0 = ctx.measureText(sample).width;
+    ctx.font = `48px "${name.replace(/"/g, "")}", ${base}`;
+    if (ctx.measureText(sample).width !== w0) return true;
+  }
+  return false;
+}
+
+/** Re-apply the font settings to every open terminal. */
+async function applyFont() {
+  const { family, size } = terminalFont();
+  try {
+    await document.fonts.load(`${size}px ${family}`, "a\ue0a0");
+  } catch {
+    /* use whatever is available */
+  }
+  for (const p of rt.values()) {
+    if (p.term.options.fontFamily === family && p.term.options.fontSize === size) continue;
+    p.term.options.fontFamily = family;
+    p.term.options.fontSize = size;
+    scheduleFit(p);
+  }
+}
+
+useStore.subscribe((st, prev) => {
+  const a = st.settings, b = prev.settings;
+  if (a?.terminalFontFamily !== b?.terminalFontFamily || a?.terminalFontSize !== b?.terminalFontSize) applyFont();
+});
+
 function ensurePane(id: string): PaneRt {
   let p = rt.get(id);
   if (p) return p;
+  const font = terminalFont();
   const term = new Terminal({
-    fontFamily: fontFamily(),
-    fontSize: 13,
+    fontFamily: font.family,
+    fontSize: font.size,
     lineHeight: 1.15,
     cursorBlink: true,
     scrollback: 10000,
