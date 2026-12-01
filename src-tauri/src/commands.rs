@@ -305,8 +305,16 @@ pub fn session_clear_files(store: S<'_>, id: String) -> Result<SessionMeta> {
 // ---------- AI commit messages ----------
 
 /// `agent`/`model`: override the ones in Settings for this call.
+/// `files`: describe only these paths (all changes when absent).
 #[tauri::command]
-pub async fn commit_message_generate(app: AppHandle, task_id: String, path: String, agent: Option<String>, model: Option<String>) -> Result<String> {
+pub async fn commit_message_generate(
+    app: AppHandle,
+    task_id: String,
+    path: String,
+    agent: Option<String>,
+    model: Option<String>,
+    files: Option<Vec<String>>,
+) -> Result<String> {
     let (agent, bin, model, prompt) = store(&app).read(|d| {
         let s = &d.settings;
         let agent = agent
@@ -323,6 +331,7 @@ pub async fn commit_message_generate(app: AppHandle, task_id: String, path: Stri
         bin: &bin,
         model: Some(model),
         system_prompt: &prompt,
+        files,
     })
     .await
 }

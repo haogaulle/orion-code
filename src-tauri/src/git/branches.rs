@@ -119,6 +119,9 @@ pub enum GitAction {
     Stash { message: Option<String> },
     StashPop,
     CommitAll { message: String },
+    /// Commit only these paths (relative to the repo; include a rename's old path too).
+    /// Anything else, staged or not, stays as it is.
+    Commit { message: String, files: Vec<String> },
     Discard { files: Vec<String> },
 }
 
@@ -127,6 +130,36 @@ fn valid_ref_name(repo: &Path, name: &str) -> Result<()> {
         bail!("无效的分支名: {name}");
     }
     Ok(())
+}
+
+/// `git commit --only` on `files`. Untracked files are added first; tracked
+/// changes (deletions included) are taken from the working tree by `--only`.
+/// Paths go through a pathspec file, so a long selection cannot overflow the
+/// command line, and are literal, so names with `*` or `:` mean themselves.
+fn commit_paths(repo: &Path, message: &str, files: &[String]) -> Result<String> {
+    let spec = |paths: &[&String]| {
+        let mut buf = Vec::new();
+        for f in paths {
+            buf.extend_from_slice(b":(literal)");
+            buf.extend_from_slice(f.as_bytes());
+            buf.push(0);
+        }
+        buf
+    };
+    let tmp = std::env::temp_dir().join(format!("orion-pathspec-{}", crate::store::new_id()));
+    let res = (|| {
+        let arg = format!("--pathspec-from-file={}", tmp.display());
+        // `git add` refuses paths that are gone from both the index and the disk.
+        let present: Vec<&String> = files.iter().filter(|f| std::fs::symlink_metadata(repo.join(f.as_str())).is_ok()).collect();
+        if !present.is_empty() {
+            std::fs::write(&tmp, spec(&present))?;
+            git(repo, &["add", "-A", &arg, "--pathspec-file-nul"])?;
+        }
+        std::fs::write(&tmp, spec(&files.iter().collect::<Vec<_>>()))?;
+        git(repo, &["commit", "-m", message, "--only", &arg, "--pathspec-file-nul"])
+    })();
+    let _ = std::fs::remove_file(&tmp);
+    res
 }
 
 pub fn run(repo: &Path, action: GitAction) -> Result<String> {
@@ -216,6 +249,15 @@ pub fn run(repo: &Path, action: GitAction) -> Result<String> {
             git(repo, &["add", "-A"])?;
             git(repo, &["commit", "-m", &message])?
         }
+        Commit { message, files } => {
+            if message.trim().is_empty() {
+                bail!("提交信息不能为空");
+            }
+            if files.is_empty() {
+                bail!("没有选择要提交的文件");
+            }
+            commit_paths(repo, &message, &files)?
+        }
         Discard { files } => {
             for f in &files {
                 let tracked = super::git_ok(repo, &["ls-files", "--error-unmatch", "--", f]);
@@ -238,4 +280,41 @@ pub fn run(repo: &Path, action: GitAction) -> Result<String> {
         }
     };
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn commit_takes_only_the_selected_files() {
+        let dir = std::env::temp_dir().join(format!("orion-commit-sel-{}", crate::store::new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let g = |args: &[&str]| git(&dir, args).unwrap();
+        g(&["init", "-q"]);
+        g(&["config", "user.email", "t@example.com"]);
+        g(&["config", "user.name", "t"]);
+        for f in ["a", "b", "c", "keep"] {
+            std::fs::write(dir.join(f), format!("{f} one\n")).unwrap();
+        }
+        g(&["add", "-A"]);
+        g(&["commit", "-q", "-m", "init"]);
+        std::fs::write(dir.join("a"), "two\n").unwrap();
+        std::fs::remove_file(dir.join("b")).unwrap();
+        g(&["mv", "c", "d"]);
+        std::fs::write(dir.join("new*"), "new\n").unwrap();
+        std::fs::write(dir.join("keep"), "changed\n").unwrap();
+        std::fs::write(dir.join("other"), "untracked\n").unwrap();
+        let files = ["a", "b", "c", "d", "new*"].map(String::from).to_vec();
+        run(&dir, GitAction::Commit { message: "sel".into(), files }).unwrap();
+        let committed = g(&["show", "--name-status", "--format=", "-M", "HEAD"]);
+        assert!(committed.contains("M\ta"));
+        assert!(committed.contains("D\tb"));
+        assert!(committed.contains("R100\tc\td"));
+        assert!(committed.contains("A\tnew*"));
+        assert!(!committed.contains("keep"));
+        let left = g(&["status", "--porcelain"]);
+        assert_eq!(left.lines().collect::<Vec<_>>(), [" M keep", "?? other"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

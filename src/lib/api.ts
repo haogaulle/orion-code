@@ -56,8 +56,9 @@ export const api = {
   sessionDelete: (id: string) => invoke<void>("session_delete", { id }),
   sessionPatch: (id: string, patch: { title?: string; model?: string; access?: T.Access }) =>
     invoke<T.SessionMeta>("session_patch", { id, title: patch.title ?? null, model: patch.model ?? null, access: patch.access ?? null }),
-  commitMessageGenerate: (taskId: string, path: string, agent?: T.AgentKind, model?: string) =>
-    invoke<string>("commit_message_generate", { taskId, path, agent: agent ?? null, model: model ?? null }),
+  /** `files`: describe only these paths; all changes when omitted. */
+  commitMessageGenerate: (taskId: string, path: string, agent?: T.AgentKind, model?: string, files?: string[]) =>
+    invoke<string>("commit_message_generate", { taskId, path, agent: agent ?? null, model: model ?? null, files: files ?? null }),
   commitMessageCancel: (taskId: string) => invoke<boolean>("commit_message_cancel", { taskId }),
   commitMessageDefaultPrompt: () => invoke<string>("commit_message_default_prompt"),
   sessionClearFiles: (id: string) => invoke<T.SessionMeta>("session_clear_files", { id }),

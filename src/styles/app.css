@@ -314,6 +314,9 @@ textarea.input { height: auto; padding: 8px 10px; resize: vertical; }
 .file-row:hover { background: var(--bg3); }
 .file-row.sel { background: var(--accent-bg); }
 .file-row.dim { opacity: 0.5; }
+.commit-files { max-height: 200px; overflow-y: auto; border: 1px solid var(--line); border-radius: 6px; padding: 4px 0; margin-bottom: 10px; }
+.commit-files .file-row { padding: 3px 10px; }
+.commit-files input[type="checkbox"] { margin: 0; flex: none; }
 .file-name { flex: none; max-width: 55%; }
 .file-dir { flex: 1; color: var(--fg3); font-size: 11px; direction: rtl; text-align: left; }
 .file-stat { display: flex; gap: 5px; font-family: var(--mono); font-size: 11px; flex: none; }

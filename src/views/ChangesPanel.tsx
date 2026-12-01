@@ -40,10 +40,13 @@ export function useScopeChanges(scope: Scope, pollWhile = false) {
   return { changes, loading, reload: load };
 }
 
-export async function commitRepo(repo: RepoChanges, after: () => void) {
-  const msg = await commitMessageDialog(repo);
-  if (!msg) return;
-  if ((await run(() => api.gitAction(repo.path, { op: "commitAll", message: msg }), "已提交")) !== undefined) after();
+/** Ask for a message and the files to include, then commit. `only`: files ticked at first (all when omitted). */
+export async function commitRepo(repo: RepoChanges, after: () => void, only?: string[]) {
+  const res = await commitMessageDialog(repo, only);
+  if (!res) return;
+  const { message, files } = res;
+  const action = files ? { op: "commit" as const, message, files } : { op: "commitAll" as const, message };
+  if ((await run(() => api.gitAction(repo.path, action), "已提交")) !== undefined) after();
 }
 
 export async function discardFiles(repoPath: string, files: string[], after: () => void) {

@@ -328,6 +328,8 @@ export type GitAction =
   | { op: "stash"; message?: string | null }
   | { op: "stashPop" }
   | { op: "commitAll"; message: string }
+  /** Only these paths (a rename's old path included); the rest stays as it is. */
+  | { op: "commit"; message: string; files: string[] }
   | { op: "discard"; files: string[] };
 
 export interface ItemSpec {
