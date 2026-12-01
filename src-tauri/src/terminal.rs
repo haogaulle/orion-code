@@ -80,13 +80,7 @@ fn size(cols: u16, rows: u16) -> PtySize {
 fn shell_command(setting: &str) -> (String, Vec<String>) {
     let setting = setting.trim();
     if !setting.is_empty() {
-        // A full path may contain spaces ("C:/Program Files/PowerShell/7/pwsh.exe").
-        if Path::new(setting).is_file() {
-            return (setting.to_string(), vec![]);
-        }
-        let mut parts = setting.split_whitespace().map(String::from);
-        let program = parts.next().unwrap_or_default();
-        return (program, parts.collect());
+        return split_shell_setting(setting, |p| Path::new(p).is_file());
     }
     if cfg!(windows) {
         let program = if crate::proc::resolve("pwsh.exe").is_some() { "pwsh.exe" } else { "powershell.exe" };
@@ -96,6 +90,27 @@ fn shell_command(setting: &str) -> (String, Vec<String>) {
         let shell = std::env::var("SHELL").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| fallback.into());
         (shell, vec!["-l".into()])
     }
+}
+
+/// Split "program args…". The program may be quoted, or be an unquoted path
+/// containing spaces ("C:/Program Files/Git/bin/bash.exe --login"): the longest
+/// leading run of words that names an existing file is taken as the program.
+fn split_shell_setting(setting: &str, is_file: impl Fn(&str) -> bool) -> (String, Vec<String>) {
+    let words = |s: &str| s.split_whitespace().map(String::from).collect::<Vec<_>>();
+    if let Some(rest) = setting.strip_prefix('"') {
+        if let Some(end) = rest.find('"') {
+            return (rest[..end].to_string(), words(&rest[end + 1..]));
+        }
+    }
+    let all = words(setting);
+    for n in (1..=all.len()).rev() {
+        let program = all[..n].join(" ");
+        if is_file(&program) {
+            return (program, all[n..].to_vec());
+        }
+    }
+    let mut it = all.into_iter();
+    (it.next().unwrap_or_default(), it.collect())
 }
 
 /// Decode as much of `buf` as forms complete UTF-8, keeping a trailing partial
@@ -234,6 +249,18 @@ mod tests {
         let (p, a) = shell_command("bash --noprofile");
         assert_eq!(p, "bash");
         assert_eq!(a, vec!["--noprofile".to_string()]);
+    }
+
+    #[test]
+    fn shell_path_with_spaces() {
+        let bash = "C:/Program Files/Git/bin/bash.exe";
+        let is_file = |p: &str| p == bash;
+        let (p, a) = split_shell_setting("C:/Program Files/Git/bin/bash.exe --login -i", is_file);
+        assert_eq!((p.as_str(), a), (bash, vec!["--login".to_string(), "-i".to_string()]));
+        let (p, a) = split_shell_setting("\"C:/Program Files/Git/bin/bash.exe\" --login", |_| false);
+        assert_eq!((p.as_str(), a), (bash, vec!["--login".to_string()]));
+        let (p, a) = split_shell_setting("wsl.exe -d Ubuntu", |_| false);
+        assert_eq!((p.as_str(), a), ("wsl.exe", vec!["-d".to_string(), "Ubuntu".to_string()]));
     }
 
     #[cfg(unix)]
