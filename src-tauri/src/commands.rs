@@ -2,7 +2,7 @@ use crate::agent::{self, Agents};
 use crate::error::{blocking, Result};
 use crate::git::{self, branches::GitAction};
 use crate::store::{Repo, Scope, SessionMeta, Settings, Store, Workspace};
-use crate::{open, repos, terminal, workspace, worktrees};
+use crate::{files, open, repos, terminal, workspace, worktrees};
 use serde::Serialize;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -375,4 +375,46 @@ pub fn term_resize(terms: State<'_, Arc<terminal::Terminals>>, id: String, cols:
 #[tauri::command]
 pub fn term_close(terms: State<'_, Arc<terminal::Terminals>>, id: String) {
     terms.close(&id);
+}
+
+// ---------- files ----------
+
+#[tauri::command]
+pub async fn fs_list_dir(root: String, rel: String) -> Result<Vec<files::Entry>> {
+    blocking(move || files::list_dir(&root, &rel)).await
+}
+
+#[tauri::command]
+pub async fn fs_read_file(root: String, rel: String) -> Result<files::FileContent> {
+    blocking(move || files::read(&root, &rel)).await
+}
+
+#[tauri::command]
+pub async fn fs_write_file(root: String, rel: String, text: String, encoding: String, expected_mtime: Option<u64>, force: bool) -> Result<u64> {
+    blocking(move || files::write(&root, &rel, &text, &encoding, expected_mtime, force)).await
+}
+
+#[tauri::command]
+pub async fn fs_stat(root: String, rels: Vec<String>) -> Result<Vec<Option<u64>>> {
+    blocking(move || Ok(files::stat(&root, &rels))).await
+}
+
+#[tauri::command]
+pub async fn fs_create(root: String, rel: String, dir: bool) -> Result<String> {
+    blocking(move || files::create(&root, &rel, dir)).await
+}
+
+#[tauri::command]
+pub async fn fs_rename(root: String, from: String, to: String) -> Result<String> {
+    blocking(move || files::rename(&root, &from, &to)).await
+}
+
+#[tauri::command]
+pub async fn fs_delete(root: String, rel: String) -> Result<()> {
+    blocking(move || files::delete(&root, &rel)).await
+}
+
+#[tauri::command]
+pub async fn fs_index(root: String) -> Result<Vec<String>> {
+    blocking(move || files::index(&root)).await
 }

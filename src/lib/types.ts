@@ -346,3 +346,21 @@ export interface ItemSpec {
 }
 
 export type TermEvent = { type: "data"; data: string } | { type: "exit"; code: number | null };
+
+export interface FsEntry {
+  name: string;
+  dir: boolean;
+  size: number;
+  /** Matched by .gitignore. */
+  ignored: boolean;
+  symlink: boolean;
+}
+
+export interface FileContent {
+  kind: "text" | "image" | "binary" | "large";
+  text?: string | null;
+  dataUrl?: string | null;
+  encoding: string;
+  size: number;
+  mtime: number;
+}

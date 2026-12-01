@@ -35,6 +35,8 @@ pub fn mime_of(name: &str) -> &'static str {
         "gif" => "image/gif",
         "webp" => "image/webp",
         "bmp" => "image/bmp",
+        "ico" => "image/x-icon",
+        "avif" => "image/avif",
         "svg" => "image/svg+xml",
         "pdf" => "application/pdf",
         "json" => "application/json",

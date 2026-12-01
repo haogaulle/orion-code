@@ -1,0 +1,356 @@
+import { create } from "zustand";
+import { Text, type EditorState } from "@codemirror/state";
+import { api } from "./api";
+import { useStore } from "./store";
+import type { FileContent, Scope } from "./types";
+import { errMsg, uid } from "./util";
+import { confirmDialog } from "../components/Dialogs";
+
+/** One file open in the editor of a repository / workspace. */
+export interface OpenFile {
+  rel: string;
+  status: "loading" | "ready" | "error";
+  error?: string;
+  kind?: FileContent["kind"];
+  dataUrl?: string | null;
+  encoding: string;
+  eol: "\n" | "\r\n";
+  size: number;
+  /** Modification time on disk when last loaded / saved. */
+  mtime: number;
+  dirty: boolean;
+  /** Preview tab (single click): replaced by the next file opened unless edited or pinned. */
+  preview: boolean;
+  /** The file changed or vanished on disk while it had unsaved edits. */
+  external?: "changed" | "deleted";
+  saving?: boolean;
+  /** Bumped when the content is replaced from disk, so the editor remounts. */
+  version: number;
+}
+
+export interface ScopeFiles {
+  root: string;
+  open: OpenFile[];
+  active: string | null;
+  /** Expanded folders (relative paths, "" is the root). */
+  expanded: string[];
+  /** Bumped to ask the repo/workspace view to show its Files tab. */
+  showReq: number;
+}
+
+/**
+ * Editor contents live outside React and zustand so they survive tab and view switches.
+ * The same object follows a file when it is renamed.
+ */
+export interface Buffer {
+  id: string;
+  /** Contents as last loaded from / saved to disk. */
+  saved: Text;
+  state?: EditorState;
+  scroll?: number;
+  cursor?: number;
+  /** Name of the language loaded into `state`. */
+  lang?: string;
+  onDirty?: (dirty: boolean) => void;
+  onCursor?: (line: number, col: number, selected: number) => void;
+}
+
+const buffers = new Map<string, Buffer>();
+const bkey = (key: string, rel: string) => `${key}\u0000${rel}`;
+export const getBuffer = (key: string, rel: string) => buffers.get(bkey(key, rel));
+
+const splitLines = (s: string) => s.split(/\r\n|\r|\n/);
+const MAX_RESTORE = 15;
+
+interface Persisted {
+  open: string[];
+  active: string | null;
+  expanded: string[];
+}
+const storeKey = (key: string) => `files.${key}`;
+function loadPersisted(key: string): Persisted | null {
+  try {
+    const raw = localStorage.getItem(storeKey(key));
+    return raw ? (JSON.parse(raw) as Persisted) : null;
+  } catch {
+    return null;
+  }
+}
+
+interface FilesState {
+  scopes: Record<string, ScopeFiles>;
+  ensure: (key: string, root: string) => ScopeFiles;
+  openFile: (key: string, root: string, rel: string, opts?: { pin?: boolean; show?: boolean }) => void;
+  activate: (key: string, rel: string) => void;
+  pin: (key: string, rel: string) => void;
+  closeFile: (key: string, rel: string) => void;
+  setDirty: (key: string, rel: string, dirty: boolean) => void;
+  save: (key: string, rel: string, force?: boolean) => Promise<boolean>;
+  reload: (key: string, rel: string) => Promise<void>;
+  checkExternal: (key: string) => Promise<void>;
+  toggleDir: (key: string, rel: string, open?: boolean) => void;
+  setExpanded: (key: string, expanded: string[]) => void;
+  /** Keep open tabs and expanded folders in step with a rename / move on disk. */
+  moved: (key: string, from: string, to: string) => void;
+  /** Close tabs of a deleted file or folder. */
+  removed: (key: string, rel: string) => void;
+  dropScope: (key: string) => void;
+}
+
+const under = (rel: string, dir: string) => rel === dir || rel.startsWith(dir + "/");
+const checking = new Set<string>();
+
+export const useFiles = create<FilesState>((set, get) => {
+  const patchScope = (key: string, fn: (s: ScopeFiles) => Partial<ScopeFiles>) => {
+    const s = get().scopes[key];
+    if (s) set({ scopes: { ...get().scopes, [key]: { ...s, ...fn(s) } } });
+  };
+  const patchFile = (key: string, rel: string, p: Partial<OpenFile>) =>
+    patchScope(key, (s) => ({ open: s.open.map((f) => (f.rel === rel ? { ...f, ...p } : f)) }));
+  const file = (key: string, rel: string) => get().scopes[key]?.open.find((f) => f.rel === rel);
+
+  const load = async (key: string, rel: string, keepView = false) => {
+    const root = get().scopes[key]?.root;
+    if (!root) return;
+    try {
+      const c = await api.fsRead(root, rel);
+      if (!file(key, rel)) return; // closed meanwhile
+      const p: Partial<OpenFile> = { status: "ready", error: undefined, kind: c.kind, dataUrl: c.dataUrl, encoding: c.encoding, size: c.size, mtime: c.mtime, dirty: false, external: undefined };
+      if (c.kind === "text") {
+        const text = c.text ?? "";
+        const old = buffers.get(bkey(key, rel));
+        const buf: Buffer = { id: old?.id ?? uid(), saved: Text.of(splitLines(text)), onDirty: old?.onDirty, onCursor: old?.onCursor };
+        if (keepView && old?.state) {
+          buf.cursor = Math.min(old.state.selection.main.head, buf.saved.length);
+          buf.scroll = old.scroll;
+        }
+        buffers.set(bkey(key, rel), buf);
+        p.eol = text.includes("\r\n") ? "\r\n" : "\n";
+      }
+      patchFile(key, rel, { ...p, version: (file(key, rel)?.version ?? 0) + 1 });
+    } catch (e) {
+      patchFile(key, rel, { status: "error", error: errMsg(e) });
+    }
+  };
+
+  const newFile = (rel: string, preview: boolean): OpenFile => ({ rel, status: "loading", encoding: "utf-8", eol: "\n", size: 0, mtime: 0, dirty: false, preview, version: 0 });
+
+  return {
+    scopes: {},
+
+    ensure: (key, root) => {
+      const cur = get().scopes[key];
+      if (cur) return cur;
+      const saved = loadPersisted(key);
+      const open = (saved?.open ?? []).slice(0, MAX_RESTORE).map((rel) => newFile(rel, false));
+      const s: ScopeFiles = {
+        root,
+        open,
+        active: saved?.active && open.some((f) => f.rel === saved.active) ? saved.active : open[0]?.rel ?? null,
+        expanded: saved?.expanded ?? [],
+        showReq: 0,
+      };
+      set({ scopes: { ...get().scopes, [key]: s } });
+      // Restored tabs whose files are gone are dropped quietly.
+      for (const f of open) load(key, f.rel).then(() => file(key, f.rel)?.status === "error" && get().closeFile(key, f.rel));
+      return s;
+    },
+
+    openFile: (key, root, rel, opts = {}) => {
+      const s = get().ensure(key, root);
+      const showReq = s.showReq + (opts.show ? 1 : 0);
+      const ex = s.open.find((f) => f.rel === rel);
+      if (ex) {
+        patchScope(key, (s) => ({
+          active: rel,
+          showReq,
+          open: opts.pin && ex.preview ? s.open.map((f) => (f.rel === rel ? { ...f, preview: false } : f)) : s.open,
+        }));
+        return;
+      }
+      const nf = newFile(rel, !opts.pin);
+      let open = [...s.open];
+      // A clean preview tab is reused for the next file, as in VS Code.
+      const pi = open.findIndex((f) => f.preview && !f.dirty);
+      if (pi >= 0) {
+        buffers.delete(bkey(key, open[pi].rel));
+        open[pi] = nf;
+      } else {
+        const ai = open.findIndex((f) => f.rel === s.active);
+        open.splice(ai >= 0 ? ai + 1 : open.length, 0, nf);
+      }
+      patchScope(key, () => ({ open, active: rel, showReq }));
+      load(key, rel);
+    },
+
+    activate: (key, rel) => patchScope(key, () => ({ active: rel })),
+    pin: (key, rel) => patchFile(key, rel, { preview: false }),
+
+    closeFile: (key, rel) => {
+      buffers.delete(bkey(key, rel));
+      patchScope(key, (s) => {
+        const i = s.open.findIndex((f) => f.rel === rel);
+        const open = s.open.filter((f) => f.rel !== rel);
+        const active = s.active === rel ? open[Math.min(i, open.length - 1)]?.rel ?? null : s.active;
+        return { open, active };
+      });
+    },
+
+    setDirty: (key, rel, dirty) => {
+      const f = file(key, rel);
+      if (f && f.dirty !== dirty) patchFile(key, rel, dirty ? { dirty, preview: false } : { dirty });
+    },
+
+    save: async (key, rel, force = false) => {
+      const s = get().scopes[key];
+      const f = file(key, rel);
+      const buf = buffers.get(bkey(key, rel));
+      if (!s || !f || f.kind !== "text" || !buf || f.saving) return false;
+      const doc = buf.state?.doc ?? buf.saved;
+      patchFile(key, rel, { saving: true });
+      try {
+        // A file deleted on disk is simply written again.
+        const expected = f.external === "deleted" ? null : f.mtime;
+        const mtime = await api.fsWrite(s.root, rel, doc.sliceString(0, doc.length, f.eol), f.encoding, expected, force);
+        buf.saved = doc;
+        const nowDirty = buf.state ? !buf.state.doc.eq(doc) : false;
+        patchFile(key, rel, { saving: false, mtime, size: doc.length, dirty: nowDirty, external: undefined, preview: false });
+        useStore.getState().bumpGit();
+        return true;
+      } catch (e) {
+        patchFile(key, rel, { saving: false });
+        const msg = errMsg(e);
+        if (!msg.startsWith("CONFLICT")) {
+          useStore.getState().toast(`保存失败：${msg}`, "error");
+          return false;
+        }
+        const r = await confirmDialog({
+          title: "文件已在磁盘上被修改",
+          message: `「${rel}」打开后已被其他程序（例如 AI 会话）修改。\n覆盖会丢弃磁盘上的这些修改；重新加载会丢弃你在编辑器中未保存的修改。`,
+          okText: "覆盖",
+          danger: true,
+          altText: "重新加载",
+        });
+        if (r.ok) return get().save(key, rel, true);
+        if (r.alt) await get().reload(key, rel);
+        return false;
+      }
+    },
+
+    reload: async (key, rel) => {
+      patchFile(key, rel, { external: undefined });
+      await load(key, rel, true);
+    },
+
+    checkExternal: async (key) => {
+      const s = get().scopes[key];
+      if (!s || checking.has(key)) return;
+      const files = s.open.filter((f) => f.status === "ready" && (f.kind === "text" || f.kind === "image") && !f.saving);
+      if (!files.length) return;
+      checking.add(key);
+      try {
+        const times = await api.fsStat(s.root, files.map((f) => f.rel));
+        files.forEach((f, i) => {
+          const cur = file(key, f.rel);
+          if (!cur || cur.saving || cur.mtime !== f.mtime) return; // changed while we asked
+          const t = times[i];
+          if (t === null) {
+            if (cur.external !== "deleted") patchFile(key, f.rel, { external: "deleted" });
+          } else if (t !== cur.mtime) {
+            if (cur.dirty) {
+              if (cur.external !== "changed") patchFile(key, f.rel, { external: "changed" });
+            } else {
+              load(key, f.rel, true);
+            }
+          } else if (cur.external === "deleted") {
+            patchFile(key, f.rel, { external: undefined });
+          }
+        });
+      } catch {
+        /* root gone; the view shows that */
+      } finally {
+        checking.delete(key);
+      }
+    },
+
+    toggleDir: (key, rel, open) =>
+      patchScope(key, (s) => {
+        const has = s.expanded.includes(rel);
+        const want = open ?? !has;
+        if (want === has) return {};
+        return { expanded: want ? [...s.expanded, rel] : s.expanded.filter((d) => d !== rel) };
+      }),
+    setExpanded: (key, expanded) => patchScope(key, () => ({ expanded })),
+
+    moved: (key, from, to) => {
+      const map = (rel: string) => (under(rel, from) ? to + rel.slice(from.length) : rel);
+      const s = get().scopes[key];
+      if (!s) return;
+      for (const f of s.open) {
+        if (!under(f.rel, from)) continue;
+        const b = buffers.get(bkey(key, f.rel));
+        buffers.delete(bkey(key, f.rel));
+        if (b) buffers.set(bkey(key, map(f.rel)), b);
+      }
+      patchScope(key, (s) => ({
+        open: s.open.map((f) => (under(f.rel, from) ? { ...f, rel: map(f.rel) } : f)),
+        active: s.active && map(s.active),
+        expanded: s.expanded.map(map),
+      }));
+    },
+
+    removed: (key, rel) => {
+      const s = get().scopes[key];
+      if (!s) return;
+      for (const f of s.open) if (under(f.rel, rel)) get().closeFile(key, f.rel);
+      patchScope(key, (s) => ({ expanded: s.expanded.filter((d) => !under(d, rel)) }));
+    },
+
+    dropScope: (key) => {
+      for (const k of [...buffers.keys()]) if (k.startsWith(key + "\u0000")) buffers.delete(k);
+      const { [key]: _, ...rest } = get().scopes;
+      set({ scopes: rest });
+      try {
+        localStorage.removeItem(storeKey(key));
+      } catch {
+        /* ignore */
+      }
+    },
+  };
+});
+
+// Remember open tabs and expanded folders across restarts (preview tabs are not kept).
+let persistTimer: ReturnType<typeof setTimeout> | undefined;
+useFiles.subscribe((st) => {
+  clearTimeout(persistTimer);
+  persistTimer = setTimeout(() => {
+    for (const [key, s] of Object.entries(st.scopes)) {
+      const p: Persisted = { open: s.open.filter((f) => !f.preview).map((f) => f.rel), active: s.active, expanded: s.expanded };
+      try {
+        localStorage.setItem(storeKey(key), JSON.stringify(p));
+      } catch {
+        /* ignore */
+      }
+    }
+  }, 400);
+});
+
+export const dirtyCount = (s?: ScopeFiles) => s?.open.filter((f) => f.dirty).length ?? 0;
+
+/** Folder of a repository / workspace scope. */
+export function scopeRoot(scope: Scope): string | undefined {
+  const st = useStore.getState();
+  return scope.kind === "repo" ? st.repos.find((r) => r.id === scope.id)?.path : st.workspaces.find((w) => w.id === scope.id)?.path;
+}
+
+/** `root` + `rel` with the separator style of `root`. */
+export function joinPath(root: string, rel: string): string {
+  if (!rel) return root;
+  const sep = root.includes("\\") ? "\\" : "/";
+  return root.replace(/[\\/]+$/, "") + sep + (sep === "\\" ? rel.replace(/\//g, "\\") : rel);
+}
+
+export function parentRel(rel: string): string {
+  const i = rel.lastIndexOf("/");
+  return i < 0 ? "" : rel.slice(0, i);
+}

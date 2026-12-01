@@ -1,6 +1,7 @@
 mod agent;
 mod commands;
 mod error;
+mod files;
 mod git;
 mod open;
 mod proc;
@@ -74,6 +75,14 @@ pub fn run() {
             commands::term_write,
             commands::term_resize,
             commands::term_close,
+            commands::fs_list_dir,
+            commands::fs_read_file,
+            commands::fs_write_file,
+            commands::fs_stat,
+            commands::fs_create,
+            commands::fs_rename,
+            commands::fs_delete,
+            commands::fs_index,
         ])
         .build(tauri::generate_context!())
         .expect("error while running Orion Code")
