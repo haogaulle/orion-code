@@ -99,6 +99,7 @@ pub async fn clone(app: AppHandle, store: &Store, task_id: String, url: String, 
 }
 
 pub fn remove(store: &Store, id: &str) -> Result<()> {
+    let repo_path = store.read(|d| d.repos.iter().find(|r| r.id == id).map(|r| r.path.clone()));
     store.write(|d| {
         if let Some(ws) = d.workspaces.iter().find(|w| w.items.iter().any(|i| i.repo_id == id)) {
             bail!("仓库正在被工作区「{}」使用，请先从工作区移除", ws.name);
@@ -106,16 +107,16 @@ pub fn remove(store: &Store, id: &str) -> Result<()> {
         d.repos.retain(|r| r.id != id);
         Ok(())
     })?;
-    let removed: Vec<String> = store.read(|d| {
-        d.sessions.iter().filter(|s| s.scope == crate::store::Scope::Repo(id.to_string())).map(|s| s.id.clone()).collect()
-    });
-    for sid in &removed {
-        store.delete_transcript(sid);
-    }
-    store.write(|d| {
-        d.sessions.retain(|s| !removed.contains(&s.id));
-        Ok(())
-    })
+    let id = id.to_string();
+    store.drop_sessions(|s| *s == crate::store::Scope::Repo(id.clone()))?;
+    // Sessions of the repo's linked worktrees go with it.
+    let linked: Vec<String> = repo_path
+        .and_then(|rp| {
+            let l = crate::git::worktrees(std::path::Path::new(&rp)).ok()?;
+            Some(l.into_iter().map(|w| w.path).filter(|p| !crate::worktrees::same_path(p, &rp)).collect())
+        })
+        .unwrap_or_default();
+    store.drop_sessions(|s| matches!(s, crate::store::Scope::Worktree(p) if linked.iter().any(|l| crate::worktrees::same_path(l, p))))
 }
 
 #[derive(Serialize, Debug)]

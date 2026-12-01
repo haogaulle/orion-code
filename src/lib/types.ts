@@ -1,4 +1,5 @@
-export type Scope = { kind: "repo"; id: string } | { kind: "workspace"; id: string };
+/** `worktree`: a single linked worktree of an imported repository, keyed by its path. */
+export type Scope = { kind: "repo"; id: string } | { kind: "workspace"; id: string } | { kind: "worktree"; id: string };
 
 export interface Repo {
   id: string;

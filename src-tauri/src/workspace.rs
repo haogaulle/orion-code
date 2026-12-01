@@ -157,6 +157,7 @@ pub fn remove_item(store: &Store, ws_id: &str, item_path: &str, delete_branch: b
     let ws = store.read(|d| d.workspaces.iter().find(|w| w.id == ws_id).cloned()).ok_or("工作区不存在")?;
     let item = ws.items.iter().find(|i| i.path == item_path).cloned().ok_or("工作树不存在")?;
     remove_worktree(store, &item, delete_branch)?;
+    store.drop_sessions(|s| matches!(s, crate::store::Scope::Worktree(p) if crate::worktrees::same_path(&item.path, p)))?;
     forget_item(store, ws_id, item_path)
 }
 
@@ -197,17 +198,13 @@ pub fn delete(store: &Store, ws_id: &str, delete_branches: bool) -> Result<()> {
     if dir.exists() {
         std::fs::remove_dir_all(dir)?;
     }
-    let sessions: Vec<String> = store.read(|d| {
-        d.sessions.iter().filter(|s| s.scope == crate::store::Scope::Workspace(ws_id.to_string())).map(|s| s.id.clone()).collect()
-    });
-    for sid in &sessions {
-        store.delete_transcript(sid);
-    }
     store.write(|d| {
         d.workspaces.retain(|w| w.id != ws_id);
-        d.sessions.retain(|s| !sessions.contains(&s.id));
         Ok(())
-    })
+    })?;
+    let ws_id = ws_id.to_string();
+    store.drop_sessions(|s| *s == crate::store::Scope::Workspace(ws_id.clone()))?;
+    store.drop_sessions(|s| matches!(s, crate::store::Scope::Worktree(p) if ws.items.iter().any(|i| crate::worktrees::same_path(&i.path, p))))
 }
 
 /// Refresh the recorded branch of each worktree (it may have been switched).

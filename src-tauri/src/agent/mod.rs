@@ -60,10 +60,17 @@ pub struct AgentStatus {
 }
 
 pub fn scope_cwd(store: &Store, scope: &Scope) -> Result<String> {
+    if let Scope::Worktree(path) = scope {
+        if !Path::new(path).is_dir() {
+            bail!("工作树目录不存在: {path}");
+        }
+        return Ok(crate::proc::norm(path));
+    }
     store
         .read(|d| match scope {
             Scope::Repo(id) => d.repos.iter().find(|r| &r.id == id).map(|r| r.path.clone()),
             Scope::Workspace(id) => d.workspaces.iter().find(|w| &w.id == id).map(|w| w.path.clone()),
+            Scope::Worktree(_) => None,
         })
         .ok_or_else(|| "仓库或工作区不存在".into())
 }
@@ -78,6 +85,10 @@ pub fn scope_targets(store: &Store, scope: &Scope) -> Vec<(String, String)> {
             .filter(|w| &w.id == id)
             .flat_map(|w| w.items.iter().map(|i| (i.name.clone(), i.path.clone())))
             .collect(),
+        Scope::Worktree(path) => {
+            let name = Path::new(path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.clone());
+            vec![(name, path.clone())]
+        }
     })
 }
 
@@ -120,12 +131,17 @@ pub fn create(store: &Store, input: CreateSession) -> Result<SessionMeta> {
         bail!("不支持的 Agent: {}", input.agent);
     }
     let cwd = scope_cwd(store, &input.scope)?;
+    // Worktree scopes are keyed by path: store it in the canonical form.
+    let scope = match input.scope {
+        Scope::Worktree(_) => Scope::Worktree(cwd.clone()),
+        s => s,
+    };
     let now = now_ms();
     let meta = SessionMeta {
         id: new_id(),
         title: input.title.filter(|t| !t.trim().is_empty()).unwrap_or_else(|| "新会话".into()),
         agent: input.agent,
-        scope: input.scope,
+        scope,
         cwd,
         agent_session_id: None,
         model: input.model.filter(|m| !m.trim().is_empty()),

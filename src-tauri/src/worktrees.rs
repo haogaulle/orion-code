@@ -4,7 +4,7 @@
 use crate::bail;
 use crate::error::Result;
 use crate::git::{self, WorktreeInfo};
-use crate::store::{Repo, Store, Workspace, WorkspaceItem};
+use crate::store::{Repo, Scope, Store, Workspace, WorkspaceItem};
 use crate::workspace;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -59,7 +59,7 @@ fn path_key(p: &str) -> String {
     if cfg!(windows) { n.to_lowercase() } else { n }
 }
 
-fn same_path(a: &str, b: &str) -> bool {
+pub(crate) fn same_path(a: &str, b: &str) -> bool {
     crate::proc::norm(a) == crate::proc::norm(b) || path_key(a) == path_key(b)
 }
 
@@ -185,6 +185,19 @@ pub fn add(store: &Store, path: &str, input: AddWorktree) -> Result<String> {
     Ok(crate::proc::norm(&target))
 }
 
+/// Point the sessions of the worktree at `from` to its new location `to`.
+fn retarget_sessions(store: &Store, from: &str, to: &str) -> Result<()> {
+    store.write(|d| {
+        for s in &mut d.sessions {
+            if matches!(&s.scope, Scope::Worktree(p) if same_path(p, from)) {
+                s.scope = Scope::Worktree(to.to_string());
+                s.cwd = to.to_string();
+            }
+        }
+        Ok(())
+    })
+}
+
 /// Run `action` on the repository containing `repo_path` (any of its worktrees).
 pub fn run(store: &Store, repo_path: &str, action: WorktreeAction) -> Result<ActionResult> {
     let c = Ctx::load(store, repo_path)?;
@@ -224,6 +237,7 @@ pub fn run(store: &Store, repo_path: &str, action: WorktreeAction) -> Result<Act
                     workspace::forget_item(store, &ws.id, &ip)?;
                 }
             }
+            store.drop_sessions(|s| matches!(s, Scope::Worktree(p) if same_path(p, &e.info.path)))?;
             let mut msg = "工作树已删除".to_string();
             if let (true, Some(b)) = (delete_branch, &e.info.branch) {
                 match git::git(&rp, &["branch", if force { "-D" } else { "-d" }, b]) {
@@ -270,6 +284,7 @@ pub fn run(store: &Store, repo_path: &str, action: WorktreeAction) -> Result<Act
             }
             git::git(&rp, &["worktree", "move", &e.info.path, &target.to_string_lossy()])?;
             let to = crate::proc::norm(&target);
+            retarget_sessions(store, &e.info.path, &to)?;
             Ok(ActionResult { message: format!("已移动到 {to}"), path: Some(to) })
         }
         WorktreeAction::Prune => {
@@ -306,6 +321,7 @@ pub fn run(store: &Store, repo_path: &str, action: WorktreeAction) -> Result<Act
             git::git(&rp, &["worktree", "move", &e.info.path, &dest.to_string_lossy()])?;
             let branch = git::current_branch(&dest).or(e.short_head.clone()).unwrap_or_else(|| "HEAD".into());
             let to = crate::proc::norm(&dest);
+            retarget_sessions(store, &e.info.path, &to)?;
             let item = WorkspaceItem { repo_id: repo.id, name: folder, path: to.clone(), branch, base: None, created_branch: false };
             workspace::push_item(store, &ws.id, item)?;
             Ok(ActionResult { message: format!("已移入工作区「{}」", ws.name), path: Some(to) })
@@ -412,6 +428,49 @@ mod tests {
         assert!(l.iter().any(|e| !e.exists && e.info.prunable));
         assert_eq!(run(&store, &repo.path, WorktreeAction::Prune).unwrap().message, "已清理 1 个失效工作树");
         assert_eq!(list(&store, &repo.path).unwrap().len(), 1);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    fn worktree_session(store: &Store, path: &str) -> String {
+        crate::agent::create(
+            store,
+            crate::agent::CreateSession { scope: Scope::Worktree(path.into()), agent: "claude".into(), title: None, model: None, access: None },
+        )
+        .unwrap()
+        .id
+    }
+
+    #[test]
+    fn worktree_sessions_follow_moves_and_removal() {
+        let (root, store, repo) = setup();
+        let wt = add(&store, &repo.path, AddWorktree { path: p(&root.join("app-wt")), branch: "wt".into(), create_branch: true, base: None }).unwrap();
+        // a trailing slash is normalised away
+        let sid = worktree_session(&store, &format!("{wt}/"));
+        let scope_of = |id: &str| store.read(|d| d.sessions.iter().find(|s| s.id == id).map(|s| (s.scope.clone(), s.cwd.clone())));
+        assert_eq!(scope_of(&sid), Some((Scope::Worktree(wt.clone()), wt.clone())));
+
+        // moving the worktree carries its sessions along
+        let moved = p(&root.join("moved"));
+        run(&store, &repo.path, WorktreeAction::Move { path: wt.clone(), new_path: moved.clone() }).unwrap();
+        assert_eq!(scope_of(&sid), Some((Scope::Worktree(moved.clone()), moved.clone())));
+
+        // removing it deletes them
+        run(&store, &repo.path, WorktreeAction::Remove { path: moved.clone(), force: true, delete_branch: false }).unwrap();
+        assert_eq!(scope_of(&sid), None);
+
+        // a missing directory can't host a new session
+        assert!(crate::agent::create(
+            &store,
+            crate::agent::CreateSession { scope: Scope::Worktree(moved), agent: "claude".into(), title: None, model: None, access: None },
+        )
+        .is_err());
+
+        // removing the repo drops the sessions of its remaining worktrees
+        let wt2 = add(&store, &repo.path, AddWorktree { path: p(&root.join("app-wt2")), branch: "wt2".into(), create_branch: true, base: None }).unwrap();
+        let sid2 = worktree_session(&store, &wt2);
+        crate::repos::remove(&store, &repo.id).unwrap();
+        assert_eq!(scope_of(&sid2), None);
 
         let _ = std::fs::remove_dir_all(&root);
     }

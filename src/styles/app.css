@@ -184,6 +184,17 @@ textarea.input { height: auto; padding: 8px 10px; resize: vertical; }
 .side-text { flex: 1; min-width: 0; }
 .side-sub { font-size: 11px; color: var(--fg3); }
 .side-empty { padding: 6px 16px; font-size: 12px; color: var(--fg3); }
+.side-mode { padding: 0 10px 8px; }
+.side-mode .seg-tabs { display: flex; }
+.side-mode .seg-tabs button { flex: 1; }
+.wt-chev { display: inline-flex; width: 12px; flex: none; margin-right: -4px; color: var(--fg3); transition: transform .12s; }
+.wt-chev.open { transform: rotate(90deg); }
+.wt-chev.none { visibility: hidden; }
+.side-item .side-add { display: none; padding: 2px; }
+.side-item:hover .side-add { display: inline-flex; }
+.side-item.wt-item { margin-left: 26px; padding: 4px 8px; }
+.side-item.wt-item.missing { opacity: .55; }
+.side-empty.wt-empty { padding-left: 42px; }
 .side-foot { padding: 8px; border-top: 1px solid var(--line); }
 
 /* view */

@@ -57,6 +57,8 @@ pub struct Workspace {
 pub enum Scope {
     Repo(String),
     Workspace(String),
+    /// A single linked worktree of an imported repository; the id is its path.
+    Worktree(String),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -284,6 +286,21 @@ impl Store {
             }
         }
         order
+    }
+
+    /// Delete the sessions (with transcripts and attachments) whose scope matches.
+    pub fn drop_sessions(&self, matches: impl Fn(&Scope) -> bool) -> Result<()> {
+        let ids: Vec<String> = self.read(|d| d.sessions.iter().filter(|s| matches(&s.scope)).map(|s| s.id.clone()).collect());
+        if ids.is_empty() {
+            return Ok(());
+        }
+        for id in &ids {
+            self.delete_transcript(id);
+        }
+        self.write(|d| {
+            d.sessions.retain(|s| !ids.contains(&s.id));
+            Ok(())
+        })
     }
 
     pub fn delete_transcript(&self, session_id: &str) {

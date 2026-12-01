@@ -337,9 +337,10 @@ useFiles.subscribe((st) => {
 
 export const dirtyCount = (s?: ScopeFiles) => s?.open.filter((f) => f.dirty).length ?? 0;
 
-/** Folder of a repository / workspace scope. */
+/** Folder of a repository / workspace / worktree scope. */
 export function scopeRoot(scope: Scope): string | undefined {
   const st = useStore.getState();
+  if (scope.kind === "worktree") return scope.id;
   return scope.kind === "repo" ? st.repos.find((r) => r.id === scope.id)?.path : st.workspaces.find((w) => w.id === scope.id)?.path;
 }
 

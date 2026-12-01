@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../lib/api";
 import { run, useStore } from "../lib/store";
 import type { BranchInfo, BranchList, Commit, CommitDetail, GitAction, LogResult, RepoOverview, WorktreeAction, WorktreeEntry } from "../lib/types";
-import { baseName, errMsg, fmtDate, normPath, STATUS_LETTER } from "../lib/util";
+import { baseName, errMsg, fmtDate, samePath, STATUS_LETTER } from "../lib/util";
 import { MenuItem, openMenu } from "../components/ContextMenu";
 import { confirmDialog, confirmOk, promptDialog } from "../components/Dialogs";
 import { showDiff } from "../components/DiffModal";
@@ -12,8 +12,6 @@ import { AddWorktreeDialog, AdoptDialog, WorktreePreset } from "../components/Wo
 import { CommitGraph, CommitGraphHandle } from "./CommitGraph";
 
 const PAGE = 1500;
-
-const samePath = (a: string, b: string) => normPath(a) === normPath(b);
 
 type SideData = { path: string; branches: BranchList; overview: RepoOverview; worktrees: WorktreeEntry[] };
 /** `key` identifies path + filters the log was loaded for. */
@@ -189,7 +187,13 @@ export function BranchesView({ path: initialPath }: { path: string }) {
         if (r.path) view(r.path);
         else if (action.op === "remove") view(mainPath);
       }
-      if (action.op === "remove" || action.op === "adoptToWorkspace") await useStore.getState().refresh();
+      if (action.op === "remove" || action.op === "adoptToWorkspace" || action.op === "move") await useStore.getState().refresh();
+      // Keep the sidebar's worktree selection on the worktree that moved, or leave it when deleted.
+      const sel = useStore.getState().selection;
+      if (target && sel?.kind === "worktree" && samePath(sel.id, target)) {
+        if (r.path) useStore.getState().select({ kind: "worktree", id: r.path });
+        else if (action.op === "remove") useStore.getState().select(repoId ? { kind: "repo", id: repoId } : null);
+      }
     }
     bumpGit();
   };
@@ -199,7 +203,7 @@ export function BranchesView({ path: initialPath }: { path: string }) {
   const removeWorktree = async (w: WorktreeEntry) => {
     const r = await confirmDialog({
       title: w.exists ? "删除工作树" : "删除失效记录",
-      message: `删除工作树「${wtName(w)}」？\n${w.path}${w.workspace ? `\n\n它属于工作区「${w.workspace.name}」，删除后也会从该工作区移除。` : ""}`,
+      message: `删除工作树「${wtName(w)}」？\n${w.path}\n\n以该工作树为单元的 AI 会话记录也会一并删除。${w.workspace ? `\n\n它属于工作区「${w.workspace.name}」，删除后也会从该工作区移除。` : ""}`,
       danger: true,
       okText: "删除",
       checkboxes: [
@@ -214,6 +218,11 @@ export function BranchesView({ path: initialPath }: { path: string }) {
     const fixed = w.isMain || w.isRepoRoot;
     return [
       { label: "查看此工作树", disabled: !w.exists || samePath(w.path, path), onClick: () => view(w.path) },
+      {
+        label: "作为独立工作单元打开",
+        disabled: !w.exists || !w.repoId || w.isRepoRoot || (selection?.kind === "worktree" && samePath(selection.id, w.path)),
+        onClick: () => useStore.getState().select({ kind: "worktree", id: w.path }),
+      },
       ...openers.map((o) => ({ label: `用 ${o.name} 打开`, disabled: !w.exists, onClick: () => run(() => api.openPath(w.path, o.id)) })),
       { label: "在文件管理器中打开", disabled: !w.exists, onClick: () => run(() => api.openPath(w.path, "explorer")) },
       { label: "复制路径", onClick: () => navigator.clipboard.writeText(w.path) },
