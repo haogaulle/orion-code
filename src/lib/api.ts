@@ -72,8 +72,11 @@ export const api = {
   commitMessageDefaultPrompt: () => invoke<string>("commit_message_default_prompt"),
   sessionClearFiles: (id: string) => invoke<T.SessionMeta>("session_clear_files", { id }),
 
-  termOpen: (id: string, cwd: string, cols: number, rows: number, onEvent: Channel<T.TermEvent>) =>
-    invoke<void>("term_open", { id, cwd, cols, rows, onEvent }),
+  /** `run`: a command to run instead of an interactive shell (the terminal ends with it). */
+  termOpen: (id: string, cwd: string, run: string | null, cols: number, rows: number, onEvent: Channel<T.TermEvent>) =>
+    invoke<void>("term_open", { id, cwd, run, cols, rows, onEvent }),
+  /** Ctrl+C, then kill the process tree if it keeps running; resolves once it has exited. */
+  termStop: (id: string) => invoke<boolean>("term_stop", { id }),
   termWrite: (id: string, data: string) => invoke<void>("term_write", { id, data }),
   termResize: (id: string, cols: number, rows: number) => invoke<void>("term_resize", { id, cols, rows }),
   termClose: (id: string) => invoke<void>("term_close", { id }),

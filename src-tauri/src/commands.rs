@@ -419,13 +419,21 @@ pub fn term_open(
     app: AppHandle,
     id: String,
     cwd: String,
+    run: Option<String>,
     cols: u16,
     rows: u16,
     on_event: tauri::ipc::Channel<terminal::TermEvent>,
 ) -> Result<()> {
     let shell = store(&app).read(|d| d.settings.terminal_shell.clone());
     let terms = app.state::<Arc<terminal::Terminals>>();
-    terminal::open(&terms, id, &cwd, &shell, cols, rows, on_event)
+    terminal::open(&terms, id, &cwd, &shell, run.as_deref(), cols, rows, on_event)
+}
+
+/// Stop a run terminal (Ctrl+C, then kill its process tree); resolves once it has exited.
+#[tauri::command]
+pub async fn term_stop(app: AppHandle, id: String) -> Result<bool> {
+    let terms = app.state::<Arc<terminal::Terminals>>().inner().clone();
+    blocking(move || Ok(terms.stop(&id))).await
 }
 
 #[tauri::command]

@@ -2343,6 +2343,7 @@ dependencies = [
  "chrono",
  "dirs 6.0.0",
  "encoding_rs",
+ "libc",
  "log",
  "parking_lot",
  "portable-pty",

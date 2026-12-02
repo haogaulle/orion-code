@@ -46,8 +46,12 @@ export interface PaneMeta {
   label: string;
   /** Title set by the shell (OSC 0/2), if any. */
   title: string;
-  /** Command typed into the shell once it is ready (a run configuration). */
+  /** Command this pane runs instead of an interactive shell (a run configuration). */
   run?: string;
+  /** Identifies the run configuration (and folder) the pane runs. */
+  runKey?: string;
+  /** Run state: "running" until the command exits, "stopping" while a stop is under way. */
+  runState?: "running" | "stopping" | "done";
 }
 
 /** What a run configuration needs to start in a terminal. */
@@ -57,6 +61,8 @@ export interface RunSpec {
   /** Tab label, e.g. the configuration's name. */
   label: string;
   command: string;
+  /** Identifies the configuration and folder, to find its running pane. */
+  key: string;
 }
 
 export const isMac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
@@ -105,8 +111,11 @@ interface TermState {
   newTab: (scope: string, cwd: string, label?: string) => void;
   /** Open a new tab that runs a command, and show the terminal. */
   runTab: (scope: string, spec: RunSpec) => void;
-  /** Close the tab running `paneId`'s command and start it again in a new one. */
-  rerun: (paneId: string) => void;
+  /** Stop `paneId`'s command (if running) and start it again in the same tab position. */
+  rerun: (paneId: string) => Promise<void>;
+  /** Stop a run pane's command: Ctrl+C, then kill its process tree; the pane stays open. */
+  stopRun: (paneId: string) => Promise<void>;
+  setRunState: (paneId: string, state: PaneMeta["runState"]) => void;
   split: (scope: string, dir: SplitDir) => void;
   closePane: (paneId: string) => void;
   closeTab: (scope: string, tabId: string) => void;
@@ -133,9 +142,10 @@ export const useTerms = create<TermState>((set, get) => {
     const s = get().scopes[scope];
     return s?.tabs.find((t) => t.id === s.active);
   };
-  const addPane = (scope: string, cwd: string, label?: string, run?: string) => {
+  const addPane = (scope: string, cwd: string, label?: string, run?: { command: string; key: string }) => {
     const id = uid();
-    set((st) => ({ meta: { ...st.meta, [id]: { scope, cwd, label: label || baseName(cwd), title: "", run } } }));
+    const r: Partial<PaneMeta> = run ? { run: run.command, runKey: run.key, runState: "running" } : {};
+    set((st) => ({ meta: { ...st.meta, [id]: { scope, cwd, label: label || baseName(cwd), title: "", ...r } } }));
     focusSoon(id);
     return id;
   };
@@ -157,19 +167,38 @@ export const useTerms = create<TermState>((set, get) => {
     newTab: (scope, cwd, label) => addTab(scope, addPane(scope, cwd, label)),
 
     runTab: (scope, spec) => {
-      addTab(scope, addPane(scope, spec.cwd, spec.label, spec.command));
+      addTab(scope, addPane(scope, spec.cwd, spec.label, { command: spec.command, key: spec.key }));
       reveal(scope);
     },
 
-    rerun: (paneId) => {
+    rerun: async (paneId) => {
       const m = get().meta[paneId];
       if (!m?.run) return;
+      if (m.runState !== "done") await get().stopRun(paneId);
+      // Look the tab up again: it may have moved while the command was stopping.
       const s = get().scopes[m.scope];
       const at = s?.tabs.findIndex((t) => panesOf(t.root).includes(paneId)) ?? -1;
       if (at >= 0) get().closeTab(m.scope, s!.tabs[at].id);
-      addTab(m.scope, addPane(m.scope, m.cwd, m.label, m.run), at >= 0 ? at : undefined);
+      addTab(m.scope, addPane(m.scope, m.cwd, m.label, { command: m.run, key: m.runKey ?? "" }), at >= 0 ? at : undefined);
       reveal(m.scope);
     },
+
+    stopRun: async (paneId) => {
+      const m = get().meta[paneId];
+      if (!m?.run || m.runState !== "running") return;
+      const p = rt.get(paneId);
+      if (!p?.started || p.exited) return get().setRunState(paneId, "done");
+      get().setRunState(paneId, "stopping");
+      p.stopped = true;
+      try {
+        await api.termStop(paneId);
+      } catch {
+        /* already gone */
+      }
+    },
+
+    setRunState: (paneId, runState) =>
+      set((st) => (st.meta[paneId] ? { meta: { ...st.meta, [paneId]: { ...st.meta[paneId], runState } } } : {})),
 
     split: (scope, dir) => {
       const tab = activeTab(scope);
@@ -317,9 +346,18 @@ export function tabLabel(t: TermTab, meta: Record<string, PaneMeta>): string {
   return m.run ? m.label : m.title || m.label;
 }
 
-/** The run command of a tab (its first pane that has one). */
-export function tabRun(t: TermTab, meta: Record<string, PaneMeta>): string | undefined {
-  return panesOf(t.root).map((p) => meta[p]).find((m) => m?.run)?.run;
+/** The run pane of a tab (its first pane that runs a command), if any. */
+export function tabRun(t: TermTab, meta: Record<string, PaneMeta>): { id: string; meta: PaneMeta } | undefined {
+  const id = panesOf(t.root).find((p) => meta[p]?.run);
+  return id ? { id, meta: meta[id] } : undefined;
+}
+
+/** The pane of a scope whose run configuration `key` is still running (or stopping). */
+export function runningPane(meta: Record<string, PaneMeta>, scope: string, key: string): string | undefined {
+  return Object.keys(meta).find((id) => {
+    const m = meta[id];
+    return m.scope === scope && m.runKey === key && m.runState !== "done";
+  });
 }
 
 export function paneCount(s: ScopeTerms | undefined): number {
@@ -454,8 +492,8 @@ interface PaneRt {
   opened: boolean;
   started: boolean;
   exited: boolean;
-  /** Timer that types the run command once the shell has gone quiet. */
-  runTimer: number;
+  /** The run was stopped by the user (for the exit message). */
+  stopped: boolean;
   wantFocus: boolean;
   frame: number;
 }
@@ -582,7 +620,7 @@ function ensurePane(id: string): PaneRt {
   term.loadAddon(fit);
   const host = document.createElement("div");
   host.className = "term-host";
-  p = { id, term, fit, host, opened: false, started: false, exited: false, runTimer: 0, wantFocus: false, frame: 0 };
+  p = { id, term, fit, host, opened: false, started: false, exited: false, stopped: false, wantFocus: false, frame: 0 };
   const self = p;
   term.attachCustomKeyEventHandler((e) => {
     const scope = useTerms.getState().meta[id]?.scope;
@@ -596,7 +634,12 @@ function ensurePane(id: string): PaneRt {
     return r !== "native";
   });
   term.onData((d) => {
-    if (self.exited) useTerms.getState().closePane(id);
+    if (self.exited) {
+      // A finished run restarts on Enter; any other key closes it.
+      const st = useTerms.getState();
+      if (d === "\r" && st.meta[id]?.run) st.rerun(id);
+      else st.closePane(id);
+    }
     else if (self.started) api.termWrite(id, d).catch(() => {});
   });
   term.onResize(({ cols, rows }) => {
@@ -611,40 +654,30 @@ function start(p: PaneRt) {
   const meta = useTerms.getState().meta[p.id];
   if (!meta) return;
   p.started = true;
-  // A run command is typed once the shell has printed its prompt: after its first
-  // output and a short quiet spell (shells may drop input typed during start-up).
-  let pending = meta.run ? meta.run.replace(/\r\n?/g, "\n").trim() : "";
-  const sendRun = () => {
-    p.runTimer = 0;
-    if (!pending || p.exited) return;
-    const text = pending.split("\n").join("\r") + "\r";
-    pending = "";
-    api.termWrite(p.id, text).catch(() => {});
-  };
-  if (pending) p.runTimer = window.setTimeout(sendRun, RUN_MAX_WAIT);
   const ch = new Channel<TermEvent>();
   ch.onmessage = (ev) => {
-    if (ev.type === "data") {
-      p.term.write(ev.data);
-      if (pending) {
-        clearTimeout(p.runTimer);
-        p.runTimer = window.setTimeout(sendRun, RUN_QUIET);
-      }
-    } else onExit(p, ev.code);
+    if (ev.type === "data") p.term.write(ev.data);
+    else onExit(p, ev.code);
   };
-  api.termOpen(p.id, meta.cwd, p.term.cols, p.term.rows, ch).catch((e) => {
+  if (meta.run) p.term.write(`\x1b[2m${meta.cwd}\x1b[0m\r\n\x1b[32m▶\x1b[0m ${meta.run.trim().replace(/\r?\n/g, "\r\n  ")}\r\n\r\n`);
+  api.termOpen(p.id, meta.cwd, meta.run ?? null, p.term.cols, p.term.rows, ch).catch((e) => {
+    if (meta.run) useTerms.getState().setRunState(p.id, "done");
     p.exited = true;
     p.term.write(`\x1b[31m${errMsg(e)}\x1b[0m\r\n\x1b[2m按任意键关闭此窗格\x1b[0m`);
   });
 }
 
-/** Quiet time after shell output before a run command is typed, and the longest wait without output. */
-const RUN_QUIET = 300;
-const RUN_MAX_WAIT = 4000;
-
 function onExit(p: PaneRt, code: number | null) {
   if (p.exited || !rt.has(p.id)) return;
   p.exited = true;
+  const meta = useTerms.getState().meta[p.id];
+  if (meta?.run) {
+    // A run's output stays readable after it ends.
+    useTerms.getState().setRunState(p.id, "done");
+    const what = p.stopped ? "已停止" : `运行结束${code == null ? "" : `，代码 ${code}`}`;
+    p.term.write(`\r\n\x1b[2m[${what}] 按 Enter 重新运行，按其他键关闭\x1b[0m`);
+    return;
+  }
   if (code === 0) {
     useTerms.getState().closePane(p.id);
     return;
@@ -707,7 +740,6 @@ function disposePane(id: string) {
   if (!p) return;
   rt.delete(id);
   if (p.frame) cancelAnimationFrame(p.frame);
-  clearTimeout(p.runTimer);
   if (p.started && !p.exited) api.termClose(id).catch(() => {});
   p.exited = true;
   p.term.dispose();

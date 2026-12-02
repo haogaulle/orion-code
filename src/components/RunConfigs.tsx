@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { api } from "../lib/api";
 import { run, useStore } from "../lib/store";
-import { useTerms } from "../lib/terminal";
+import { runningPane, useTerms, type PaneMeta } from "../lib/terminal";
 import type { AgentKind, Repo, RunConfig } from "../lib/types";
 import { errMsg, normPath, uid } from "../lib/util";
 import { MenuItem, openMenu } from "./ContextMenu";
@@ -27,30 +27,52 @@ export function runCwd(base: string, cfg: RunConfig): string {
   return cfg.cwd ? `${normPath(base)}/${cfg.cwd}` : base;
 }
 
+const runKey = (t: RunTarget, cfg: RunConfig) => `${t.repo.id}:${cfg.id}:${normPath(t.base)}`;
+
+/** The pane where this configuration is running in the scope, if it is. */
+export function findRunning(meta: Record<string, PaneMeta>, termKey: string, t: RunTarget, cfg: RunConfig) {
+  return runningPane(meta, termKey, runKey(t, cfg));
+}
+
 /** Start a configuration in a new terminal tab of the scope (and show the terminal). */
 export function startRun(termKey: string, t: RunTarget, cfg: RunConfig) {
-  useTerms.getState().runTab(termKey, {
+  const st = useTerms.getState();
+  const key = runKey(t, cfg);
+  // Reuse the tab of an earlier, finished run of it instead of piling up tabs.
+  const old = Object.keys(st.meta).find((id) => st.meta[id].scope === termKey && st.meta[id].runKey === key && st.meta[id].runState === "done");
+  if (old && st.meta[old].run === cfg.command && st.meta[old].cwd === runCwd(t.base, cfg)) return void st.rerun(old);
+  st.runTab(termKey, {
     cwd: runCwd(t.base, cfg),
     label: t.label ? `${cfg.name} · ${t.label}` : cfg.name,
     command: cfg.command,
+    key,
   });
 }
 
-/** Menu entries that start each configuration of the targets. */
+/** Menu entries per configuration: start it, or stop / restart it while it runs. */
 export function runMenuItems(termKey: string, targets: RunTarget[]): MenuItem[] {
   const multi = targets.length > 1;
+  const st = useTerms.getState();
   return targets.flatMap((t) =>
-    t.repo.runConfigs.map((c) => ({
-      label: `▶ ${multi && t.label ? `${t.label} · ` : ""}${c.name}`,
-      onClick: () => startRun(termKey, t, c),
-    })),
+    t.repo.runConfigs.flatMap((c): MenuItem[] => {
+      const name = `${multi && t.label ? `${t.label} · ` : ""}${c.name}`;
+      const pane = findRunning(st.meta, termKey, t, c);
+      if (!pane) return [{ label: `▶ ${name}`, onClick: () => startRun(termKey, t, c) }];
+      const stopping = st.meta[pane]?.runState === "stopping";
+      return [
+        { label: stopping ? `■ 正在停止「${name}」…` : `■ 停止「${name}」`, disabled: stopping, onClick: () => st.stopRun(pane) },
+        { label: `↻ 重新运行「${name}」`, disabled: stopping, onClick: () => st.rerun(pane) },
+      ];
+    }),
   );
 }
 
 /** "运行" in a view header: runs the only configuration, or lists them; also opens the editor. */
 export function RunButton({ termKey, targets }: { termKey: string; targets: RunTarget[] }) {
   const [editing, setEditing] = useState<RunTarget | null>(null);
-  const all = targets.flatMap((t) => t.repo.runConfigs.map((c) => ({ t, c })));
+  const meta = useTerms((s) => s.meta);
+  const all = targets.flatMap((t) => t.repo.runConfigs.map((c) => ({ t, c, pane: findRunning(meta, termKey, t, c) })));
+  const running = all.filter((a) => a.pane).length;
   const multi = targets.length > 1;
 
   const menu = (e: React.MouseEvent) => {
@@ -64,23 +86,41 @@ export function RunButton({ termKey, targets }: { termKey: string; targets: RunT
   };
 
   const main = (e: React.MouseEvent) => {
-    if (all.length === 1) startRun(termKey, all[0].t, all[0].c);
+    if (all.length === 1) {
+      const pane = all[0].pane;
+      if (pane) useTerms.getState().stopRun(pane);
+      else startRun(termKey, all[0].t, all[0].c);
+    }
     else if (all.length === 0 && targets.length === 1) setEditing(targets[0]);
     else menu(e);
   };
 
   if (!targets.length) return null;
-  const title =
-    all.length === 1
-      ? `运行「${all[0].c.name}」\n${all[0].c.command}`
-      : all.length
-        ? "选择要运行的命令"
-        : "还没有运行命令：点击配置（可让 AI 生成）";
+  const one = all.length === 1 ? all[0] : null;
+  const stopping = !!one?.pane && meta[one.pane]?.runState === "stopping";
+  const title = one
+    ? one.pane
+      ? `停止「${one.c.name}」（先发送 Ctrl+C，3 秒内未退出则结束整个进程树）`
+      : `运行「${one.c.name}」\n${one.c.command}`
+    : all.length
+      ? running
+        ? `${running} 个命令正在运行，点击选择运行或停止`
+        : "选择要运行的命令"
+      : "还没有运行命令：点击配置（可让 AI 生成）";
   return (
     <>
-      <div className="run-btn">
-        <button className="btn sm" title={title} onClick={main} onContextMenu={menu}>
-          <Icon name="play" size={13} /> {all.length === 1 ? all[0].c.name : "运行"}
+      <div className={`run-btn${running ? " running" : ""}`}>
+        <button className="btn sm" title={title} disabled={stopping} onClick={main} onContextMenu={menu}>
+          {one?.pane ? (
+            <>
+              <Icon name="stop" size={12} /> {stopping ? "正在停止…" : `停止 ${one.c.name}`}
+            </>
+          ) : (
+            <>
+              <Icon name="play" size={13} /> {one ? one.c.name : "运行"}
+              {running > 0 && <span className="badge">{running}</span>}
+            </>
+          )}
         </button>
         <button className="btn sm run-caret" title="运行命令与配置" onClick={menu}>
           <Icon name="caret" size={13} />

@@ -81,6 +81,7 @@ pub fn run() {
             commands::term_write,
             commands::term_resize,
             commands::term_close,
+            commands::term_stop,
             commands::fs_list_dir,
             commands::fs_read_file,
             commands::fs_write_file,
