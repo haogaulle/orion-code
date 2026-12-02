@@ -224,7 +224,7 @@ textarea.input { height: auto; padding: 8px 10px; resize: vertical; }
 .work-side-head { display: flex; align-items: center; gap: 7px; height: 34px; padding: 0 6px 0 12px; border-bottom: 1px solid var(--line); color: var(--fg2); font-size: 12.5px; font-weight: 600; flex-shrink: 0; }
 .work-side-body { flex: 1; min-height: 0; display: flex; }
 .work-side-body > * { flex: 1; min-width: 0; }
-.work-side-body { container-type: inline-size; }
+.work-side-body { container: side / inline-size; }
 .work-side .seg-tabs button { white-space: nowrap; }
 .side-rail { width: 52px; display: flex; flex-direction: column; align-items: stretch; gap: 2px; padding: 6px 4px; border-left: 1px solid var(--line); background: var(--bg2); }
 .side-rail button { position: relative; display: flex; flex-direction: column; align-items: center; gap: 3px; border: none; background: transparent; color: var(--fg3); padding: 7px 0 5px; border-radius: 6px; cursor: pointer; }
@@ -448,7 +448,7 @@ textarea.input { height: auto; padding: 8px 10px; resize: vertical; }
 .wt-row.missing { opacity: .6; cursor: default; }
 .wt-viewing { gap: 6px; color: var(--fg2); }
 .wt-mark { font-size: 9px; padding: 0 3px; border-radius: 3px; border: 1px solid var(--purple); color: var(--purple); }
-.history { flex: 1; min-width: 0; display: flex; flex-direction: column; min-height: 0; }
+.history { flex: 1; min-width: 0; display: flex; flex-direction: column; min-height: 0; container: history / inline-size; }
 .history-toolbar { display: flex; align-items: center; gap: 10px; padding: 6px 12px; border-bottom: 1px solid var(--line); }
 .history-toolbar .side-search { margin: 0; }
 .history-cols { display: flex; gap: 10px; padding: 3px 12px; font-size: 11px; color: var(--fg3); border-bottom: 1px solid var(--line); }
@@ -457,9 +457,10 @@ textarea.input { height: auto; padding: 8px 10px; resize: vertical; }
 .commit-row:hover { background: var(--bg2); }
 .commit-row.sel { background: var(--accent-bg); }
 .graph-svg { flex: none; }
-.commit-msg { flex: 1; min-width: 0; display: flex; align-items: center; }
-.commit-msg .subj { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.commit-msg .ref { flex: none; }
+.commit-msg { flex: 1; min-width: 0; display: flex; align-items: center; overflow: hidden; }
+.commit-msg .subj { flex: 1 1 60px; min-width: 40px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Ref labels shrink (with an ellipsis) instead of spilling over the author / time columns. */
+.commit-msg .ref { flex: 0 1 auto; min-width: 28px; white-space: nowrap; text-overflow: ellipsis; }
 .commit-author { width: 110px; flex: none; color: var(--fg2); }
 .commit-date { width: 120px; flex: none; color: var(--fg3); font-size: 12px; }
 .commit-hash { width: 70px; flex: none; color: var(--fg3); }
@@ -769,9 +770,12 @@ body.resizing-row .xterm, body.resizing-col .xterm { pointer-events: none; }
 .file-preview-image img { max-width: 100%; }
 
 /* A narrow side panel stacks the branch list above the history and drops secondary columns. */
-@container (max-width: 680px) {
+@container side (max-width: 680px) {
   .branches { flex-direction: column; }
   .branch-side { width: auto; max-height: 42%; border-right: none; border-bottom: 1px solid var(--line); }
-  .commit-author, .commit-date, .history-cols { display: none; }
   .commit-detail { width: 50%; }
 }
+/* The commit list drops columns as it gets narrow (side panel, open commit detail), keeping room for the message. */
+@container history (max-width: 640px) { .commit-date { display: none; } }
+@container history (max-width: 500px) { .commit-author { display: none; } }
+@container history (max-width: 360px) { .commit-hash { display: none; } }
