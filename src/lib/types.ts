@@ -280,6 +280,24 @@ export interface ChangedFile {
   additions: number;
   deletions: number;
   oldPath?: string;
+  /** Conflicted only: git's code, e.g. "UU" (both modified), "UD" (deleted by them). */
+  conflict?: string;
+  /** Conflicted only: conflict markers are still in the file. */
+  markers?: boolean;
+}
+
+/** A merge / rebase / cherry-pick / revert stopped half-way. */
+export interface RepoOp {
+  kind: "merging" | "rebasing" | "cherry-picking" | "reverting";
+  commit?: string | null;
+  subject?: string | null;
+  step?: number | null;
+  total?: number | null;
+  headName?: string | null;
+  onto?: string | null;
+  message: string;
+  messageEditable: boolean;
+  conflicts: number;
 }
 
 export interface RepoChanges {
@@ -288,6 +306,7 @@ export interface RepoChanges {
   branch?: string | null;
   files: ChangedFile[];
   error?: string | null;
+  op?: RepoOp | null;
 }
 
 export interface AgentStatus {
@@ -332,6 +351,10 @@ export type GitAction =
   | { op: "push"; branch?: string | null; setUpstream: boolean; force: boolean }
   | { op: "abortMerge" }
   | { op: "abortRebase" }
+  | { op: "continueOp"; message?: string | null }
+  | { op: "skipOp" }
+  | { op: "abortOp" }
+  | { op: "resolveConflict"; files: string[]; side: "mark" | "ours" | "theirs" }
   | { op: "stash"; message?: string | null }
   | { op: "stashPop" }
   | { op: "commitAll"; message: string }

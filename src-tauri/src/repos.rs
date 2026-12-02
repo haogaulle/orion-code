@@ -170,21 +170,7 @@ pub fn overview(path: &Path) -> Result<RepoOverview> {
     let changes = git::git_bytes(path, &["status", "--porcelain=v1", "-z", "--untracked-files=normal"])
         .map(|b| b.split(|c| *c == 0).filter(|p| p.len() > 3 && p[2] == b' ').count())
         .unwrap_or(0);
-    let git_dir = git::git(path, &["rev-parse", "--absolute-git-dir"]).map(|s| PathBuf::from(s.trim())).ok();
-    let state = git_dir.and_then(|g| {
-        if g.join("MERGE_HEAD").exists() {
-            Some("merging")
-        } else if g.join("rebase-merge").exists() || g.join("rebase-apply").exists() {
-            Some("rebasing")
-        } else if g.join("CHERRY_PICK_HEAD").exists() {
-            Some("cherry-picking")
-        } else if g.join("REVERT_HEAD").exists() {
-            Some("reverting")
-        } else {
-            None
-        }
-        .map(String::from)
-    });
+    let state = git::op::kind(path).map(String::from);
     let last = git::git(path, &["log", "-1", "--format=%s%x1f%at"]).ok();
     let (last_subject, last_time) = match last.as_deref().and_then(|s| s.trim_end().split_once('\u{1f}')) {
         Some((s, t)) => (Some(s.to_string()), t.parse().ok()),

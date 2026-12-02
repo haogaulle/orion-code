@@ -55,6 +55,7 @@ pub fn run() {
             commands::git_file_diff,
             commands::git_action,
             commands::scope_changes,
+            commands::git_op_state,
             commands::session_create,
             commands::session_detail,
             commands::session_send,

@@ -116,6 +116,15 @@ pub enum GitAction {
     Push { branch: Option<String>, set_upstream: bool, force: bool },
     AbortMerge,
     AbortRebase,
+    /// Stage the resolved conflicts and continue the merge / rebase / cherry-pick / revert.
+    /// `message`: the commit message to use instead of git's prepared one.
+    ContinueOp { message: Option<String> },
+    /// Skip the commit a rebase / cherry-pick / revert stopped on.
+    SkipOp,
+    /// Abort whichever of those is in progress.
+    AbortOp,
+    /// "mark" (stage as edited), "ours" or "theirs" for these conflicted paths.
+    ResolveConflict { files: Vec<String>, side: String },
     Stash { message: Option<String> },
     StashPop,
     CommitAll { message: String },
@@ -237,6 +246,13 @@ pub fn run(repo: &Path, action: GitAction) -> Result<String> {
         }
         AbortMerge => git(repo, &["merge", "--abort"])?,
         AbortRebase => git(repo, &["rebase", "--abort"])?,
+        ContinueOp { message } => super::op::continue_op(repo, message)?,
+        SkipOp => super::op::skip(repo)?,
+        AbortOp => super::op::abort(repo)?,
+        ResolveConflict { files, side } => {
+            super::op::resolve(repo, &files, &side)?;
+            String::new()
+        }
         Stash { message } => match message {
             Some(m) => git(repo, &["stash", "push", "-u", "-m", &m])?,
             None => git(repo, &["stash", "push", "-u"])?,
