@@ -101,6 +101,9 @@ pub struct SessionMeta {
     /// The model the CLI reported it actually ran with on the last turn.
     #[serde(default)]
     pub active_model: Option<String>,
+    /// Reasoning effort passed to the CLI (see `agent::EFFORTS`); none uses the CLI default.
+    #[serde(default)]
+    pub effort: Option<String>,
     /// "readonly" | "edit" | "full"
     pub access: String,
     pub created_at: i64,

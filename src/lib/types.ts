@@ -56,6 +56,8 @@ export interface SessionMeta {
   model?: string | null;
   /** Model the CLI reported running with on the last turn. */
   activeModel?: string | null;
+  /** Reasoning effort passed to the CLI; none uses the CLI default. */
+  effort?: string | null;
   access: Access;
   createdAt: number;
   updatedAt: number;

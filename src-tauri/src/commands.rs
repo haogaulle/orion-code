@@ -341,8 +341,13 @@ pub fn session_delete(store: S<'_>, agents: State<'_, Arc<Agents>>, id: String) 
 }
 
 #[tauri::command]
-pub fn session_patch(store: S<'_>, id: String, title: Option<String>, model: Option<String>, access: Option<String>) -> Result<SessionMeta> {
-    agent::patch(&store, &id, title, model, access)
+pub fn session_patch(store: S<'_>, id: String, title: Option<String>, model: Option<String>, effort: Option<String>, access: Option<String>) -> Result<SessionMeta> {
+    agent::patch(&store, &id, title, model, effort, access)
+}
+
+#[tauri::command]
+pub async fn agent_default_effort(agent: String) -> Option<String> {
+    tauri::async_runtime::spawn_blocking(move || agent::default_effort(&agent)).await.ok().flatten()
 }
 
 #[tauri::command]

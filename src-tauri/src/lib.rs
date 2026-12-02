@@ -71,6 +71,7 @@ pub fn run() {
             commands::session_delete,
             commands::session_patch,
             commands::agent_default_model,
+            commands::agent_default_effort,
             commands::agent_models,
             commands::session_clear_files,
             commands::session_mark_read,
