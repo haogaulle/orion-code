@@ -5,6 +5,7 @@ pub mod attach;
 pub mod claude;
 pub mod codex;
 pub mod commitmsg;
+pub mod effort;
 pub mod item;
 pub mod models;
 pub mod oneshot;
@@ -16,6 +17,7 @@ use crate::bail;
 use crate::error::Result;
 use crate::store::{now_ms, new_id, Scope, SessionMeta, Store, TouchedFile};
 use attach::Attachment;
+pub use effort::valid_effort;
 use item::{Item, Out, Parser};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -131,19 +133,6 @@ fn snapshot_diff(before: &Fingerprint, after: &Fingerprint) -> Vec<(String, Stri
     out
 }
 
-/// Reasoning effort levels each CLI accepts: Claude Code `--effort`,
-/// Codex `model_reasoning_effort`. Not every model supports every level.
-pub const EFFORTS: &[(&str, &[&str])] = &[
-    ("claude", &["low", "medium", "high", "xhigh", "max"]),
-    ("codex", &["minimal", "low", "medium", "high", "xhigh"]),
-];
-
-/// `effort` normalized, if the agent's CLI accepts it.
-pub fn valid_effort(agent: &str, effort: &str) -> Option<String> {
-    let e = effort.trim().to_ascii_lowercase();
-    EFFORTS.iter().find(|(a, _)| *a == agent).and_then(|(_, l)| l.contains(&e.as_str()).then_some(e))
-}
-
 pub fn create(store: &Store, input: CreateSession) -> Result<SessionMeta> {
     if input.agent != "claude" && input.agent != "codex" {
         bail!("不支持的 Agent: {}", input.agent);
@@ -166,6 +155,7 @@ pub fn create(store: &Store, input: CreateSession) -> Result<SessionMeta> {
         model: input.model.filter(|m| !m.trim().is_empty()),
         active_model: None,
         effort,
+        active_effort: None,
         access: input.access.unwrap_or_else(|| store.read(|d| d.settings.default_access.clone())),
         created_at: now,
         updated_at: now,
@@ -521,8 +511,23 @@ async fn run_turn(
             emit_item(&app, &store, &session_id, &Item::notice("warn", "Agent 端找不到要续接的会话，已重置。请重新发送这条消息，Agent 将从新会话开始（不记得之前的上下文）"));
         }
     }
+    // The level the CLI actually ran with, from its own session log.
+    let ran = store.read(|d| d.sessions.iter().find(|s| s.id == session_id).cloned());
+    let active_effort = match ran {
+        Some(m) if m.agent_session_id.is_some() => tauri::async_runtime::spawn_blocking(move || {
+            let id = m.agent_session_id.as_deref().unwrap_or_default();
+            if m.agent == "claude" { effort::claude_turn_effort(&m.cwd, id) } else { effort::codex_turn_effort(id) }
+        })
+        .await
+        .ok()
+        .flatten(),
+        _ => None,
+    };
     app.state::<Arc<Agents>>().running.lock().remove(&session_id);
     if let Ok(m) = update_meta(&store, &session_id, |m| {
+        if active_effort.is_some() {
+            m.active_effort = active_effort;
+        }
         m.status = if failed && !parser.completed() { "error" } else { "idle" }.into();
         m.turns += 1;
         // A turn the user stopped themselves needs no attention.
@@ -536,15 +541,6 @@ async fn run_turn(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn validates_effort_per_agent() {
-        assert_eq!(valid_effort("claude", " High ").as_deref(), Some("high"));
-        assert_eq!(valid_effort("claude", "max").as_deref(), Some("max"));
-        assert_eq!(valid_effort("codex", "max"), None);
-        assert_eq!(valid_effort("codex", "minimal").as_deref(), Some("minimal"));
-        assert_eq!(valid_effort("claude", ""), None);
-    }
 
     #[test]
     fn reads_top_level_toml_model() {
@@ -617,31 +613,21 @@ pub fn patch(store: &Store, id: &str, title: Option<String>, model: Option<Strin
             if model != m.model {
                 // The reported model belongs to the old selection; refresh on the next turn.
                 m.active_model = None;
+                m.active_effort = None;
             }
             m.model = model;
         }
         if let Some(e) = effort {
-            m.effort = valid_effort(&m.agent, &e);
+            let e = valid_effort(&m.agent, &e);
+            if e != m.effort {
+                m.active_effort = None;
+            }
+            m.effort = e;
         }
         if let Some(a) = access {
             m.access = a;
         }
     })
-}
-
-/// The reasoning effort each CLI uses when none is passed, read from its own config.
-pub fn default_effort(agent: &str) -> Option<String> {
-    let home = dirs::home_dir()?;
-    let raw = if agent == "claude" {
-        let text = std::fs::read_to_string(home.join(".claude").join("settings.json")).ok()?;
-        let v: serde_json::Value = serde_json::from_str(&text).ok()?;
-        v.get("effortLevel").and_then(|m| m.as_str()).map(String::from)?
-    } else {
-        let dir = std::env::var_os("CODEX_HOME").map(std::path::PathBuf::from).unwrap_or_else(|| home.join(".codex"));
-        let text = std::fs::read_to_string(dir.join("config.toml")).ok()?;
-        toml_top_level_string(&text, "model_reasoning_effort")?
-    };
-    valid_effort(agent, &raw)
 }
 
 /// The model each CLI uses when none is passed, read from its own config.

@@ -55,17 +55,19 @@ const EFFORTS: Record<AgentKind, PickerOption[]> = {
   ],
 };
 
-const defaultEffortCache: Partial<Record<AgentKind, Promise<string | null>>> = {};
-function useCliDefaultEffort(agent: AgentKind) {
+const defaultEffortCache = new Map<string, Promise<string | null>>();
+function useCliDefaultEffort(agent: AgentKind, model: string | null) {
   const [effort, setEffort] = useState<string | null>(null);
   useEffect(() => {
     let live = true;
-    const p = (defaultEffortCache[agent] ??= api.agentDefaultEffort(agent).catch(() => null));
+    const key = `${agent}\n${model ?? ""}`;
+    let p = defaultEffortCache.get(key);
+    if (!p) defaultEffortCache.set(key, (p = api.agentDefaultEffort(agent, model).catch(() => null)));
     p.then((e) => live && setEffort(e));
     return () => {
       live = false;
     };
-  }, [agent]);
+  }, [agent, model]);
   return effort;
 }
 
@@ -404,14 +406,28 @@ export function ChatView({ session }: { session: SessionMeta }) {
     `来源：${modelList.source}`
   ) : null;
 
+  // The level used when none is chosen: what this session last ran with, else
+  // the CLI's config, else what a recent default-effort session on the same
+  // model ran with.
   const efforts = EFFORTS[session.agent];
-  const cliEffort = useCliDefaultEffort(session.agent);
-  const effortName = (v: string | null | undefined) => efforts.find((o) => o.value === v)?.label ?? v;
+  const runModel = session.activeModel || session.model || cliDefault;
+  const cliEffort = useCliDefaultEffort(session.agent, runModel);
+  const observedEffort = useStore((s) => {
+    let best: SessionMeta | undefined;
+    for (const x of s.sessions) {
+      if (x.agent !== session.agent || x.effort || !x.activeEffort) continue;
+      if (runModel && (x.activeModel || x.model) !== runModel) continue;
+      if (!best || x.updatedAt > best.updatedAt) best = x;
+    }
+    return best?.activeEffort ?? null;
+  });
+  const defaultEffort = (!session.effort && session.activeEffort) || cliEffort || observedEffort;
+  const effortName = (v: string | null | undefined) => (v ? efforts.find((o) => o.value === v)?.label ?? v : null);
   const effortOptions: PickerOption[] = [
-    { value: DEFAULT_VALUE, label: "默认", desc: cliEffort ? `跟随 CLI 配置 · ${effortName(cliEffort)}` : "跟随 CLI 配置" },
+    { value: DEFAULT_VALUE, label: "默认", desc: defaultEffort ? `跟随 CLI · ${effortName(defaultEffort)}（${defaultEffort}）` : "跟随 CLI（发送一轮后显示实际等级）" },
     ...efforts,
   ];
-  const effortLabel = `思考 ${(session.effort ? effortName(session.effort) : cliEffort ? effortName(cliEffort) : null) ?? "默认"}`;
+  const effortLabel = effortName(session.effort || defaultEffort) ?? "默认";
 
   return (
     <div className="chat">
@@ -575,7 +591,7 @@ export function ChatView({ session }: { session: SessionMeta }) {
           <Picker
             icon="gauge"
             label={effortLabel}
-            title="思考强度"
+            title={`思考强度：${session.effort ? effortName(session.effort) : defaultEffort ? `默认（${effortName(defaultEffort)}）` : "默认"}`}
             heading="思考强度"
             options={effortOptions}
             value={session.effort ?? DEFAULT_VALUE}

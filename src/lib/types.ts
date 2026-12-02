@@ -58,6 +58,8 @@ export interface SessionMeta {
   activeModel?: string | null;
   /** Reasoning effort passed to the CLI; none uses the CLI default. */
   effort?: string | null;
+  /** Effort the CLI's session log says the last turn ran with. */
+  activeEffort?: string | null;
   access: Access;
   createdAt: number;
   updatedAt: number;
