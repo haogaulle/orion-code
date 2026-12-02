@@ -29,6 +29,23 @@ export function SessionsView({ scope }: { scope: Scope }) {
     if (current && current.id !== active) setActive(scope, current.id);
   }, [current, active, scope, setActive]);
 
+  // The open session counts as read once the window is in front of the user.
+  const currentUnread = !!current?.unread && current.status !== "running";
+  const currentId = current?.id;
+  useEffect(() => {
+    if (!currentUnread || !currentId) return;
+    const check = () => {
+      if (document.visibilityState === "visible" && document.hasFocus()) useStore.getState().markRead(currentId);
+    };
+    check();
+    window.addEventListener("focus", check);
+    document.addEventListener("visibilitychange", check);
+    return () => {
+      window.removeEventListener("focus", check);
+      document.removeEventListener("visibilitychange", check);
+    };
+  }, [currentUnread, currentId]);
+
   // Drop ids that no longer exist in this scope (deleted elsewhere, scope switched).
   const ids = sessions.map((s) => s.id);
   const idsKey = ids.join("|");
@@ -187,7 +204,7 @@ export function SessionsView({ scope }: { scope: Scope }) {
           {sessions.map((s) => (
             <div
               key={s.id}
-              className={`session-item ${current?.id === s.id && !selecting ? "active" : ""} ${picked.has(s.id) ? "picked" : ""}`}
+              className={`session-item ${current?.id === s.id && !selecting ? "active" : ""} ${picked.has(s.id) ? "picked" : ""} ${s.unread && s.status !== "running" ? "unread" : ""}`}
               onClick={(e) => onItemClick(e, s.id)}
               onContextMenu={(e) => {
                 // Right-clicking a picked row acts on the whole selection.
@@ -201,6 +218,7 @@ export function SessionsView({ scope }: { scope: Scope }) {
                 openMenu(e, [
                   { label: "重命名", onClick: () => rename(s.id, s.title) },
                   { label: "停止", disabled: s.status !== "running", onClick: () => run(() => api.sessionStop(s.id)) },
+                  ...(s.unread && s.status !== "running" ? [{ label: "标为已读", onClick: () => useStore.getState().markRead(s.id) }] : []),
                   {
                     label: "多选",
                     onClick: () => {
@@ -224,7 +242,10 @@ export function SessionsView({ scope }: { scope: Scope }) {
                     onChange={() => toggle(s.id)}
                   />
                 )}
-                <span className={`dot ${s.status}`} />
+                <span
+                  className={`dot ${s.status} ${s.unread && s.status !== "running" ? "unread" : ""}`}
+                  title={s.unread && s.status !== "running" ? (s.status === "error" ? "已结束（出错），未查看" : "已完成，未查看") : undefined}
+                />
                 <span className="ellipsis grow">{s.title}</span>
               </div>
               <div className="session-sub">

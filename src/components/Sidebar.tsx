@@ -1,6 +1,6 @@
 import { useEffect, useState, type MouseEvent } from "react";
 import { api } from "../lib/api";
-import { linkedWorktrees, run, useStore } from "../lib/store";
+import { linkedWorktrees, run, unreadIn, useStore } from "../lib/store";
 import type { Repo, WorktreeEntry } from "../lib/types";
 import { baseName, samePath } from "../lib/util";
 import { MenuItem, openMenu } from "./ContextMenu";
@@ -9,6 +9,16 @@ import { Icon } from "./Icon";
 import { ImportRepoDialog } from "./ImportRepoDialog";
 import { SettingsDialog } from "./SettingsDialog";
 import { AddWorktreeDialog, AdoptDialog } from "./WorktreeDialogs";
+
+/** Marks finished sessions of a scope that have not been looked at yet. */
+function UnreadBadge({ n }: { n: number }) {
+  if (n === 0) return null;
+  return (
+    <span className="unread-badge" title={`${n} 个会话已完成，尚未查看`}>
+      {n}
+    </span>
+  );
+}
 
 export function Sidebar() {
   const { repos, workspaces, sessions, selection, select } = useStore();
@@ -54,6 +64,7 @@ export function Sidebar() {
               <div className="ellipsis">{w.name}</div>
               <div className="side-sub ellipsis">{w.items.map((i) => i.name).join(" · ") || "空"}</div>
             </div>
+            <UnreadBadge n={unreadIn(sessions, "workspace", w.id)} />
             {running("workspace", w.id) && <span className="pulse" title="有会话正在运行" />}
           </div>
         ))}
@@ -79,6 +90,7 @@ export function Sidebar() {
             <div className="side-text">
               <div className="ellipsis">{r.name}</div>
             </div>
+            <UnreadBadge n={unreadIn(sessions, "repo", r.id)} />
             {running("repo", r.id) && <span className="pulse" title="有会话正在运行" />}
             <button
               className="icon-btn side-add"
@@ -225,6 +237,7 @@ function WorktreeSection({ filter, onAdd }: { filter: string; onAdd: (r: Repo) =
           {w.locked && <span className="badge warn">锁定</span>}
           {!w.exists && <span className="badge warn">失效</span>}
           {w.workspace && <span className="wt-mark" title={`属于工作区「${w.workspace.name}」`}>WS</span>}
+          <UnreadBadge n={unreadIn(sessions, "worktree", w.path)} />
           {isRunning(w.path) && <span className="pulse" title="有会话正在运行" />}
         </div>
       ))}

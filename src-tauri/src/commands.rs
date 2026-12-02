@@ -306,6 +306,11 @@ pub async fn agent_models(app: AppHandle, agent: String, refresh: Option<bool>) 
 }
 
 #[tauri::command]
+pub fn session_mark_read(store: S<'_>, id: String) -> Result<SessionMeta> {
+    agent::mark_read(&store, &id)
+}
+
+#[tauri::command]
 pub fn session_clear_files(store: S<'_>, id: String) -> Result<SessionMeta> {
     agent::clear_files(&store, &id)
 }

@@ -69,6 +69,7 @@ pub fn run() {
             commands::agent_default_model,
             commands::agent_models,
             commands::session_clear_files,
+            commands::session_mark_read,
             commands::commit_message_generate,
             commands::commit_message_cancel,
             commands::commit_message_default_prompt,
