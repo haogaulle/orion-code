@@ -15,6 +15,7 @@ import { promptDialog } from "../components/Dialogs";
 import { Loading } from "../components/Loading";
 import { Icon } from "../components/Icon";
 import { Picker, type PickerOption } from "../components/Picker";
+import { defaultEffortOf, effortName, useEffortList } from "../lib/effort";
 import { Elapsed, liveStatus, Odometer, turnStart, turnSummaries, useMotion } from "../components/ChatMotion";
 
 const EMPTY: never[] = [];
@@ -36,40 +37,6 @@ const FALLBACK_MODELS: Record<AgentKind, PickerOption[]> = {
   ],
   codex: [],
 };
-
-/** Reasoning effort levels each CLI accepts (Claude `--effort`, Codex `model_reasoning_effort`). */
-const EFFORTS: Record<AgentKind, PickerOption[]> = {
-  claude: [
-    { value: "low", label: "低", desc: "low · 最快，少思考" },
-    { value: "medium", label: "中", desc: "medium" },
-    { value: "high", label: "高", desc: "high" },
-    { value: "xhigh", label: "超高", desc: "xhigh · 部分模型支持" },
-    { value: "max", label: "最大", desc: "max · 部分模型支持，最慢" },
-  ],
-  codex: [
-    { value: "minimal", label: "最少", desc: "minimal · 几乎不思考" },
-    { value: "low", label: "低", desc: "low" },
-    { value: "medium", label: "中", desc: "medium" },
-    { value: "high", label: "高", desc: "high" },
-    { value: "xhigh", label: "超高", desc: "xhigh · 部分模型支持" },
-  ],
-};
-
-const defaultEffortCache = new Map<string, Promise<string | null>>();
-function useCliDefaultEffort(agent: AgentKind, model: string | null) {
-  const [effort, setEffort] = useState<string | null>(null);
-  useEffect(() => {
-    let live = true;
-    const key = `${agent}\n${model ?? ""}`;
-    let p = defaultEffortCache.get(key);
-    if (!p) defaultEffortCache.set(key, (p = api.agentDefaultEffort(agent, model).catch(() => null)));
-    p.then((e) => live && setEffort(e));
-    return () => {
-      live = false;
-    };
-  }, [agent, model]);
-  return effort;
-}
 
 /** The models the agent's configured provider offers, asked once per app run (or on refresh). */
 const modelListCache: Partial<Record<AgentKind, Promise<ModelList>>> = {};
@@ -406,28 +373,26 @@ export function ChatView({ session }: { session: SessionMeta }) {
     `来源：${modelList.source}`
   ) : null;
 
-  // The level used when none is chosen: what this session last ran with, else
-  // the CLI's config, else what a recent default-effort session on the same
-  // model ran with.
-  const efforts = EFFORTS[session.agent];
-  const runModel = session.activeModel || session.model || cliDefault;
-  const cliEffort = useCliDefaultEffort(session.agent, runModel);
-  const observedEffort = useStore((s) => {
-    let best: SessionMeta | undefined;
-    for (const x of s.sessions) {
-      if (x.agent !== session.agent || x.effort || !x.activeEffort) continue;
-      if (runModel && (x.activeModel || x.model) !== runModel) continue;
-      if (!best || x.updatedAt > best.updatedAt) best = x;
-    }
-    return best?.activeEffort ?? null;
-  });
-  const defaultEffort = (!session.effort && session.activeEffort) || cliEffort || observedEffort;
-  const effortName = (v: string | null | undefined) => (v ? efforts.find((o) => o.value === v)?.label ?? v : null);
-  const effortOptions: PickerOption[] = [
-    { value: DEFAULT_VALUE, label: "默认", desc: defaultEffort ? `跟随 CLI · ${effortName(defaultEffort)}（${defaultEffort}）` : "跟随 CLI（发送一轮后显示实际等级）" },
-    ...efforts,
-  ];
-  const effortLabel = effortName(session.effort || defaultEffort) ?? "默认";
+  // Every session runs with an explicit level; sessions from before that take
+  // the Settings default (the backend stores it on their next turn).
+  const settings = useStore((s) => s.settings);
+  const effort = session.effort || defaultEffortOf(settings, session.agent);
+  const { list: effortList, loading: effortsLoading, refresh: refreshEfforts } = useEffortList(session.agent, session.model ?? "");
+  const levels = effortList?.levels ?? [];
+  const effortOptions: PickerOption[] = levels.map((l) => ({ value: l.id, label: effortName(l.id), desc: l.desc || l.id }));
+  if (!levels.some((l) => l.id === effort)) {
+    effortOptions.push({ value: effort, label: effortName(effort), desc: effortList && !levels.length ? `${effort} · 该模型不支持思考强度` : `${effort} · 当前模型未列出` });
+  }
+  const effortModel = effortList?.model ? ` · ${effortList.model}` : "";
+  const effortNote = effortsLoading ? (
+    "正在获取可用等级…"
+  ) : effortList?.error ? (
+    <span className="warn" title={effortList.error}>未能获取官方列表，显示内置等级：{effortList.error}</span>
+  ) : !levels.length ? (
+    `该模型不支持思考强度${effortModel}`
+  ) : (
+    `来源：${effortList?.source}${effortModel}`
+  );
 
   return (
     <div className="chat">
@@ -590,14 +555,15 @@ export function ChatView({ session }: { session: SessionMeta }) {
           />
           <Picker
             icon="gauge"
-            label={effortLabel}
-            title={`思考强度：${session.effort ? effortName(session.effort) : defaultEffort ? `默认（${effortName(defaultEffort)}）` : "默认"}`}
+            label={effortName(effort)}
+            title={`思考强度：${effortName(effort)}（${effort}）`}
             heading="思考强度"
             options={effortOptions}
-            value={session.effort ?? DEFAULT_VALUE}
+            value={effort}
             disabled={running}
-            note={session.agent === "claude" ? "需要 Claude Code 支持 --effort 参数" : "Codex model_reasoning_effort"}
+            note={effortNote}
             onSelect={(v) => patch({ effort: v })}
+            footer={[{ label: effortsLoading ? "正在刷新…" : "刷新可用等级", onClick: refreshEfforts }]}
           />
           <Picker
             label={ACCESS_LABEL[session.access]}

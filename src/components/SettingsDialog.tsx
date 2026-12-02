@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState } from "react";
 import { api } from "../lib/api";
 import { run, useStore } from "../lib/store";
-import type { AgentStatus, ModelOption, MotionSettings, Opener, Settings } from "../lib/types";
+import type { AgentKind, AgentStatus, ModelOption, MotionSettings, Opener, Settings } from "../lib/types";
 import { commitAgentOf } from "./CommitDialog";
+import { defaultEffortOf, effortName, useEffortList } from "../lib/effort";
 import { uid } from "../lib/util";
 import { DEFAULT_FONT_SIZE, fontInstalled, fontNames } from "../lib/terminal";
 import { Icon } from "./Icon";
@@ -81,6 +82,54 @@ const LAYOUT_OPTIONS: [key: Settings["layout"], label: string, desc: string][] =
   ["tabs", "标签页", "AI 会话、文件、分支与历史、改动、终端并列为顶部标签"],
 ];
 
+/** Model and reasoning effort new sessions of `agent` start with. */
+function SessionDefaults({ agent, s, setS }: { agent: AgentKind; s: Settings; setS: (s: Settings) => void }) {
+  const modelKey = agent === "claude" ? "claudeModel" : "codexModel";
+  const effortKey = agent === "claude" ? "claudeEffort" : "codexEffort";
+  const model = (s[modelKey] ?? "").trim();
+  const effort = defaultEffortOf(s, agent);
+  const [models, setModels] = useState<ModelOption[]>([]);
+  useEffect(() => {
+    api.agentModels(agent).then((l) => setModels(l.models)).catch(() => {});
+  }, [agent]);
+  const { list, loading } = useEffortList(agent, model);
+  const levels = list?.levels ?? [];
+  const hint = loading
+    ? "正在获取可用等级…"
+    : list?.error
+      ? `未能获取官方列表，显示内置等级：${list.error}`
+      : !levels.length
+        ? `该模型不支持思考强度${list?.model ? `（${list.model}）` : ""}`
+        : `可用等级来自 ${list?.source}${list?.model ? ` · ${list.model}` : ""}`;
+  return (
+    <div className="grid2">
+      <div className="field">
+        <div className="field-label">{agent === "claude" ? "Claude Code" : "Codex"} 默认模型</div>
+        <input
+          className="input mono"
+          list={`session-models-${agent}`}
+          value={s[modelKey] ?? ""}
+          placeholder="留空使用 CLI 默认模型"
+          onChange={(e) => setS({ ...s, [modelKey]: e.target.value })}
+        />
+        <datalist id={`session-models-${agent}`}>
+          {models.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
+        </datalist>
+      </div>
+      <div className="field">
+        <div className="field-label">{agent === "claude" ? "Claude Code" : "Codex"} 默认思考强度</div>
+        <select className="input" value={effort} onChange={(e) => setS({ ...s, [effortKey]: e.target.value })}>
+          {levels.map((l) => (
+            <option key={l.id} value={l.id}>{effortName(l.id)}（{l.id}）{l.desc ? ` — ${l.desc}` : ""}</option>
+          ))}
+          {!levels.some((l) => l.id === effort) && <option value={effort}>{effortName(effort)}（{effort}）· 该模型未列出</option>}
+        </select>
+        <div className="hint">{hint}</div>
+      </div>
+    </div>
+  );
+}
+
 export function SettingsDialog({ onClose }: { onClose: () => void }) {
   const { settings, setSettings } = useStore();
   const [s, setS] = useState<Settings | null>(settings);
@@ -119,6 +168,8 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
       ...s,
       skillDirs: (s.skillDirs ?? []).map((d) => d.trim()).filter(Boolean),
       commitModel: (s.commitModel ?? "").trim(),
+      claudeModel: (s.claudeModel ?? "").trim(),
+      codexModel: (s.codexModel ?? "").trim(),
       terminalShell: (s.terminalShell ?? "").trim(),
       terminalFontFamily: (s.terminalFontFamily ?? "").trim(),
       terminalFontSize: s.terminalFontSize && s.terminalFontSize !== DEFAULT_FONT_SIZE ? Math.min(36, Math.max(8, s.terminalFontSize)) : 0,
@@ -209,6 +260,11 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
           </select>
         </div>
       </div>
+
+      <h4 className="section-title">新会话默认值</h4>
+      <div className="hint">新建 AI 会话时使用的模型和思考强度，会话中可随时修改。每个会话都会明确传入思考强度，可选等级取自各 CLI 的官方模型信息。</div>
+      <SessionDefaults agent="claude" s={s} setS={setS} />
+      <SessionDefaults agent="codex" s={s} setS={setS} />
 
       <h4 className="section-title">终端</h4>
       <div className="field">

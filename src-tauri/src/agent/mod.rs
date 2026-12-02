@@ -17,7 +17,7 @@ use crate::bail;
 use crate::error::Result;
 use crate::store::{now_ms, new_id, Scope, SessionMeta, Store, TouchedFile};
 use attach::Attachment;
-pub use effort::valid_effort;
+pub use effort::{valid_effort, DEFAULT_EFFORT};
 use item::{Item, Out, Parser};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -144,7 +144,9 @@ pub fn create(store: &Store, input: CreateSession) -> Result<SessionMeta> {
         s => s,
     };
     let now = now_ms();
-    let effort = input.effort.and_then(|e| valid_effort(&input.agent, &e));
+    let (default_model, default_effort) = store.read(|d| d.settings.session_defaults(&input.agent));
+    let model = input.model.or(Some(default_model)).filter(|m| !m.trim().is_empty()).map(|m| m.trim().to_string());
+    let effort = input.effort.and_then(|e| valid_effort(&e)).unwrap_or(default_effort);
     let meta = SessionMeta {
         id: new_id(),
         title: input.title.filter(|t| !t.trim().is_empty()).unwrap_or_else(|| "新会话".into()),
@@ -152,10 +154,9 @@ pub fn create(store: &Store, input: CreateSession) -> Result<SessionMeta> {
         scope,
         cwd,
         agent_session_id: None,
-        model: input.model.filter(|m| !m.trim().is_empty()),
+        model,
         active_model: None,
-        effort,
-        active_effort: None,
+        effort: Some(effort),
         access: input.access.unwrap_or_else(|| store.read(|d| d.settings.default_access.clone())),
         created_at: now,
         updated_at: now,
@@ -210,7 +211,7 @@ fn build_command(meta: &SessionMeta, bin: &str, extras: &TurnExtras) -> (tokio::
     // Avoid nested-session detection if the app itself was launched from an agent.
     cmd.env_remove("CLAUDECODE").env_remove("CLAUDE_CODE_ENTRYPOINT");
     let model = meta.model.as_deref().filter(|m| !m.is_empty());
-    let effort = meta.effort.as_deref().and_then(|e| valid_effort(&meta.agent, e));
+    let effort = meta.effort.as_deref().and_then(valid_effort);
     if meta.agent == "claude" {
         let mode = match meta.access.as_str() {
             "readonly" => "plan",
@@ -300,6 +301,16 @@ pub async fn send(app: AppHandle, session_id: String, text: String, attachments:
         bail!("会话正在运行中");
     }
     let meta = store.read(|d| d.sessions.iter().find(|s| s.id == session_id).cloned()).ok_or("会话不存在")?;
+    // Sessions from before effort was tracked take the default from Settings.
+    let meta = match meta.effort {
+        Some(_) => meta,
+        None => {
+            let e = store.read(|d| d.settings.session_defaults(&meta.agent).1);
+            let m = update_meta(&store, &session_id, |m| m.effort = Some(e))?;
+            emit_meta(&app, &m);
+            m
+        }
+    };
     if !Path::new(&meta.cwd).is_dir() {
         bail!("工作目录不存在: {}", meta.cwd);
     }
@@ -511,23 +522,8 @@ async fn run_turn(
             emit_item(&app, &store, &session_id, &Item::notice("warn", "Agent 端找不到要续接的会话，已重置。请重新发送这条消息，Agent 将从新会话开始（不记得之前的上下文）"));
         }
     }
-    // The level the CLI actually ran with, from its own session log.
-    let ran = store.read(|d| d.sessions.iter().find(|s| s.id == session_id).cloned());
-    let active_effort = match ran {
-        Some(m) if m.agent_session_id.is_some() => tauri::async_runtime::spawn_blocking(move || {
-            let id = m.agent_session_id.as_deref().unwrap_or_default();
-            if m.agent == "claude" { effort::claude_turn_effort(&m.cwd, id) } else { effort::codex_turn_effort(id) }
-        })
-        .await
-        .ok()
-        .flatten(),
-        _ => None,
-    };
     app.state::<Arc<Agents>>().running.lock().remove(&session_id);
     if let Ok(m) = update_meta(&store, &session_id, |m| {
-        if active_effort.is_some() {
-            m.active_effort = active_effort;
-        }
         m.status = if failed && !parser.completed() { "error" } else { "idle" }.into();
         m.turns += 1;
         // A turn the user stopped themselves needs no attention.
@@ -596,12 +592,10 @@ pub fn delete(store: &Store, agents: &Agents, id: &str) -> Result<()> {
     Ok(())
 }
 
-/// `effort`: `Some("")` clears it (CLI default).
 pub fn patch(store: &Store, id: &str, title: Option<String>, model: Option<String>, effort: Option<String>, access: Option<String>) -> Result<SessionMeta> {
-    if let Some(e) = effort.as_deref().filter(|e| !e.trim().is_empty()) {
-        let agent = store.read(|d| d.sessions.iter().find(|s| s.id == id).map(|s| s.agent.clone())).ok_or("会话不存在")?;
-        if valid_effort(&agent, e).is_none() {
-            bail!("{agent} 不支持思考强度: {e}");
+    if let Some(e) = &effort {
+        if valid_effort(e).is_none() {
+            bail!("无效的思考强度: {e}");
         }
     }
     update_meta(store, id, |m| {
@@ -613,16 +607,11 @@ pub fn patch(store: &Store, id: &str, title: Option<String>, model: Option<Strin
             if model != m.model {
                 // The reported model belongs to the old selection; refresh on the next turn.
                 m.active_model = None;
-                m.active_effort = None;
             }
             m.model = model;
         }
-        if let Some(e) = effort {
-            let e = valid_effort(&m.agent, &e);
-            if e != m.effort {
-                m.active_effort = None;
-            }
-            m.effort = e;
+        if let Some(e) = effort.as_deref().and_then(valid_effort) {
+            m.effort = Some(e);
         }
         if let Some(a) = access {
             m.access = a;

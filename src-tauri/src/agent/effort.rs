@@ -1,155 +1,178 @@
-//! Reasoning effort: the levels each CLI accepts, and which level a CLI runs
-//! with when none is passed.
+//! Reasoning effort: which levels a model offers, asked where each CLI itself
+//! learns them.
 //!
-//! Neither CLI reports the effort in its streamed output, but both record it
-//! in their own session logs: Claude Code on each assistant line of
-//! `<config>/projects/<cwd>/<id>.jsonl`, Codex in the `turn_context` lines of
-//! `<CODEX_HOME>/sessions/**/rollout-*-<thread id>.jsonl`. After a turn we
-//! read it back from there.
+//! * **Claude Code** — the `initialize` control request of its stream-json
+//!   protocol (what the Agent SDK sends) answers with every model the CLI can
+//!   run and its `supportedEffortLevels`.
+//! * **Codex** — its model catalog (`/backend-api/codex/models`, cached in
+//!   `models_cache.json`) lists each model's `supported_reasoning_levels`; see
+//!   [`super::models`].
+//!
+//! Every session Orion Code runs passes an explicit level (`--effort` /
+//! `model_reasoning_effort`); new sessions take the one set in Settings.
 
+use parking_lot::Mutex;
+use serde::Serialize;
 use serde_json::Value;
-use std::io::{Read, Seek, SeekFrom};
-use std::path::{Path, PathBuf};
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Write};
+use std::process::Stdio;
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 
-/// Levels each CLI accepts: Claude Code `--effort`, Codex
-/// `model_reasoning_effort`. Not every model supports every level.
-pub const EFFORTS: &[(&str, &[&str])] = &[
+#[derive(Serialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct EffortOption {
+    pub id: String,
+    pub desc: Option<String>,
+}
+
+#[derive(Serialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct EffortList {
+    pub levels: Vec<EffortOption>,
+    /// The model the levels belong to (the CLI default resolved), if known.
+    pub model: Option<String>,
+    /// Where the list came from.
+    pub source: String,
+    /// Why the official list could not be used; `levels` is then a fallback.
+    pub error: Option<String>,
+}
+
+/// Used when the official list can't be read.
+const FALLBACK: &[(&str, &[&str])] = &[
     ("claude", &["low", "medium", "high", "xhigh", "max"]),
     ("codex", &["minimal", "low", "medium", "high", "xhigh"]),
 ];
 
-/// `effort` normalized, if the agent's CLI accepts it.
-pub fn valid_effort(agent: &str, effort: &str) -> Option<String> {
+/// Level used for new sessions until one is set in Settings.
+pub const DEFAULT_EFFORT: &str = "medium";
+
+/// `effort` normalized, if it looks like a level name (`low`, `xhigh`, …).
+/// The levels themselves come from the CLIs, so any short lowercase word passes.
+pub fn valid_effort(effort: &str) -> Option<String> {
     let e = effort.trim().to_ascii_lowercase();
-    EFFORTS.iter().find(|(a, _)| *a == agent).and_then(|(_, l)| l.contains(&e.as_str()).then_some(e))
+    (!e.is_empty() && e.len() <= 16 && e.bytes().all(|b| b.is_ascii_lowercase())).then_some(e)
 }
 
-fn read_json(path: &Path) -> Option<Value> {
-    serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()
+fn fallback(agent: &str, model: Option<String>, source: &str, error: String) -> EffortList {
+    let levels = FALLBACK.iter().find(|(a, _)| *a == agent).map(|(_, l)| *l).unwrap_or_default();
+    EffortList { levels: levels.iter().map(|id| EffortOption { id: id.to_string(), desc: None }).collect(), model, source: source.into(), error: Some(error) }
 }
 
-fn codex_home() -> Option<PathBuf> {
-    std::env::var_os("CODEX_HOME").map(PathBuf::from).filter(|p| !p.as_os_str().is_empty()).or_else(|| dirs::home_dir().map(|h| h.join(".codex")))
-}
-
-/// The level the CLI's own configuration sets, if any. For Codex without one,
-/// the default its model catalog lists for `model` (or the configured model).
-pub fn default_effort(agent: &str, model: Option<&str>) -> Option<String> {
+/// The levels `model` offers ("" = the CLI's default model).
+pub fn levels(agent: &str, bin: &str, model: &str, refresh: bool) -> EffortList {
+    let model = model.trim();
     if agent == "claude" {
-        let env = super::models::claude_env();
-        if let Some(e) = env.get("CLAUDE_CODE_EFFORT_LEVEL").and_then(|e| valid_effort(agent, e)) {
-            return Some(e);
-        }
-        let dir = std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from).filter(|p| !p.as_os_str().is_empty()).or_else(|| dirs::home_dir().map(|h| h.join(".claude")))?;
-        let v = read_json(&dir.join("settings.json"))?;
-        return v.get("effortLevel").and_then(Value::as_str).and_then(|e| valid_effort(agent, e));
+        return match claude_models(bin, refresh) {
+            Ok(ms) => claude_levels(&ms, model),
+            Err(e) => fallback(agent, None, "内置列表", e),
+        };
     }
-    let home = codex_home()?;
-    let cfg: Option<toml::Table> = std::fs::read_to_string(home.join("config.toml")).ok().and_then(|t| t.parse().ok());
-    let get = |key: &str| -> Option<String> {
-        let cfg = cfg.as_ref()?;
-        let profile = cfg.get("profile").and_then(|p| p.as_str()).and_then(|p| cfg.get("profiles")?.get(p)?.get(key)?.as_str());
-        profile.or_else(|| cfg.get(key)?.as_str()).map(String::from)
+    let model = if model.is_empty() { super::default_model("codex") } else { Some(model.to_string()) };
+    let list = super::models::list("codex", bin, refresh);
+    let Some(m) = model.clone() else {
+        return fallback(agent, None, "内置列表", "未指定模型，Codex 配置中也没有 model".into());
     };
-    if let Some(e) = get("model_reasoning_effort").and_then(|e| valid_effort(agent, &e)) {
-        return Some(e);
+    match list.models.iter().find(|o| o.id == m).and_then(|o| o.efforts.clone()) {
+        Some(levels) => EffortList { levels, model, source: list.source, error: None },
+        None => fallback(agent, model, "内置列表", format!("Codex 模型目录（{}）没有列出 {m} 的思考强度", list.source)),
     }
-    let model = model.map(String::from).or_else(|| get("model"))?;
-    codex_catalog_default(&home, &model)
 }
 
-/// `default_reasoning_level` of `model` in Codex's cached model catalog.
-fn codex_catalog_default(home: &Path, model: &str) -> Option<String> {
-    let v = read_json(&home.join("models_cache.json"))?;
-    v.get("models")?
-        .as_array()?
-        .iter()
-        .find(|m| m.get("slug").and_then(Value::as_str) == Some(model))
-        .and_then(|m| m.get("default_reasoning_level").and_then(Value::as_str))
-        .and_then(|e| valid_effort("codex", e))
+fn claude_levels(models: &[Value], model: &str) -> EffortList {
+    let s = |m: &Value, k: &str| m.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+    let want = if model.is_empty() { "default" } else { model };
+    // The picker's value ("opus", "default"), else the model it resolves to.
+    let found = models.iter().find(|m| s(m, "value") == want).or_else(|| models.iter().find(|m| s(m, "resolvedModel") == want));
+    let Some(m) = found else {
+        return fallback("claude", None, "内置列表", format!("Claude Code 的模型列表中没有 {want}"));
+    };
+    let resolved = Some(s(m, "resolvedModel")).filter(|x| !x.is_empty());
+    let levels = if m.get("supportsEffort").and_then(Value::as_bool) == Some(true) {
+        m.get("supportedEffortLevels")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .filter_map(valid_effort)
+            .map(|id| EffortOption { id, desc: None })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    EffortList { levels, model: resolved, source: "Claude Code".into(), error: None }
 }
 
-/// The last `max` bytes of a file, as lines (the first, possibly cut, dropped).
-fn tail_lines(path: &Path, max: u64) -> Vec<String> {
-    let Ok(mut f) = std::fs::File::open(path) else { return Vec::new() };
-    let len = f.metadata().map(|m| m.len()).unwrap_or(0);
-    let start = len.saturating_sub(max);
-    if f.seek(SeekFrom::Start(start)).is_err() {
-        return Vec::new();
-    }
-    let mut buf = Vec::new();
-    if f.read_to_end(&mut buf).is_err() {
-        return Vec::new();
-    }
-    let text = String::from_utf8_lossy(&buf);
-    let mut lines: Vec<String> = text.lines().map(String::from).collect();
-    if start > 0 && !lines.is_empty() {
-        lines.remove(0);
-    }
-    lines
+const TTL: Duration = Duration::from_secs(10 * 60);
+
+fn claude_cache() -> &'static Mutex<HashMap<String, (Instant, Vec<Value>)>> {
+    static C: OnceLock<Mutex<HashMap<String, (Instant, Vec<Value>)>>> = OnceLock::new();
+    C.get_or_init(Default::default)
 }
 
-const TAIL: u64 = 2 * 1024 * 1024;
-
-/// The level Claude Code ran the last turn of session `id` (run in `cwd`) with.
-pub fn claude_turn_effort(cwd: &str, id: &str) -> Option<String> {
-    let projects = super::resume::claude_projects_dir()?;
-    let file = format!("{id}.jsonl");
-    let path = super::resume::project_folder(&super::resume::real_cwd(cwd))
-        .map(|f| projects.join(f).join(&file))
-        .filter(|p| p.is_file())
-        .or_else(|| std::fs::read_dir(&projects).ok()?.flatten().map(|e| e.path().join(&file)).find(|p| p.is_file()))?;
-    claude_effort_in(&tail_lines(&path, TAIL))
-}
-
-fn claude_effort_in(lines: &[String]) -> Option<String> {
-    lines.iter().rev().find_map(|l| {
-        let v: Value = serde_json::from_str(l).ok()?;
-        if v.get("type").and_then(Value::as_str) != Some("assistant") {
-            return None;
-        }
-        v.get("effort").and_then(Value::as_str).and_then(|e| valid_effort("claude", e))
-    })
-}
-
-/// The level Codex ran the last turn of thread `id` with: what its rollout
-/// records, else its catalog default for the model the turn used.
-pub fn codex_turn_effort(id: &str) -> Option<String> {
-    let home = codex_home()?;
-    let path = find_rollout(&home.join("sessions"), id)?;
-    let (effort, model) = codex_effort_in(&tail_lines(&path, TAIL))?;
-    effort.or_else(|| codex_catalog_default(&home, model.as_deref()?))
-}
-
-/// (effort, model) of the last `turn_context` line.
-fn codex_effort_in(lines: &[String]) -> Option<(Option<String>, Option<String>)> {
-    lines.iter().rev().find_map(|l| {
-        let v: Value = serde_json::from_str(l).ok()?;
-        if v.get("type").and_then(Value::as_str) != Some("turn_context") {
-            return None;
-        }
-        let p = v.get("payload")?;
-        let effort = p.get("effort").or_else(|| p.get("reasoning_effort")).and_then(Value::as_str).and_then(|e| valid_effort("codex", e));
-        Some((effort, p.get("model").and_then(Value::as_str).map(String::from)))
-    })
-}
-
-/// `sessions/YYYY/MM/DD/rollout-…-<id>.jsonl`, newest folders first.
-fn find_rollout(dir: &Path, id: &str) -> Option<PathBuf> {
-    let suffix = format!("{id}.jsonl");
-    let mut entries: Vec<PathBuf> = std::fs::read_dir(dir).ok()?.flatten().map(|e| e.path()).collect();
-    entries.sort();
-    entries.reverse();
-    for p in entries {
-        if p.is_dir() {
-            if let Some(f) = find_rollout(&p, id) {
-                return Some(f);
+/// Claude Code's model list from its `initialize` answer, cached.
+fn claude_models(bin: &str, refresh: bool) -> Result<Vec<Value>, String> {
+    if !refresh {
+        if let Some((at, v)) = claude_cache().lock().get(bin) {
+            if at.elapsed() < TTL {
+                return Ok(v.clone());
             }
-        } else if p.file_name().is_some_and(|n| n.to_string_lossy().ends_with(&suffix)) {
-            return Some(p);
         }
     }
-    None
+    let v = claude_initialize(bin)?;
+    claude_cache().lock().insert(bin.to_string(), (Instant::now(), v.clone()));
+    Ok(v)
+}
+
+fn claude_initialize(bin: &str) -> Result<Vec<Value>, String> {
+    let path = crate::proc::resolve(bin).ok_or_else(|| format!("找不到 Claude Code 命令行（{bin}）"))?;
+    let mut cmd = crate::proc::command(&path.to_string_lossy());
+    if let Some(home) = dirs::home_dir() {
+        cmd.current_dir(home);
+    }
+    let mut child = cmd
+        .args(["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"])
+        .env_remove("CLAUDECODE")
+        .env_remove("CLAUDE_CODE_ENTRYPOINT")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("无法启动 Claude Code：{e}"))?;
+    let mut stdin = child.stdin.take().ok_or("无法写入 Claude Code")?;
+    let stdout = child.stdout.take().ok_or("无法读取 Claude Code")?;
+    let req = r#"{"type":"control_request","request_id":"orion-init","request":{"subtype":"initialize"}}"#;
+    let sent = writeln!(stdin, "{req}").and_then(|_| stdin.flush());
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines() {
+            let Ok(line) = line else { break };
+            if let Some(ms) = init_models(&line) {
+                let _ = tx.send(ms);
+                return;
+            }
+        }
+    });
+    let got = sent.ok().and_then(|_| rx.recv_timeout(Duration::from_secs(30)).ok());
+    // Stdin stays open until here so the CLI doesn't exit before answering.
+    drop(stdin);
+    let _ = child.kill();
+    let _ = child.wait();
+    got.ok_or_else(|| "Claude Code 未返回模型列表（版本过旧或启动失败）".into())
+}
+
+/// The `models` of an `initialize` control response line.
+fn init_models(line: &str) -> Option<Vec<Value>> {
+    let v: Value = serde_json::from_str(line).ok()?;
+    if v.get("type").and_then(Value::as_str) != Some("control_response") {
+        return None;
+    }
+    let r = v.get("response")?;
+    if r.get("request_id").and_then(Value::as_str) != Some("orion-init") {
+        return None;
+    }
+    Some(r.pointer("/response/models").and_then(Value::as_array).cloned().unwrap_or_default())
 }
 
 #[cfg(test)]
@@ -157,46 +180,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn validates_effort_per_agent() {
-        assert_eq!(valid_effort("claude", " High ").as_deref(), Some("high"));
-        assert_eq!(valid_effort("claude", "max").as_deref(), Some("max"));
-        assert_eq!(valid_effort("codex", "max"), None);
-        assert_eq!(valid_effort("codex", "minimal").as_deref(), Some("minimal"));
-        assert_eq!(valid_effort("claude", ""), None);
+    fn effort_names_are_short_words() {
+        assert_eq!(valid_effort(" High ").as_deref(), Some("high"));
+        assert_eq!(valid_effort("xhigh").as_deref(), Some("xhigh"));
+        assert_eq!(valid_effort(""), None);
+        assert_eq!(valid_effort("high\"; rm"), None);
     }
 
     #[test]
-    fn reads_claude_effort_from_last_assistant_line() {
-        let lines = [
-            r#"{"type":"assistant","effort":"high","message":{}}"#,
-            r#"{"type":"assistant","effort":"medium","perTurnEffort":"medium"}"#,
-            r#"{"type":"last-prompt"}"#,
-        ]
-        .map(String::from);
-        assert_eq!(claude_effort_in(&lines).as_deref(), Some("medium"));
-        assert_eq!(claude_effort_in(&[r#"{"type":"user"}"#.to_string()]), None);
-    }
-
-    #[test]
-    fn reads_codex_effort_from_turn_context() {
-        let lines = [
-            r#"{"type":"turn_context","payload":{"model":"gpt-a","effort":"high"}}"#,
-            r#"{"type":"turn_context","payload":{"model":"gpt-b","effort":null}}"#,
-            r#"{"type":"event_msg","payload":{}}"#,
-        ]
-        .map(String::from);
-        assert_eq!(codex_effort_in(&lines), Some((None, Some("gpt-b".into()))));
-        assert_eq!(codex_effort_in(&lines[..1]), Some((Some("high".into()), Some("gpt-a".into()))));
-    }
-
-    #[test]
-    fn finds_newest_rollout() {
-        let d = std::env::temp_dir().join(format!("orion-rollout-{}", crate::store::new_id()));
-        let day = d.join("2026").join("12").join("02");
-        std::fs::create_dir_all(&day).unwrap();
-        std::fs::write(day.join("rollout-2026-12-02T10-00-00-abc.jsonl"), "").unwrap();
-        assert!(find_rollout(&d, "abc").is_some());
-        assert!(find_rollout(&d, "zzz").is_none());
-        let _ = std::fs::remove_dir_all(&d);
+    fn reads_claude_initialize_models() {
+        let line = r#"{"type":"control_response","response":{"subtype":"success","request_id":"orion-init","response":{"models":[
+            {"value":"default","resolvedModel":"claude-opus-5-5","supportsEffort":true,"supportedEffortLevels":["low","medium","high","xhigh","max"]},
+            {"value":"claude-opus-4-6","resolvedModel":"claude-opus-4-6","supportsEffort":true,"supportedEffortLevels":["low","medium","high","max"]},
+            {"value":"claude-haiku-4-5-20251001","resolvedModel":"claude-haiku-4-5-20251001"}]}}}"#;
+        let ms = init_models(&line.replace('\n', "")).unwrap();
+        let d = claude_levels(&ms, "");
+        assert_eq!(d.model.as_deref(), Some("claude-opus-5-5"));
+        assert_eq!(d.levels.len(), 5);
+        let o = claude_levels(&ms, "claude-opus-4-6");
+        assert!(!o.levels.iter().any(|l| l.id == "xhigh"));
+        assert!(claude_levels(&ms, "claude-haiku-4-5-20251001").levels.is_empty());
+        let x = claude_levels(&ms, "some-relay-model");
+        assert!(x.error.is_some() && !x.levels.is_empty());
+        assert!(init_models(r#"{"type":"system","subtype":"init"}"#).is_none());
     }
 }

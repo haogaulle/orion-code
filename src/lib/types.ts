@@ -56,10 +56,8 @@ export interface SessionMeta {
   model?: string | null;
   /** Model the CLI reported running with on the last turn. */
   activeModel?: string | null;
-  /** Reasoning effort passed to the CLI; none uses the CLI default. */
+  /** Reasoning effort passed to the CLI; older sessions get the Settings default on their next turn. */
   effort?: string | null;
-  /** Effort the CLI's session log says the last turn ran with. */
-  activeEffort?: string | null;
   access: Access;
   createdAt: number;
   updatedAt: number;
@@ -87,6 +85,14 @@ export interface Settings {
   codexBin: string;
   defaultAgent: AgentKind;
   defaultAccess: Access;
+  /** Model new Claude Code sessions start with; "" uses the CLI default. */
+  claudeModel: string;
+  /** Reasoning effort new Claude Code sessions start with. */
+  claudeEffort: string;
+  /** Model new Codex sessions start with; "" uses the CLI default. */
+  codexModel: string;
+  /** Reasoning effort new Codex sessions start with. */
+  codexEffort: string;
   openers: Opener[];
   motion: MotionSettings;
   /** Extra folders scanned for skills / prompt commands. */
@@ -338,6 +344,22 @@ export interface ModelOption {
   id: string;
   label: string;
   desc?: string | null;
+}
+
+export interface EffortOption {
+  id: string;
+  desc?: string | null;
+}
+
+/** Reasoning levels a model offers, as the CLI reports them. */
+export interface EffortList {
+  /** Empty when the model has no effort setting. */
+  levels: EffortOption[];
+  /** The model the levels belong to (the CLI default resolved), if known. */
+  model?: string | null;
+  source: string;
+  /** Why the official list could not be read; `levels` is then a built-in fallback. */
+  error?: string | null;
 }
 
 /** The models an agent CLI's configured provider offers, as asked live. */
