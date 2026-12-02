@@ -26,7 +26,7 @@ pub fn project_folder(cwd: &str) -> Option<String> {
 }
 
 /// The directory as the CLI will see it (symlinks resolved, like `process.cwd()`).
-pub fn real_cwd(cwd: &str) -> String {
+fn real_cwd(cwd: &str) -> String {
     if cfg!(windows) {
         return cwd.replace('/', "\\");
     }

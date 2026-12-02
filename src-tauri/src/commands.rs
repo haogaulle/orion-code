@@ -346,8 +346,11 @@ pub fn session_patch(store: S<'_>, id: String, title: Option<String>, model: Opt
 }
 
 #[tauri::command]
-pub async fn agent_default_effort(agent: String, model: Option<String>) -> Option<String> {
-    tauri::async_runtime::spawn_blocking(move || agent::effort::default_effort(&agent, model.as_deref().filter(|m| !m.is_empty()))).await.ok().flatten()
+pub async fn agent_efforts(app: AppHandle, agent: String, model: Option<String>, refresh: Option<bool>) -> agent::effort::EffortList {
+    let bin = store(&app).read(|d| if agent == "claude" { d.settings.claude_bin.clone() } else { d.settings.codex_bin.clone() });
+    tauri::async_runtime::spawn_blocking(move || agent::effort::levels(&agent, &bin, model.as_deref().unwrap_or(""), refresh.unwrap_or(false)))
+        .await
+        .unwrap_or_default()
 }
 
 #[tauri::command]

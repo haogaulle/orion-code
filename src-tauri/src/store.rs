@@ -101,12 +101,10 @@ pub struct SessionMeta {
     /// The model the CLI reported it actually ran with on the last turn.
     #[serde(default)]
     pub active_model: Option<String>,
-    /// Reasoning effort passed to the CLI (see `agent::EFFORTS`); none uses the CLI default.
+    /// Reasoning effort passed to the CLI; set for every session Orion Code creates
+    /// (older sessions get the Settings default on their next turn).
     #[serde(default)]
     pub effort: Option<String>,
-    /// The effort the CLI's session log says the last turn ran with.
-    #[serde(default)]
-    pub active_effort: Option<String>,
     /// "readonly" | "edit" | "full"
     pub access: String,
     pub created_at: i64,
@@ -147,6 +145,14 @@ pub struct Settings {
     pub codex_bin: String,
     pub default_agent: String,
     pub default_access: String,
+    /// Model new Claude Code sessions start with; empty uses the CLI's default.
+    pub claude_model: String,
+    /// Reasoning effort new Claude Code sessions start with.
+    pub claude_effort: String,
+    /// Model new Codex sessions start with; empty uses the CLI's default.
+    pub codex_model: String,
+    /// Reasoning effort new Codex sessions start with.
+    pub codex_effort: String,
     pub openers: Vec<Opener>,
     pub motion: MotionSettings,
     /// Extra folders scanned for skills / prompt commands.
@@ -166,6 +172,14 @@ pub struct Settings {
     /// Layout of repo / worktree / workspace views: "chat" (the default: AI sessions fill the view;
     /// files, branches, changes and terminal sit in a right side panel) or "tabs" (top tabs).
     pub layout: String,
+}
+
+impl Settings {
+    /// (model, effort) a new session of `agent` starts with.
+    pub fn session_defaults(&self, agent: &str) -> (String, String) {
+        let (m, e) = if agent == "codex" { (&self.codex_model, &self.codex_effort) } else { (&self.claude_model, &self.claude_effort) };
+        (m.trim().to_string(), crate::agent::valid_effort(e).unwrap_or_else(|| crate::agent::DEFAULT_EFFORT.into()))
+    }
 }
 
 /// Animations in the AI session view. Missing fields (older state.json) default to on.
@@ -197,6 +211,10 @@ impl Default for Settings {
             codex_bin: "codex".into(),
             default_agent: "claude".into(),
             default_access: "edit".into(),
+            claude_model: String::new(),
+            claude_effort: crate::agent::DEFAULT_EFFORT.into(),
+            codex_model: String::new(),
+            codex_effort: crate::agent::DEFAULT_EFFORT.into(),
             openers: default_openers(),
             motion: MotionSettings::default(),
             skill_dirs: vec![],

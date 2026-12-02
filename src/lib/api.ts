@@ -7,8 +7,8 @@ export const api = {
   agentsCheck: () => invoke<T.AgentStatus[]>("agents_check"),
   agentModels: (agent: T.AgentKind, refresh = false) => invoke<T.ModelList>("agent_models", { agent, refresh }),
   agentDefaultModel: (agent: T.AgentKind) => invoke<string | null>("agent_default_model", { agent }),
-  /** The effort the CLI's config sets (Codex: else its catalog default for `model`). */
-  agentDefaultEffort: (agent: T.AgentKind, model?: string | null) => invoke<string | null>("agent_default_effort", { agent, model: model ?? null }),
+  /** Reasoning levels `model` offers ("" = the CLI's default model). */
+  agentEfforts: (agent: T.AgentKind, model: string, refresh = false) => invoke<T.EffortList>("agent_efforts", { agent, model, refresh }),
 
   repoAddLocal: (path: string, init = false) => invoke<T.Repo>("repo_add_local", { path, init }),
   repoClone: (taskId: string, url: string, parent?: string, name?: string) =>
@@ -65,7 +65,6 @@ export const api = {
   sessionStop: (id: string) => invoke<boolean>("session_stop", { id }),
   sessionDelete: (id: string) => invoke<void>("session_delete", { id }),
   sessionMarkRead: (id: string) => invoke<T.SessionMeta>("session_mark_read", { id }),
-  /** `effort: ""` clears it (CLI default). */
   sessionPatch: (id: string, patch: { title?: string; model?: string; effort?: string; access?: T.Access }) =>
     invoke<T.SessionMeta>("session_patch", {
       id,

@@ -28,6 +28,9 @@ pub struct ModelOption {
     pub id: String,
     pub label: String,
     pub desc: Option<String>,
+    /// Reasoning levels the catalog lists for this model (Codex).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub efforts: Option<Vec<super::effort::EffortOption>>,
 }
 
 #[derive(Serialize, Clone, Debug, Default)]
@@ -67,7 +70,7 @@ pub fn list(agent: &str, bin: &str, refresh: bool) -> ModelList {
 
 fn opt(id: &str, label: Option<&str>, desc: Option<String>) -> ModelOption {
     let label = label.map(str::trim).filter(|l| !l.is_empty()).unwrap_or(id);
-    ModelOption { id: id.to_string(), label: label.to_string(), desc: desc.filter(|d| !d.trim().is_empty()) }
+    ModelOption { id: id.to_string(), label: label.to_string(), desc: desc.filter(|d| !d.trim().is_empty()), efforts: None }
 }
 
 fn push_unique(out: &mut Vec<ModelOption>, o: ModelOption) {
@@ -649,9 +652,27 @@ fn parse_codex_models(v: &Value) -> Vec<ModelOption> {
     rows.into_iter()
         .map(|m| {
             let slug = m["slug"].as_str().unwrap_or_default();
-            opt(slug, m.get("display_name").and_then(Value::as_str), m.get("description").and_then(Value::as_str).map(String::from))
+            ModelOption {
+                efforts: codex_efforts(m),
+                ..opt(slug, m.get("display_name").and_then(Value::as_str), m.get("description").and_then(Value::as_str).map(String::from))
+            }
         })
         .collect()
+}
+
+/// `supported_reasoning_levels` of a catalog entry: `{effort, description}`
+/// objects (or bare names).
+fn codex_efforts(m: &Value) -> Option<Vec<super::effort::EffortOption>> {
+    let levels = m.get("supported_reasoning_levels")?.as_array()?;
+    let out: Vec<_> = levels
+        .iter()
+        .filter_map(|l| {
+            let id = l.as_str().or_else(|| l.get("effort").and_then(Value::as_str)).and_then(super::effort::valid_effort)?;
+            let desc = l.get("description").and_then(Value::as_str).map(str::trim).filter(|d| !d.is_empty()).map(String::from);
+            Some(super::effort::EffortOption { id, desc })
+        })
+        .collect();
+    (!out.is_empty()).then_some(out)
 }
 
 /// The Codex CLI version the ChatGPT backend is asked for: it lists only the
