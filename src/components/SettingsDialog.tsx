@@ -77,8 +77,8 @@ const MOTION_OPTIONS: [key: "shimmer" | "finale", label: string, desc: string][]
 ];
 
 const LAYOUT_OPTIONS: [key: Settings["layout"], label: string, desc: string][] = [
+  ["chat", "会话优先（默认）", "AI 会话为主要工作区，文件、分支、改动、终端位于可收起的右侧边栏"],
   ["tabs", "标签页", "AI 会话、文件、分支与历史、改动、终端并列为顶部标签"],
-  ["chat", "会话优先", "AI 会话为主要工作区，文件、分支、改动、终端位于可收起的右侧边栏"],
 ];
 
 export function SettingsDialog({ onClose }: { onClose: () => void }) {
@@ -159,8 +159,8 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
       <h4 className="section-title">工作面板布局</h4>
       <div className="layout-options">
         {LAYOUT_OPTIONS.map(([key, label, desc]) => (
-          <label key={key} className={`layout-option ${(s.layout ?? "tabs") === key ? "on" : ""}`}>
-            <input type="radio" name="layout" checked={(s.layout ?? "tabs") === key} onChange={() => setS({ ...s, layout: key })} />
+          <label key={key} className={`layout-option ${(s.layout ?? "chat") === key ? "on" : ""}`}>
+            <input type="radio" name="layout" checked={(s.layout ?? "chat") === key} onChange={() => setS({ ...s, layout: key })} />
             <span className={`layout-sketch ls-${key}`} aria-hidden>
               <i />
               <i />
