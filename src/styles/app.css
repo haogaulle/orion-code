@@ -230,6 +230,10 @@ textarea.input { height: auto; padding: 8px 10px; resize: vertical; }
 .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--fg3); flex: none; }
 .dot.running { background: var(--green); animation: pulse 1.6s infinite; }
 .dot.error { background: var(--red); }
+.dot.unread { background: var(--accent); box-shadow: 0 0 0 2px var(--accent-bg); }
+.dot.error.unread { background: var(--red); box-shadow: 0 0 0 2px var(--red-bg); }
+.session-item.unread .row .ellipsis { font-weight: 600; color: var(--fg); }
+.unread-badge { flex: none; min-width: 16px; height: 16px; padding: 0 5px; border-radius: 8px; background: var(--accent); color: #fff; font-size: 10px; font-weight: 600; line-height: 16px; text-align: center; font-family: var(--mono); }
 .agent-tag { font-size: 10px; padding: 0 5px; border-radius: 4px; background: var(--bg4); }
 .agent-tag.claude, .agent-badge.claude { color: #e8a87c; }
 .agent-tag.codex, .agent-badge.codex { color: #8bd5ca; }

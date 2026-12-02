@@ -156,6 +156,7 @@ pub fn create(store: &Store, input: CreateSession) -> Result<SessionMeta> {
         cost_usd: 0.0,
         input_tokens: 0,
         output_tokens: 0,
+        unread: false,
     };
     store.write(|d| {
         d.sessions.push(meta.clone());
@@ -336,6 +337,7 @@ pub async fn send(app: AppHandle, session_id: String, text: String, attachments:
     emit_item(&app, &store, &session_id, &user_item);
     let meta = update_meta(&store, &session_id, |m| {
         m.status = "running".into();
+        m.unread = false;
         m.updated_at = now_ms();
         if m.title == "新会话" {
             let first = text.trim().lines().next().unwrap_or("").to_string();
@@ -497,6 +499,8 @@ async fn run_turn(
     if let Ok(m) = update_meta(&store, &session_id, |m| {
         m.status = if failed && !parser.completed() { "error" } else { "idle" }.into();
         m.turns += 1;
+        // A turn the user stopped themselves needs no attention.
+        m.unread = !cancelled;
         m.updated_at = now_ms();
     }) {
         emit_meta(&app, &m);
@@ -620,6 +624,10 @@ fn toml_top_level_string(text: &str, key: &str) -> Option<String> {
 
 pub fn clear_files(store: &Store, id: &str) -> Result<SessionMeta> {
     update_meta(store, id, |m| m.files.clear())
+}
+
+pub fn mark_read(store: &Store, id: &str) -> Result<SessionMeta> {
+    update_meta(store, id, |m| m.unread = false)
 }
 
 pub fn check(bin: &str, agent: &str) -> AgentStatus {

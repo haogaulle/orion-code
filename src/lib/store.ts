@@ -36,6 +36,8 @@ interface State {
   loadTranscript: (id: string) => Promise<void>;
   upsertSession: (m: SessionMeta) => void;
   removeSession: (id: string) => void;
+  /** Clear a session's unread mark (its finished turn has been seen). */
+  markRead: (id: string) => void;
   toast: (text: string, kind?: Toast["kind"]) => void;
   dismissToast: (id: string) => void;
   bumpGit: () => void;
@@ -138,6 +140,15 @@ export const useStore = create<State>((set, get) => ({
     set({ sessions: get().sessions.filter((s) => s.id !== id), transcripts: rest });
   },
 
+  markRead: (id) => {
+    const m = get().sessions.find((s) => s.id === id);
+    if (!m?.unread) return;
+    get().upsertSession({ ...m, unread: false });
+    api.sessionMarkRead(id).catch(() => {
+      /* keep the local state; the mark comes back on the next snapshot */
+    });
+  },
+
   toast: (text, kind = "info") => {
     const id = uid();
     set({ toasts: [...get().toasts, { id, kind, text }] });
@@ -190,6 +201,11 @@ export async function run<T>(fn: () => Promise<T>, ok?: string): Promise<T | und
     useStore.getState().toast(errMsg(e), "error");
     return undefined;
   }
+}
+
+/** Sessions of a scope whose finished turn has not been looked at yet. */
+export function unreadIn(sessions: SessionMeta[], kind: Scope["kind"], id: string): number {
+  return sessions.filter((s) => s.unread && s.status !== "running" && s.scope.kind === kind && (kind === "worktree" ? samePath(s.scope.id, id) : s.scope.id === id)).length;
 }
 
 /** Linked worktrees of a repo: everything except the directory the repo was imported from. */

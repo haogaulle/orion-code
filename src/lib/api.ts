@@ -55,6 +55,7 @@ export const api = {
   skillList: (sessionId: string) => invoke<T.Skill[]>("skill_list", { sessionId }),
   sessionStop: (id: string) => invoke<boolean>("session_stop", { id }),
   sessionDelete: (id: string) => invoke<void>("session_delete", { id }),
+  sessionMarkRead: (id: string) => invoke<T.SessionMeta>("session_mark_read", { id }),
   sessionPatch: (id: string, patch: { title?: string; model?: string; access?: T.Access }) =>
     invoke<T.SessionMeta>("session_patch", { id, title: patch.title ?? null, model: patch.model ?? null, access: patch.access ?? null }),
   /** `files`: describe only these paths; all changes when omitted. */

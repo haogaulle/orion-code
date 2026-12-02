@@ -54,6 +54,8 @@ export interface SessionMeta {
   costUsd: number;
   inputTokens: number;
   outputTokens: number;
+  /** A turn finished (done or failed) since the user last looked at this session. */
+  unread?: boolean;
 }
 
 export interface Opener {

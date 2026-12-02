@@ -101,6 +101,9 @@ pub struct SessionMeta {
     pub input_tokens: u64,
     #[serde(default)]
     pub output_tokens: u64,
+    /// A turn finished (done or failed) since the user last looked at this session.
+    #[serde(default)]
+    pub unread: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
