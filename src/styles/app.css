@@ -215,7 +215,7 @@ textarea.input { height: auto; padding: 8px 10px; resize: vertical; }
 
 /* ---------- "chat" layout: AI sessions + collapsible right side panel ---------- */
 .chat-layout > .side-divider, .chat-layout > .work-side, .chat-layout > .side-rail { flex: none; }
-.chat-layout-main { display: flex; min-height: 0; }
+.chat-layout-main { display: flex; min-height: 0; overflow: hidden; container: main / inline-size; }
 .chat-layout-main > * { flex: 1; min-width: 0; }
 .side-divider { width: 5px; margin: 0 -2px; cursor: col-resize; position: relative; z-index: 3; }
 .side-divider::after { content: ""; position: absolute; top: 0; bottom: 0; left: 2px; width: 1px; background: var(--line); }
@@ -779,3 +779,14 @@ body.resizing-row .xterm, body.resizing-col .xterm { pointer-events: none; }
 @container history (max-width: 640px) { .commit-date { display: none; } }
 @container history (max-width: 500px) { .commit-author { display: none; } }
 @container history (max-width: 360px) { .commit-hash { display: none; } }
+
+/* A narrow chat area (wide side panel) hides the session list instead of letting the columns spill
+   under the side panel; with a file preview open, the chat and the preview share the width. */
+@container main (max-width: 980px) {
+  .sessions.previewing { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .sessions.previewing > .session-list { display: none; }
+}
+@container main (max-width: 720px) {
+  .sessions:not(.no-panel):not(.previewing) { grid-template-columns: minmax(0, 1fr) minmax(0, 300px); }
+  .sessions:not(.no-panel) > .session-list { display: none; }
+}

@@ -22,8 +22,10 @@ const META: Record<Tab, { tab: string; side: string; icon: string }> = {
 
 const SIDE_MIN = 300;
 const SIDE_DEFAULT = 520;
-/** Room the chat column keeps when the side panel is dragged wide. */
-const MAIN_MIN = 460;
+/** Room the chat area keeps when the side panel is dragged wide. */
+const MAIN_MIN = 520;
+/** Width of the icon rail at the right edge (matches .side-rail). */
+const RAIL_W = 52;
 
 function load<T>(key: string, fallback: T): T {
   try {
@@ -148,7 +150,17 @@ function ChatLayout({ id, termKey, counts, render }: Props) {
     }
   }, [req]);
 
-  const clampW = (w: number) => Math.round(Math.max(SIDE_MIN, Math.min(w, window.innerWidth - MAIN_MIN)));
+  // The panel's maximum width follows the space this layout really has (window minus the app sidebar).
+  const box = useRef<HTMLDivElement>(null);
+  const [boxW, setBoxW] = useState(() => window.innerWidth);
+  useEffect(() => {
+    const el = box.current;
+    if (!el) return;
+    const ro = new ResizeObserver(() => setBoxW(el.clientWidth));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+  const clampW = (w: number) => Math.round(Math.max(SIDE_MIN, Math.min(w, boxW - RAIL_W - MAIN_MIN)));
   const drag = (e: React.PointerEvent<HTMLDivElement>) => {
     e.preventDefault();
     const x0 = e.clientX;
@@ -167,7 +179,7 @@ function ChatLayout({ id, termKey, counts, render }: Props) {
   const pick = (p: Pane) => setSide((s) => (s.open && s.pane === p ? { ...s, open: false } : { pane: p, open: true }));
 
   return (
-    <div className="view-body chat-layout">
+    <div className="view-body chat-layout" ref={box}>
       <div className="chat-layout-main">{render("sessions", show)}</div>
       {side.open && (
         <>
