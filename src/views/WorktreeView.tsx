@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { api } from "../lib/api";
 import { findWorktree, run, scopeKey, useStore } from "../lib/store";
 import { paneCount, useTerms } from "../lib/terminal";
@@ -14,12 +14,11 @@ import { AdoptDialog } from "../components/WorktreeDialogs";
 import { BranchesView } from "./BranchesView";
 import { ChangesView } from "./ChangesView";
 import { FilesView } from "./FilesView";
-import { TabBar, useFilesShow, useOverview, useTerminalToggle } from "./RepoView";
+import { useOverview } from "./RepoView";
+import { ScopeLayout } from "./ScopeLayout";
 import { SessionsView } from "./SessionsView";
 import { TerminalPanel } from "./TerminalPanel";
 
-type Tab = "sessions" | "files" | "history" | "changes" | "terminal";
-const TABS: Tab[] = ["sessions", "files", "history", "changes", "terminal"];
 
 /**
  * One linked worktree of an imported repository as a unit of work of its own:
@@ -32,10 +31,6 @@ export function WorktreeView({ path }: { path: string }) {
   const repo = repos.find((r) => r.id === found?.repoId);
   const allLoaded = repos.every((r) => worktrees[r.id]);
   const scope: Scope = { kind: "worktree", id: path };
-  const [tab, setTab] = useState<Tab>(() => {
-    const saved = localStorage.getItem(`tab.wt.${path}`) as Tab;
-    return TABS.includes(saved) ? saved : "sessions";
-  });
   const [adopting, setAdopting] = useState(false);
   const o = useOverview(found?.entry.exists ? path : "");
   const { select, refresh, loadWorktrees, bumpGit } = useStore();
@@ -43,20 +38,6 @@ export function WorktreeView({ path }: { path: string }) {
   const termKey = scopeKey(scope);
   const terms = useTerms((s) => paneCount(s.scopes[termKey]));
   const unsaved = useFiles((s) => dirtyCount(s.scopes[termKey]));
-  useTerminalToggle(tab, setTab);
-  useFilesShow(termKey, setTab);
-  const openTerminal = (p: string, label: string) => {
-    useTerms.getState().newTab(termKey, p, label);
-    setTab("terminal");
-  };
-
-  useEffect(() => {
-    try {
-      localStorage.setItem(`tab.wt.${path}`, tab);
-    } catch {
-      /* ignore */
-    }
-  }, [tab, path]);
 
   if (!found || !repo) {
     if (!allLoaded) return <Loading className="fill" />;
@@ -154,20 +135,26 @@ export function WorktreeView({ path }: { path: string }) {
           <div className="muted small">{w.prunableReason ?? "目录可能已被手动删除"}，可在右上角菜单中删除这条失效记录</div>
         </div>
       ) : (
-        <>
-          <TabBar
-            tab={tab}
-            setTab={setTab}
-            tabs={[["sessions", "AI 会话", "chat", sessions], ["files", "文件", "folder", unsaved], ["history", "分支与历史", "history"], ["changes", "改动", "file", o?.changes], ["terminal", "终端", "terminal", terms]]}
-          />
-          <div className="view-body">
-            {tab === "sessions" && <SessionsView scope={scope} />}
-            {tab === "files" && <FilesView scope={scope} root={w.path} rootName={name} onTerminal={openTerminal} />}
-            {tab === "history" && <BranchesView path={w.path} />}
-            {tab === "changes" && <ChangesView scope={scope} />}
-            {tab === "terminal" && <TerminalPanel scope={termKey} places={[{ path: w.path, label: name }]} />}
-          </div>
-        </>
+        <ScopeLayout
+          id={`wt.${path}`}
+          termKey={termKey}
+          counts={{ sessions, files: unsaved, changes: o?.changes, terminal: terms }}
+          render={(tab, show) => {
+            const openTerminal = (p: string, label: string) => {
+              useTerms.getState().newTab(termKey, p, label);
+              show("terminal");
+            };
+            return (
+              <>
+                {tab === "sessions" && <SessionsView scope={scope} />}
+                {tab === "files" && <FilesView scope={scope} root={w.path} rootName={name} onTerminal={openTerminal} />}
+                {tab === "history" && <BranchesView path={w.path} />}
+                {tab === "changes" && <ChangesView scope={scope} />}
+                {tab === "terminal" && <TerminalPanel scope={termKey} places={[{ path: w.path, label: name }]} />}
+              </>
+            );
+          }}
+        />
       )}
       {adopting && <AdoptDialog wt={w} onClose={() => setAdopting(false)} onSubmit={(wsId) => act({ op: "adoptToWorkspace", path: w.path, workspaceId: wsId })} />}
     </div>

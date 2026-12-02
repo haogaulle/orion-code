@@ -76,6 +76,11 @@ const MOTION_OPTIONS: [key: "shimmer" | "finale", label: string, desc: string][]
   ["finale", "完成仪式", "token 数滚动，本轮结束时显示摘要并撒彩纸"],
 ];
 
+const LAYOUT_OPTIONS: [key: Settings["layout"], label: string, desc: string][] = [
+  ["tabs", "标签页", "AI 会话、文件、分支与历史、改动、终端并列为顶部标签"],
+  ["chat", "会话优先", "AI 会话为主要工作区，文件、分支、改动、终端位于可收起的右侧边栏"],
+];
+
 export function SettingsDialog({ onClose }: { onClose: () => void }) {
   const { settings, setSettings } = useStore();
   const [s, setS] = useState<Settings | null>(settings);
@@ -149,6 +154,23 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
           <div className="field-label">克隆仓库默认位置</div>
           <input className="input" value={s.cloneRoot} onChange={(e) => setS({ ...s, cloneRoot: e.target.value })} />
         </div>
+      </div>
+
+      <h4 className="section-title">工作面板布局</h4>
+      <div className="layout-options">
+        {LAYOUT_OPTIONS.map(([key, label, desc]) => (
+          <label key={key} className={`layout-option ${(s.layout ?? "tabs") === key ? "on" : ""}`}>
+            <input type="radio" name="layout" checked={(s.layout ?? "tabs") === key} onChange={() => setS({ ...s, layout: key })} />
+            <span className={`layout-sketch ls-${key}`} aria-hidden>
+              <i />
+              <i />
+            </span>
+            <span>
+              {label}
+              <span className="hint">{desc}</span>
+            </span>
+          </label>
+        ))}
       </div>
 
       <h4 className="section-title row">
