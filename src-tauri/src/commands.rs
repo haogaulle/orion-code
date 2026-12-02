@@ -346,8 +346,8 @@ pub fn session_patch(store: S<'_>, id: String, title: Option<String>, model: Opt
 }
 
 #[tauri::command]
-pub async fn agent_default_effort(agent: String) -> Option<String> {
-    tauri::async_runtime::spawn_blocking(move || agent::default_effort(&agent)).await.ok().flatten()
+pub async fn agent_default_effort(agent: String, model: Option<String>) -> Option<String> {
+    tauri::async_runtime::spawn_blocking(move || agent::effort::default_effort(&agent, model.as_deref().filter(|m| !m.is_empty()))).await.ok().flatten()
 }
 
 #[tauri::command]

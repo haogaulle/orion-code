@@ -104,6 +104,9 @@ pub struct SessionMeta {
     /// Reasoning effort passed to the CLI (see `agent::EFFORTS`); none uses the CLI default.
     #[serde(default)]
     pub effort: Option<String>,
+    /// The effort the CLI's session log says the last turn ran with.
+    #[serde(default)]
+    pub active_effort: Option<String>,
     /// "readonly" | "edit" | "full"
     pub access: String,
     pub created_at: i64,

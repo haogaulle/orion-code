@@ -7,7 +7,8 @@ export const api = {
   agentsCheck: () => invoke<T.AgentStatus[]>("agents_check"),
   agentModels: (agent: T.AgentKind, refresh = false) => invoke<T.ModelList>("agent_models", { agent, refresh }),
   agentDefaultModel: (agent: T.AgentKind) => invoke<string | null>("agent_default_model", { agent }),
-  agentDefaultEffort: (agent: T.AgentKind) => invoke<string | null>("agent_default_effort", { agent }),
+  /** The effort the CLI's config sets (Codex: else its catalog default for `model`). */
+  agentDefaultEffort: (agent: T.AgentKind, model?: string | null) => invoke<string | null>("agent_default_effort", { agent, model: model ?? null }),
 
   repoAddLocal: (path: string, init = false) => invoke<T.Repo>("repo_add_local", { path, init }),
   repoClone: (taskId: string, url: string, parent?: string, name?: string) =>
