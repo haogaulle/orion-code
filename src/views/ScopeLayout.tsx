@@ -43,8 +43,8 @@ function save(key: string, v: unknown) {
 
 /**
  * The body of a repo / worktree / workspace view, in the layout chosen in settings:
- * - "tabs": AI sessions, files, branches, changes and terminal as top tabs;
- * - "chat": AI sessions fill the view, the other four live in a collapsible right side panel.
+ * - "chat" (default): AI sessions fill the view, the other four live in a collapsible right side panel;
+ * - "tabs": AI sessions, files, branches, changes and terminal as top tabs.
  * `render` draws one tab; `show` switches to a tab (or opens it in the side panel).
  */
 export function ScopeLayout({
@@ -59,7 +59,7 @@ export function ScopeLayout({
   counts: Counts;
   render: (tab: Tab, show: (t: Tab) => void) => ReactNode;
 }) {
-  const layout = useStore((s) => s.settings?.layout) === "chat" ? "chat" : "tabs";
+  const layout = useStore((s) => s.settings?.layout) === "tabs" ? "tabs" : "chat";
   return layout === "chat" ? (
     <ChatLayout key={id} id={id} termKey={termKey} counts={counts} render={render} />
   ) : (

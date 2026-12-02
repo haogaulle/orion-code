@@ -17,7 +17,7 @@ export function SessionsView({ scope }: { scope: Scope }) {
   const active = useStore((s) => s.activeSession[scopeKey(scope)]);
   const setActive = useStore((s) => s.setActiveSession);
   // In the "chat" layout the right side panel already holds changes, so the session panel starts hidden.
-  const [showPanel, setShowPanel] = useState(() => useStore.getState().settings?.layout !== "chat");
+  const [showPanel, setShowPanel] = useState(() => useStore.getState().settings?.layout === "tabs");
   const preview = usePreview((s) => s.byScope[scopeKey(scope)]);
   // Opening a file shows the side panel even if it was hidden.
   useEffect(() => {

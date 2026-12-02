@@ -141,8 +141,8 @@ pub struct Settings {
     pub terminal_font_family: String,
     /// Terminal font size in px; 0 uses the default.
     pub terminal_font_size: u32,
-    /// Layout of repo / worktree / workspace views: "tabs" (top tabs) or "chat"
-    /// (AI sessions fill the view; files, branches, changes and terminal sit in a right side panel).
+    /// Layout of repo / worktree / workspace views: "chat" (the default: AI sessions fill the view;
+    /// files, branches, changes and terminal sit in a right side panel) or "tabs" (top tabs).
     pub layout: String,
 }
 
@@ -184,7 +184,7 @@ impl Default for Settings {
             terminal_shell: String::new(),
             terminal_font_family: String::new(),
             terminal_font_size: 0,
-            layout: "tabs".into(),
+            layout: "chat".into(),
         }
     }
 }
