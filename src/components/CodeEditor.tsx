@@ -97,9 +97,10 @@ function detectIndent(state: EditorState): string {
   return " ".repeat(best ? Number(best[0]) : 2);
 }
 
-function extensions(buf: Buffer, wrap: boolean): Extension[] {
+function extensions(buf: Buffer, wrap: boolean, readOnly: boolean): Extension[] {
   return [
     basicSetup,
+    readOnly ? EditorState.readOnly.of(true) : [],
     keymap.of([indentWithTab]),
     theme,
     syntaxHighlighting(highlight),
@@ -117,7 +118,7 @@ function extensions(buf: Buffer, wrap: boolean): Extension[] {
   ];
 }
 
-export function CodeEditor({ buf, name, wrap, autoFocus, reveal, onDirty, onCursor }: {
+export function CodeEditor({ buf, name, wrap, autoFocus, reveal, readOnly = false, onDirty, onCursor }: {
   buf: Buffer;
   /** File name, used to pick the language. */
   name: string;
@@ -125,6 +126,8 @@ export function CodeEditor({ buf, name, wrap, autoFocus, reveal, onDirty, onCurs
   autoFocus?: boolean;
   /** Changes when `buf.reveal` holds a new location to jump to. */
   reveal?: number;
+  /** Selectable and searchable, but not editable (previews). */
+  readOnly?: boolean;
   onDirty: (dirty: boolean) => void;
   onCursor: (line: number, col: number, selected: number) => void;
 }) {
@@ -136,7 +139,7 @@ export function CodeEditor({ buf, name, wrap, autoFocus, reveal, onDirty, onCurs
   useEffect(() => {
     let state = buf.state;
     if (!state) {
-      state = EditorState.create({ doc: buf.saved, extensions: extensions(buf, wrap), selection: { anchor: Math.min(buf.cursor ?? 0, buf.saved.length) } });
+      state = EditorState.create({ doc: buf.saved, extensions: extensions(buf, wrap, readOnly), selection: { anchor: Math.min(buf.cursor ?? 0, buf.saved.length) } });
       const unit = detectIndent(state);
       state = state.update({ effects: langComp.reconfigure(indentUnit.of(unit)) }).state;
     }
