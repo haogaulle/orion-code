@@ -139,24 +139,37 @@ export function TerminalPanel({ scope, places, runs = [] }: { scope: string; pla
         <div className="term-tabs">
           {s?.tabs.map((t) => {
             const n = tabPanes(t).length;
-            const cmd = tabRun(t, meta);
+            const r = tabRun(t, meta);
+            const live = r && r.meta.runState !== "done";
+            const stopping = r?.meta.runState === "stopping";
             return (
               <div
                 key={t.id}
                 className={`term-tab${t.id === s.active ? " on" : ""}`}
-                title={cmd ? `${meta[t.focus]?.cwd}\n${cmd}` : meta[t.focus]?.cwd}
+                title={r ? `${r.meta.cwd}\n${r.meta.run}${live ? "" : "\n（已结束）"}` : meta[t.focus]?.cwd}
                 onClick={() => st.setActive(scope, t.id)}
                 onAuxClick={(e) => e.button === 1 && st.closeTab(scope, t.id)}
                 onContextMenu={(e) =>
                   openMenu(e, [
-                    ...(cmd ? [{ label: "重新运行", onClick: () => st.rerun(tabPanes(t).find((p) => meta[p]?.run) ?? t.focus) }] : []),
+                    ...(r
+                      ? [
+                          ...(live ? [{ label: stopping ? "正在停止…" : "停止", disabled: stopping, onClick: () => st.stopRun(r.id) }] : []),
+                          { label: "重新运行", disabled: stopping, onClick: () => st.rerun(r.id) },
+                          { separator: true },
+                        ]
+                      : []),
                     { label: "关闭标签", danger: true, onClick: () => st.closeTab(scope, t.id) },
                   ])
                 }
               >
-                <Icon name={cmd ? "play" : "terminal"} size={12} className={cmd ? "term-run-icon" : undefined} />
+                <Icon name={r ? "play" : "terminal"} size={12} className={live ? "term-run-icon" : undefined} />
                 <span className="ellipsis">{tabLabel(t, meta)}</span>
                 {n > 1 && <span className="count">{n}</span>}
+                {live && (
+                  <button className="term-tab-x term-tab-stop" title={stopping ? "正在停止…" : "停止运行"} disabled={stopping} onClick={(e) => (e.stopPropagation(), st.stopRun(r.id))}>
+                    <Icon name="stop" size={10} />
+                  </button>
+                )}
                 <button className="term-tab-x" title="关闭标签" onClick={(e) => (e.stopPropagation(), st.closeTab(scope, t.id))}>
                   <Icon name="x" size={11} />
                 </button>
@@ -171,7 +184,7 @@ export function TerminalPanel({ scope, places, runs = [] }: { scope: string; pla
           {runItems.length > 0 && (
             <button
               className="icon-btn term-run-icon"
-              title="运行项目命令（新终端）"
+              title="运行 / 停止项目命令"
               onClick={(e) => {
                 const r = e.currentTarget.getBoundingClientRect();
                 openMenu({ clientX: r.left, clientY: r.bottom + 4 }, runItems);

@@ -1,6 +1,10 @@
 //! Integrated terminals: one pseudo-terminal (ConPTY on Windows, a Unix PTY
 //! elsewhere) per pane, running the user's shell in a repository or workspace
 //! folder. Output is streamed to the frontend over a per-terminal IPC channel.
+//!
+//! A terminal can also run a project's run command instead of an interactive
+//! shell (`pwsh -Command …`, `bash -lc …`); stopping it sends Ctrl+C and then
+//! kills the whole process tree if the project does not exit.
 
 use crate::bail;
 use crate::error::Result;
@@ -11,7 +15,7 @@ use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::Path;
 use std::sync::{mpsc, Arc};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tauri::ipc::Channel;
 
 #[derive(Clone, Serialize)]
@@ -27,7 +31,12 @@ struct Term {
     master: Box<dyn MasterPty + Send>,
     writer: Box<dyn Write + Send>,
     killer: Box<dyn ChildKiller + Send + Sync>,
+    /// Process id of the shell / run command, for killing its process tree.
+    pid: Option<u32>,
 }
+
+/// How long a stopped run gets to exit after Ctrl+C before its process tree is killed.
+const STOP_GRACE: Duration = Duration::from_secs(3);
 
 #[derive(Default)]
 pub struct Terminals {
@@ -56,18 +65,82 @@ impl Terminals {
         r.map_err(|e| format!("调整终端大小失败：{e}").into())
     }
 
-    /// Kill the shell and drop the PTY. Unknown ids are ignored.
+    /// Kill the shell (with everything it started) and drop the PTY. Unknown ids are ignored.
     pub fn close(&self, id: &str) {
         let t = self.map.lock().remove(id);
         if let Some(t) = t {
-            let _ = t.lock().killer.kill();
+            kill(&mut t.lock());
         }
     }
 
     pub fn close_all(&self) {
         let all: Vec<_> = self.map.lock().drain().map(|(_, t)| t).collect();
         for t in all {
-            let _ = t.lock().killer.kill();
+            kill(&mut t.lock());
+        }
+    }
+
+    fn alive(&self, id: &str) -> bool {
+        self.map.lock().contains_key(id)
+    }
+
+    fn wait_gone(&self, id: &str, within: Duration) -> bool {
+        let end = Instant::now() + within;
+        while self.alive(id) {
+            if Instant::now() >= end {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        true
+    }
+
+    /// Stop what runs in a terminal: Ctrl+C first so the project can shut down
+    /// cleanly, then, if it is still running after a grace period, kill its
+    /// process tree. Blocks until it has exited. Returns false if it was not running.
+    pub fn stop(&self, id: &str) -> bool {
+        let Some(pid) = self.map.lock().get(id).map(|t| t.lock().pid) else {
+            return false;
+        };
+        let _ = self.write(id, "\x03");
+        if self.wait_gone(id, STOP_GRACE) {
+            // The command exited, but what it started in the background may linger.
+            #[cfg(unix)]
+            kill_tree(pid);
+            let _ = pid;
+            return true;
+        }
+        let t = self.map.lock().get(id).cloned();
+        if let Some(t) = t {
+            let mut t = t.lock();
+            kill_tree(t.pid);
+            let _ = t.killer.kill();
+        }
+        self.wait_gone(id, Duration::from_secs(2));
+        true
+    }
+}
+
+fn kill(t: &mut Term) {
+    kill_tree(t.pid);
+    let _ = t.killer.kill();
+}
+
+/// Kill a process and everything it started.
+#[cfg(windows)]
+fn kill_tree(pid: Option<u32>) {
+    if let Some(pid) = pid {
+        let _ = crate::proc::command("taskkill").args(["/PID", &pid.to_string(), "/T", "/F"]).output();
+    }
+}
+
+/// Kill the process group the PTY child leads (it is a session leader, so
+/// whatever it started without job control is in that group).
+#[cfg(unix)]
+fn kill_tree(pid: Option<u32>) {
+    if let Some(pid) = pid.and_then(|p| i32::try_from(p).ok()).filter(|p| *p > 1) {
+        unsafe {
+            libc::killpg(pid, libc::SIGKILL);
         }
     }
 }
@@ -90,6 +163,37 @@ fn shell_command(setting: &str) -> (String, Vec<String>) {
         let shell = std::env::var("SHELL").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| fallback.into());
         (shell, vec!["-l".into()])
     }
+}
+
+fn program_stem(program: &str) -> String {
+    let name = program.rsplit(['/', '\\']).next().unwrap_or(program).to_ascii_lowercase();
+    name.strip_suffix(".exe").unwrap_or(&name).to_string()
+}
+
+/// Program and arguments that run `script` (one or more lines) non-interactively
+/// in the user's shell, so the terminal ends when the command does.
+fn run_command(setting: &str, script: &str) -> (String, Vec<String>) {
+    let (program, mut args) = shell_command(setting);
+    let custom = !setting.trim().is_empty();
+    match program_stem(&program).as_str() {
+        "pwsh" | "powershell" => {
+            args.retain(|a| !a.eq_ignore_ascii_case("-NoExit"));
+            args.extend(["-Command".to_string(), script.to_string()]);
+        }
+        "cmd" => {
+            let line = script.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" & ");
+            args.extend(["/D".to_string(), "/S".to_string(), "/C".to_string(), line]);
+        }
+        "wsl" => args.extend(["--".to_string(), "bash".to_string(), "-lc".to_string(), script.to_string()]),
+        _ => {
+            // The default Unix shell is started with -l already; a custom one keeps its own flags.
+            if custom && !args.iter().any(|a| a == "-l" || a == "--login") {
+                args.push("-l".into());
+            }
+            args.extend(["-c".to_string(), script.to_string()]);
+        }
+    }
+    (program, args)
 }
 
 /// Split "program args…". The program may be quoted, or be an unquoted path
@@ -142,11 +246,13 @@ fn take_utf8(buf: &mut Vec<u8>) -> String {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn open(
     terms: &Arc<Terminals>,
     id: String,
     cwd: &str,
     shell_setting: &str,
+    run: Option<&str>,
     cols: u16,
     rows: u16,
     channel: Channel<TermEvent>,
@@ -158,7 +264,10 @@ pub fn open(
     if !Path::new(&dir).is_dir() {
         bail!("目录不存在：{cwd}");
     }
-    let (program, args) = shell_command(shell_setting);
+    let (program, args) = match run.map(str::trim).filter(|r| !r.is_empty()) {
+        Some(script) => run_command(shell_setting, &script.replace("\r\n", "\n")),
+        None => shell_command(shell_setting),
+    };
     let Some(resolved) = crate::proc::resolve(&program) else {
         bail!("找不到终端程序「{program}」，请在「设置 → 终端」中填写 Shell 的完整路径");
     };
@@ -181,7 +290,8 @@ pub fn open(
     let mut reader = pair.master.try_clone_reader().map_err(|e| e.to_string())?;
     let writer = pair.master.take_writer().map_err(|e| e.to_string())?;
     let killer = child.clone_killer();
-    terms.map.lock().insert(id.clone(), Arc::new(Mutex::new(Term { master: pair.master, writer, killer })));
+    let pid = child.process_id();
+    terms.map.lock().insert(id.clone(), Arc::new(Mutex::new(Term { master: pair.master, writer, killer, pid })));
 
     // Waiter: reap the shell, then drop the PTY. On Windows the output pipe only
     // reaches EOF once the pseudo console is closed, so this also ends the reader.
@@ -261,6 +371,79 @@ mod tests {
         assert_eq!((p.as_str(), a), (bash, vec!["--login".to_string()]));
         let (p, a) = split_shell_setting("wsl.exe -d Ubuntu", |_| false);
         assert_eq!((p.as_str(), a), ("wsl.exe", vec!["-d".to_string(), "Ubuntu".to_string()]));
+    }
+
+    #[test]
+    fn run_commands_per_shell() {
+        let (_, a) = run_command("pwsh -NoLogo -NoExit", "npm i\nnpm run dev");
+        assert_eq!(a, vec!["-NoLogo", "-Command", "npm i\nnpm run dev"]);
+        let (_, a) = run_command("cmd.exe", "npm i\n\nnpm run dev");
+        assert_eq!(a, vec!["/D", "/S", "/C", "npm i & npm run dev"]);
+        let (_, a) = run_command("wsl.exe -d Ubuntu", "make");
+        assert_eq!(a, vec!["-d", "Ubuntu", "--", "bash", "-lc", "make"]);
+        let (_, a) = run_command("zsh", "make");
+        assert_eq!(a, vec!["-l", "-c", "make"]);
+        let (_, a) = run_command("bash --login -i", "make");
+        assert_eq!(a, vec!["--login", "-i", "-c", "make"]);
+    }
+
+    /// Processes of a group that are still running (killed orphans may stay zombies
+    /// until whatever adopted them reaps them).
+    #[cfg(target_os = "linux")]
+    fn live_in_group(pgid: u32) -> Vec<String> {
+        std::fs::read_dir("/proc")
+            .unwrap()
+            .flatten()
+            .filter_map(|e| std::fs::read_to_string(e.path().join("stat")).ok())
+            .filter(|st| {
+                // pid (comm) state ppid pgrp …
+                let rest = st.rsplit_once(')').map(|x| x.1).unwrap_or("");
+                let f: Vec<&str> = rest.split_whitespace().collect();
+                f.len() > 2 && f[2] == pgid.to_string() && f[0] != "Z"
+            })
+            .collect()
+    }
+
+    /// A run terminal ends with its command; stopping kills what the command started.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn stop_kills_the_run_and_its_children() {
+        let terms = Arc::new(Terminals::default());
+        let (tx, rx) = mpsc::channel::<String>();
+        let ch: Channel<TermEvent> = Channel::new(move |body| {
+            if let tauri::ipc::InvokeResponseBody::Json(j) = body {
+                let _ = tx.send(j);
+            }
+            Ok(())
+        });
+        // The child ignores SIGINT, so only the forced kill can stop it.
+        let script = "sh -c 'trap \"\" INT; echo started; sleep 30' & wait";
+        open(&terms, "t1".into(), "/tmp", "/bin/sh", Some(script), 80, 24, ch).unwrap();
+        let t0 = Instant::now();
+        while !rx.try_iter().any(|m| m.contains("started")) {
+            assert!(t0.elapsed() < Duration::from_secs(5), "run did not start");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let pid = terms.map.lock().get("t1").and_then(|t| t.lock().pid).unwrap();
+        assert!(terms.stop("t1"));
+        assert!(!terms.alive("t1"));
+        // Nothing of the group survives.
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(live_in_group(pid).is_empty(), "{:?}", live_in_group(pid));
+        assert!(!terms.stop("t1"));
+    }
+
+    /// An ordinary command stops on Ctrl+C, without waiting for the forced kill.
+    #[cfg(unix)]
+    #[test]
+    fn stop_uses_ctrl_c_first() {
+        let terms = Arc::new(Terminals::default());
+        let ch: Channel<TermEvent> = Channel::new(|_| Ok(()));
+        open(&terms, "t2".into(), "/tmp", "/bin/sh", Some("echo hi\nsleep 30\necho never"), 80, 24, ch).unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        let t0 = Instant::now();
+        assert!(terms.stop("t2"));
+        assert!(t0.elapsed() < STOP_GRACE, "took {:?}", t0.elapsed());
     }
 
     #[cfg(unix)]
