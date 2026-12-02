@@ -88,6 +88,8 @@ export interface Settings {
   terminalFontFamily: string;
   /** Terminal font size in px; 0 uses the default. */
   terminalFontSize: number;
+  /** Layout of repo / worktree / workspace views: "tabs" (top tabs) or "chat" (AI sessions with a right side panel). */
+  layout: "tabs" | "chat";
 }
 
 export interface MotionSettings {

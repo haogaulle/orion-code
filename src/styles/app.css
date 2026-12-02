@@ -213,6 +213,41 @@ textarea.input { height: auto; padding: 8px 10px; resize: vertical; }
 .view-body { flex: 1; min-height: 0; display: flex; }
 .view-body > * { flex: 1; min-width: 0; }
 
+/* ---------- "chat" layout: AI sessions + collapsible right side panel ---------- */
+.chat-layout > .side-divider, .chat-layout > .work-side, .chat-layout > .side-rail { flex: none; }
+.chat-layout-main { display: flex; min-height: 0; }
+.chat-layout-main > * { flex: 1; min-width: 0; }
+.side-divider { width: 5px; margin: 0 -2px; cursor: col-resize; position: relative; z-index: 3; }
+.side-divider::after { content: ""; position: absolute; top: 0; bottom: 0; left: 2px; width: 1px; background: var(--line); }
+.side-divider:hover::after { left: 1px; width: 3px; background: var(--accent); }
+.work-side { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--bg); overflow: hidden; }
+.work-side-head { display: flex; align-items: center; gap: 7px; height: 34px; padding: 0 6px 0 12px; border-bottom: 1px solid var(--line); color: var(--fg2); font-size: 12.5px; font-weight: 600; flex-shrink: 0; }
+.work-side-body { flex: 1; min-height: 0; display: flex; }
+.work-side-body > * { flex: 1; min-width: 0; }
+.work-side-body { container-type: inline-size; }
+.work-side .seg-tabs button { white-space: nowrap; }
+.side-rail { width: 52px; display: flex; flex-direction: column; align-items: stretch; gap: 2px; padding: 6px 4px; border-left: 1px solid var(--line); background: var(--bg2); }
+.side-rail button { position: relative; display: flex; flex-direction: column; align-items: center; gap: 3px; border: none; background: transparent; color: var(--fg3); padding: 7px 0 5px; border-radius: 6px; cursor: pointer; }
+.side-rail button:hover { color: var(--fg); background: var(--bg3); }
+.side-rail button.on { color: var(--fg); background: var(--accent-bg); }
+.side-rail button.on::before { content: ""; position: absolute; left: -4px; top: 8px; bottom: 8px; width: 2px; border-radius: 1px; background: var(--accent); }
+.rail-label { font-size: 10.5px; line-height: 1; }
+.rail-count { position: absolute; top: 2px; right: 3px; min-width: 15px; height: 15px; padding: 0 4px; border-radius: 8px; background: var(--bg4); color: var(--fg2); font-size: 10px; line-height: 15px; font-family: var(--mono); }
+
+/* settings: layout picker */
+.layout-options { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 14px; }
+.layout-option { display: flex; gap: 10px; align-items: flex-start; padding: 10px; border: 1px solid var(--line2); border-radius: 8px; cursor: pointer; }
+.layout-option.on { border-color: var(--accent); background: var(--accent-bg); }
+.layout-option input { margin: 3px 0 0; accent-color: var(--accent); }
+.layout-option .hint { display: block; margin-top: 2px; word-break: normal; }
+.layout-sketch { flex: none; width: 46px; height: 32px; border: 1px solid var(--line2); border-radius: 4px; display: flex; overflow: hidden; background: var(--bg2); }
+.layout-sketch i { display: block; }
+.layout-sketch.ls-tabs { flex-direction: column; }
+.layout-sketch.ls-tabs i:first-child { height: 7px; border-bottom: 1px solid var(--line2); background: var(--bg4); }
+.layout-sketch.ls-tabs i:last-child { flex: 1; }
+.layout-sketch.ls-chat i:first-child { flex: 1; }
+.layout-sketch.ls-chat i:last-child { width: 15px; border-left: 1px solid var(--line2); background: var(--bg4); }
+
 /* ---------- sessions ---------- */
 .sessions { display: grid; grid-template-columns: 232px 1fr 330px; min-height: 0; height: 100%; }
 .sessions.no-panel { grid-template-columns: 232px 1fr; }
@@ -732,3 +767,11 @@ body.resizing-row .xterm, body.resizing-col .xterm { pointer-events: none; }
 .file-preview-md { flex: 1; overflow: auto; padding: 12px 18px 24px; user-select: text; -webkit-user-select: text; }
 .file-preview-image { flex: 1; overflow: auto; display: grid; place-items: center; padding: 12px; }
 .file-preview-image img { max-width: 100%; }
+
+/* A narrow side panel stacks the branch list above the history and drops secondary columns. */
+@container (max-width: 680px) {
+  .branches { flex-direction: column; }
+  .branch-side { width: auto; max-height: 42%; border-right: none; border-bottom: 1px solid var(--line); }
+  .commit-author, .commit-date, .history-cols { display: none; }
+  .commit-detail { width: 50%; }
+}

@@ -1,0 +1,207 @@
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useStore } from "../lib/store";
+import { useFiles } from "../lib/files";
+import { Icon } from "../components/Icon";
+import { TabBar, useFilesShow, useTerminalToggle } from "./RepoView";
+
+export type Tab = "sessions" | "files" | "history" | "changes" | "terminal";
+export type Pane = Exclude<Tab, "sessions">;
+const TABS: Tab[] = ["sessions", "files", "history", "changes", "terminal"];
+const PANES: Pane[] = ["files", "history", "changes", "terminal"];
+
+export type Counts = Partial<Record<Tab, number | undefined>>;
+
+/** Labels and icons per tab; the side panel calls the history tab just "分支". */
+const META: Record<Tab, { tab: string; side: string; icon: string }> = {
+  sessions: { tab: "AI 会话", side: "AI 会话", icon: "chat" },
+  files: { tab: "文件", side: "文件", icon: "folder" },
+  history: { tab: "分支与历史", side: "分支", icon: "history" },
+  changes: { tab: "改动", side: "改动", icon: "file" },
+  terminal: { tab: "终端", side: "终端", icon: "terminal" },
+};
+
+const SIDE_MIN = 300;
+const SIDE_DEFAULT = 520;
+/** Room the chat column keeps when the side panel is dragged wide. */
+const MAIN_MIN = 460;
+
+function load<T>(key: string, fallback: T): T {
+  try {
+    const v = localStorage.getItem(key);
+    return v === null ? fallback : (JSON.parse(v) as T);
+  } catch {
+    return fallback;
+  }
+}
+function save(key: string, v: unknown) {
+  try {
+    localStorage.setItem(key, JSON.stringify(v));
+  } catch {
+    /* ignore */
+  }
+}
+
+/**
+ * The body of a repo / worktree / workspace view, in the layout chosen in settings:
+ * - "tabs": AI sessions, files, branches, changes and terminal as top tabs;
+ * - "chat": AI sessions fill the view, the other four live in a collapsible right side panel.
+ * `render` draws one tab; `show` switches to a tab (or opens it in the side panel).
+ */
+export function ScopeLayout({
+  id,
+  termKey,
+  counts,
+  render,
+}: {
+  /** Key for remembering the open tab, e.g. "repo.<id>". */
+  id: string;
+  termKey: string;
+  counts: Counts;
+  render: (tab: Tab, show: (t: Tab) => void) => ReactNode;
+}) {
+  const layout = useStore((s) => s.settings?.layout) === "chat" ? "chat" : "tabs";
+  return layout === "chat" ? (
+    <ChatLayout key={id} id={id} termKey={termKey} counts={counts} render={render} />
+  ) : (
+    <TabsLayout key={id} id={id} termKey={termKey} counts={counts} render={render} />
+  );
+}
+
+type Props = Parameters<typeof ScopeLayout>[0];
+
+function TabsLayout({ id, termKey, counts, render }: Props) {
+  const [tab, setTab] = useState<Tab>(() => {
+    let saved: string | null = null;
+    try {
+      saved = localStorage.getItem(`tab.${id}`);
+    } catch {
+      /* ignore */
+    }
+    return TABS.includes(saved as Tab) ? (saved as Tab) : "sessions";
+  });
+  useTerminalToggle(tab, setTab);
+  useFilesShow(termKey, setTab);
+  useEffect(() => {
+    try {
+      localStorage.setItem(`tab.${id}`, tab);
+    } catch {
+      /* ignore */
+    }
+  }, [tab, id]);
+  return (
+    <>
+      <TabBar tab={tab} setTab={setTab} tabs={TABS.map((t) => [t, META[t].tab, META[t].icon, counts[t]])} />
+      <div className="view-body">{render(tab, setTab)}</div>
+    </>
+  );
+}
+
+interface Side {
+  pane: Pane;
+  open: boolean;
+}
+
+function ChatLayout({ id, termKey, counts, render }: Props) {
+  const [side, setSide] = useState<Side>(() => {
+    const s = load<Partial<Side>>(`side.${id}`, {});
+    return { pane: PANES.includes(s.pane as Pane) ? (s.pane as Pane) : "files", open: s.open ?? true };
+  });
+  const [width, setWidth] = useState(() => load<number>("side.width", SIDE_DEFAULT));
+  /** Where Ctrl+` returns to after showing the terminal. */
+  const before = useRef<Side | null>(null);
+
+  useEffect(() => save(`side.${id}`, side), [side, id]);
+  useEffect(() => save("side.width", width), [width]);
+
+  const show = (t: Tab) => {
+    if (t === "sessions") return;
+    setSide({ pane: t, open: true });
+  };
+
+  // Ctrl+` opens the terminal in the side panel, and pressing it again puts the panel back as it was.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey && e.code === "Backquote") {
+        e.preventDefault();
+        setSide((s) => {
+          if (s.open && s.pane === "terminal") {
+            const b = before.current;
+            before.current = null;
+            return b && !(b.open && b.pane === "terminal") ? b : { ...s, open: false };
+          }
+          before.current = s;
+          return { pane: "terminal", open: true };
+        });
+      }
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, []);
+
+  // Opening a file elsewhere (e.g. from the changes list) shows the Files pane.
+  const req = useFiles((s) => s.scopes[termKey]?.showReq ?? 0);
+  const seen = useRef(req);
+  useEffect(() => {
+    if (req !== seen.current) {
+      seen.current = req;
+      setSide({ pane: "files", open: true });
+    }
+  }, [req]);
+
+  const clampW = (w: number) => Math.round(Math.max(SIDE_MIN, Math.min(w, window.innerWidth - MAIN_MIN)));
+  const drag = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const x0 = e.clientX;
+    const w0 = width;
+    const move = (ev: PointerEvent) => setWidth(clampW(w0 - (ev.clientX - x0)));
+    const up = () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+      document.body.classList.remove("resizing-row");
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+    document.body.classList.add("resizing-row");
+  };
+
+  const pick = (p: Pane) => setSide((s) => (s.open && s.pane === p ? { ...s, open: false } : { pane: p, open: true }));
+
+  return (
+    <div className="view-body chat-layout">
+      <div className="chat-layout-main">{render("sessions", show)}</div>
+      {side.open && (
+        <>
+          <div className="side-divider" onPointerDown={drag} onDoubleClick={() => setWidth(clampW(SIDE_DEFAULT))} />
+          <aside className="work-side" style={{ width: clampW(width) }}>
+            <div className="work-side-head">
+              <Icon name={META[side.pane].icon} size={14} />
+              <span className="grow">{META[side.pane].side}</span>
+              <button className="icon-btn" title="收起侧边栏" onClick={() => setSide({ ...side, open: false })}>
+                <Icon name="x" size={14} />
+              </button>
+            </div>
+            <div className="work-side-body">{render(side.pane, show)}</div>
+          </aside>
+        </>
+      )}
+      <nav className="side-rail">
+        {PANES.map((p) => (
+          <button
+            key={p}
+            className={side.open && side.pane === p ? "on" : ""}
+            title={side.open && side.pane === p ? `收起${META[p].side}` : META[p].side}
+            onClick={() => pick(p)}
+          >
+            <Icon name={META[p].icon} size={17} />
+            <span className="rail-label">{META[p].side}</span>
+            {!!counts[p] && <span className="rail-count">{counts[p]! > 99 ? "99+" : counts[p]}</span>}
+          </button>
+        ))}
+        <span className="grow" />
+        <button title={side.open ? "收起侧边栏" : "展开侧边栏"} onClick={() => setSide({ ...side, open: !side.open })}>
+          <Icon name="splitRight" size={16} />
+        </button>
+      </nav>
+    </div>
+  );
+}

@@ -15,8 +15,7 @@ import { FilesView } from "./FilesView";
 import { SessionsView } from "./SessionsView";
 import { TerminalPanel } from "./TerminalPanel";
 
-export type Tab = "sessions" | "files" | "history" | "changes" | "terminal";
-const TABS: Tab[] = ["sessions", "files", "history", "changes", "terminal"];
+import { ScopeLayout } from "./ScopeLayout";
 
 /** Switch to the Files tab when something (e.g. the changes list) opens a file in this scope. */
 export function useFilesShow(key: string, setTab: (t: any) => void) {
@@ -76,10 +75,6 @@ export function useOverview(path: string) {
 }
 
 export function RepoView({ repo }: { repo: Repo }) {
-  const [tab, setTab] = useState<Tab>(() => {
-    const saved = localStorage.getItem(`tab.repo.${repo.id}`) as Tab;
-    return TABS.includes(saved) ? saved : "sessions";
-  });
   const [wsDialog, setWsDialog] = useState(false);
   const o = useOverview(repo.path);
   const { refresh, select } = useStore();
@@ -87,20 +82,6 @@ export function RepoView({ repo }: { repo: Repo }) {
   const termKey = scopeKey({ kind: "repo", id: repo.id });
   const terms = useTerms((s) => paneCount(s.scopes[termKey]));
   const unsaved = useFiles((s) => dirtyCount(s.scopes[termKey]));
-  useTerminalToggle(tab, setTab);
-  useFilesShow(termKey, setTab);
-  const openTerminal = (path: string, label: string) => {
-    useTerms.getState().newTab(termKey, path, label);
-    setTab("terminal");
-  };
-
-  useEffect(() => {
-    try {
-      localStorage.setItem(`tab.repo.${repo.id}`, tab);
-    } catch {
-      /* ignore */
-    }
-  }, [tab, repo.id]);
 
   const remove = async () => {
     if (!(await confirmOk({ title: "移除仓库", message: `从 Orion Code 中移除「${repo.name}」？\n不会删除磁盘上的文件，但会删除该仓库下的会话记录。`, danger: true, okText: "移除" }))) return;
@@ -133,14 +114,26 @@ export function RepoView({ repo }: { repo: Repo }) {
           <button className="icon-btn" onClick={(e) => openMenu(e, [{ label: "移除仓库", danger: true, onClick: remove }])}><Icon name="more" size={16} /></button>
         </div>
       </header>
-      <TabBar tab={tab} setTab={setTab} tabs={[["sessions", "AI 会话", "chat", sessions], ["files", "文件", "folder", unsaved], ["history", "分支与历史", "history"], ["changes", "改动", "file", o?.changes], ["terminal", "终端", "terminal", terms]]} />
-      <div className="view-body">
-        {tab === "sessions" && <SessionsView scope={{ kind: "repo", id: repo.id }} />}
-        {tab === "files" && <FilesView scope={{ kind: "repo", id: repo.id }} root={repo.path} rootName={repo.name} onTerminal={openTerminal} />}
-        {tab === "history" && <BranchesView path={repo.path} />}
-        {tab === "changes" && <ChangesView scope={{ kind: "repo", id: repo.id }} />}
-        {tab === "terminal" && <TerminalPanel scope={termKey} places={[{ path: repo.path, label: repo.name }]} />}
-      </div>
+      <ScopeLayout
+        id={`repo.${repo.id}`}
+        termKey={termKey}
+        counts={{ sessions, files: unsaved, changes: o?.changes, terminal: terms }}
+        render={(tab, show) => {
+          const openTerminal = (path: string, label: string) => {
+            useTerms.getState().newTab(termKey, path, label);
+            show("terminal");
+          };
+          return (
+            <>
+              {tab === "sessions" && <SessionsView scope={{ kind: "repo", id: repo.id }} />}
+              {tab === "files" && <FilesView scope={{ kind: "repo", id: repo.id }} root={repo.path} rootName={repo.name} onTerminal={openTerminal} />}
+              {tab === "history" && <BranchesView path={repo.path} />}
+              {tab === "changes" && <ChangesView scope={{ kind: "repo", id: repo.id }} />}
+              {tab === "terminal" && <TerminalPanel scope={termKey} places={[{ path: repo.path, label: repo.name }]} />}
+            </>
+          );
+        }}
+      />
       {wsDialog && <CreateWorkspaceDialog preselect={[repo.id]} onClose={() => setWsDialog(false)} />}
     </div>
   );

@@ -13,12 +13,11 @@ import { OpenWith } from "../components/OpenWith";
 import { BranchesView } from "./BranchesView";
 import { ChangesView } from "./ChangesView";
 import { FilesView } from "./FilesView";
-import { TabBar, useFilesShow, useOverview, useTerminalToggle } from "./RepoView";
+import { useOverview } from "./RepoView";
+import { ScopeLayout } from "./ScopeLayout";
 import { SessionsView } from "./SessionsView";
 import { TerminalPanel } from "./TerminalPanel";
 
-type Tab = "sessions" | "files" | "history" | "changes" | "terminal";
-const TABS: Tab[] = ["sessions", "files", "history", "changes", "terminal"];
 
 /** One repo of the workspace in the switcher bar: branch, change count, and actions on right-click. */
 function TreeTab({ ws, item, on, onClick, onTerminal }: { ws: Workspace; item: WorkspaceItem; on: boolean; onClick: () => void; onTerminal: () => void }) {
@@ -67,10 +66,6 @@ function TreeTab({ ws, item, on, onClick, onTerminal }: { ws: Workspace; item: W
 }
 
 export function WorkspaceView({ ws }: { ws: Workspace }) {
-  const [tab, setTab] = useState<Tab>(() => {
-    const saved = localStorage.getItem(`tab.ws.${ws.id}`) as Tab;
-    return TABS.includes(saved) ? saved : "sessions";
-  });
   const [treePath, setTreePath] = useState(ws.items[0]?.path ?? "");
   const [addDialog, setAddDialog] = useState(false);
   const { refresh, select } = useStore();
@@ -78,20 +73,6 @@ export function WorkspaceView({ ws }: { ws: Workspace }) {
   const termKey = scopeKey({ kind: "workspace", id: ws.id });
   const terms = useTerms((s) => paneCount(s.scopes[termKey]));
   const unsaved = useFiles((s) => dirtyCount(s.scopes[termKey]));
-  useTerminalToggle(tab, setTab);
-  useFilesShow(termKey, setTab);
-  const openTerminal = (path: string, label: string) => {
-    useTerms.getState().newTab(termKey, path, label);
-    setTab("terminal");
-  };
-
-  useEffect(() => {
-    try {
-      localStorage.setItem(`tab.ws.${ws.id}`, tab);
-    } catch {
-      /* ignore */
-    }
-  }, [tab, ws.id]);
   useEffect(() => {
     if (!ws.items.some((i) => i.path === treePath)) setTreePath(ws.items[0]?.path ?? "");
   }, [ws, treePath]);
@@ -137,41 +118,49 @@ export function WorkspaceView({ ws }: { ws: Workspace }) {
           ])}><Icon name="more" size={16} /></button>
         </div>
       </header>
-      <TabBar
-        tab={tab}
-        setTab={setTab}
-        tabs={[["sessions", "AI 会话", "chat", sessions], ["files", "文件", "folder", unsaved], ["history", "分支与历史", "history", ws.items.length], ["changes", "改动", "file"], ["terminal", "终端", "terminal", terms]]}
+      <ScopeLayout
+        id={`ws.${ws.id}`}
+        termKey={termKey}
+        counts={{ sessions, files: unsaved, history: ws.items.length, terminal: terms }}
+        render={(tab, show) => {
+          const openTerminal = (path: string, label: string) => {
+            useTerms.getState().newTab(termKey, path, label);
+            show("terminal");
+          };
+          return (
+            <>
+              {tab === "sessions" && <SessionsView scope={{ kind: "workspace", id: ws.id }} />}
+              {tab === "history" && (
+                <div className="col fill">
+                  <div className="tree-switch">
+                    {ws.items.map((i) => (
+                      <TreeTab key={i.path} ws={ws} item={i} on={treePath === i.path} onClick={() => setTreePath(i.path)} onTerminal={() => openTerminal(i.path, i.name)} />
+                    ))}
+                    <button title="向工作区添加仓库" onClick={() => setAddDialog(true)}><Icon name="plus" size={13} /> 添加仓库</button>
+                  </div>
+                  {treePath ? <BranchesView key={treePath} path={treePath} /> : <div className="empty">工作区中还没有仓库</div>}
+                </div>
+              )}
+              {tab === "files" && (
+                <FilesView
+                  scope={{ kind: "workspace", id: ws.id }}
+                  root={ws.path}
+                  rootName={ws.name}
+                  repoDirs={Object.fromEntries(ws.items.flatMap((i) => { const r = relTo(ws.path, i.path); return r && !r.includes("/") ? [[r, i.branch]] : []; }))}
+                  onTerminal={openTerminal}
+                />
+              )}
+              {tab === "changes" && <ChangesView scope={{ kind: "workspace", id: ws.id }} />}
+              {tab === "terminal" && (
+                <TerminalPanel
+                  scope={termKey}
+                  places={[{ path: ws.path, label: ws.name }, ...ws.items.map((i) => ({ path: i.path, label: i.name }))]}
+                />
+              )}
+            </>
+          );
+        }}
       />
-      <div className="view-body">
-        {tab === "sessions" && <SessionsView scope={{ kind: "workspace", id: ws.id }} />}
-        {tab === "history" && (
-          <div className="col fill">
-            <div className="tree-switch">
-              {ws.items.map((i) => (
-                <TreeTab key={i.path} ws={ws} item={i} on={treePath === i.path} onClick={() => setTreePath(i.path)} onTerminal={() => openTerminal(i.path, i.name)} />
-              ))}
-              <button title="向工作区添加仓库" onClick={() => setAddDialog(true)}><Icon name="plus" size={13} /> 添加仓库</button>
-            </div>
-            {treePath ? <BranchesView key={treePath} path={treePath} /> : <div className="empty">工作区中还没有仓库</div>}
-          </div>
-        )}
-        {tab === "files" && (
-          <FilesView
-            scope={{ kind: "workspace", id: ws.id }}
-            root={ws.path}
-            rootName={ws.name}
-            repoDirs={Object.fromEntries(ws.items.flatMap((i) => { const r = relTo(ws.path, i.path); return r && !r.includes("/") ? [[r, i.branch]] : []; }))}
-            onTerminal={openTerminal}
-          />
-        )}
-        {tab === "changes" && <ChangesView scope={{ kind: "workspace", id: ws.id }} />}
-        {tab === "terminal" && (
-          <TerminalPanel
-            scope={termKey}
-            places={[{ path: ws.path, label: ws.name }, ...ws.items.map((i) => ({ path: i.path, label: i.name }))]}
-          />
-        )}
-      </div>
       {addDialog && <CreateWorkspaceDialog workspace={ws} onClose={() => setAddDialog(false)} />}
     </div>
   );
