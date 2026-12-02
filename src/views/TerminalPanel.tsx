@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react";
 import { Icon } from "../components/Icon";
 import { MenuItem, openMenu } from "../components/ContextMenu";
+import { runMenuItems, type RunTarget } from "../components/RunConfigs";
 import {
   attachPane,
   clearPane,
@@ -11,6 +12,7 @@ import {
   SHORTCUTS,
   tabLabel,
   tabPanes,
+  tabRun,
   terminalKey,
   useTerms,
   type TermNode,
@@ -96,7 +98,7 @@ function NodeView({ scope, tab, node, multi }: { scope: string; tab: TermTab; no
  * Terminal tabs for one repository / workspace. `places[0]` is the default
  * folder; with several places, the + menu lets the user pick one.
  */
-export function TerminalPanel({ scope, places }: { scope: string; places: TermPlace[] }) {
+export function TerminalPanel({ scope, places, runs = [] }: { scope: string; places: TermPlace[]; runs?: RunTarget[] }) {
   const s = useTerms((st) => st.scopes[scope]);
   const meta = useTerms((st) => st.meta);
   const st = useTerms.getState();
@@ -127,6 +129,7 @@ export function TerminalPanel({ scope, places }: { scope: string; places: TermPl
     if (terminalKey(e.nativeEvent, scope) === "handled") e.preventDefault();
   };
 
+  const runItems = runMenuItems(scope, runs);
   const multi = !!tab && !tab.zoom && tab.root.kind === "split";
   const help = SHORTCUTS.map(([k, v]) => `${k}　${v}`).join("\n");
 
@@ -136,16 +139,22 @@ export function TerminalPanel({ scope, places }: { scope: string; places: TermPl
         <div className="term-tabs">
           {s?.tabs.map((t) => {
             const n = tabPanes(t).length;
+            const cmd = tabRun(t, meta);
             return (
               <div
                 key={t.id}
                 className={`term-tab${t.id === s.active ? " on" : ""}`}
-                title={meta[t.focus]?.cwd}
+                title={cmd ? `${meta[t.focus]?.cwd}\n${cmd}` : meta[t.focus]?.cwd}
                 onClick={() => st.setActive(scope, t.id)}
                 onAuxClick={(e) => e.button === 1 && st.closeTab(scope, t.id)}
-                onContextMenu={(e) => openMenu(e, [{ label: "关闭标签", danger: true, onClick: () => st.closeTab(scope, t.id) }])}
+                onContextMenu={(e) =>
+                  openMenu(e, [
+                    ...(cmd ? [{ label: "重新运行", onClick: () => st.rerun(tabPanes(t).find((p) => meta[p]?.run) ?? t.focus) }] : []),
+                    { label: "关闭标签", danger: true, onClick: () => st.closeTab(scope, t.id) },
+                  ])
+                }
               >
-                <Icon name="terminal" size={12} />
+                <Icon name={cmd ? "play" : "terminal"} size={12} className={cmd ? "term-run-icon" : undefined} />
                 <span className="ellipsis">{tabLabel(t, meta)}</span>
                 {n > 1 && <span className="count">{n}</span>}
                 <button className="term-tab-x" title="关闭标签" onClick={(e) => (e.stopPropagation(), st.closeTab(scope, t.id))}>
@@ -159,6 +168,18 @@ export function TerminalPanel({ scope, places }: { scope: string; places: TermPl
           </button>
         </div>
         <div className="term-tools">
+          {runItems.length > 0 && (
+            <button
+              className="icon-btn term-run-icon"
+              title="运行项目命令（新终端）"
+              onClick={(e) => {
+                const r = e.currentTarget.getBoundingClientRect();
+                openMenu({ clientX: r.left, clientY: r.bottom + 4 }, runItems);
+              }}
+            >
+              <Icon name="play" size={14} />
+            </button>
+          )}
           <button className="icon-btn" disabled={!tab} title="向右拆分" onClick={() => st.split(scope, "row")}>
             <Icon name="splitRight" size={15} />
           </button>

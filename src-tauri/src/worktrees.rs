@@ -364,7 +364,7 @@ mod tests {
         sh(&repo_dir, &["init", "-q", "-b", "main"]);
         sh(&repo_dir, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "init"]);
         let store = Store::load(root.join("data")).unwrap();
-        let repo = Repo { id: new_id(), name: "app".into(), path: crate::proc::norm(&repo_dir), origin_url: None, added_at: now_ms() };
+        let repo = Repo { id: new_id(), name: "app".into(), path: crate::proc::norm(&repo_dir), origin_url: None, added_at: now_ms(), run_configs: vec![] };
         store.write(|d| {
             d.repos.push(repo.clone());
             Ok(())

@@ -13,6 +13,11 @@ export const api = {
     invoke<T.Repo>("repo_clone", { taskId, url, parent: parent || null, name: name || null }),
   repoRemove: (id: string) => invoke<void>("repo_remove", { id }),
   repoOverview: (path: string) => invoke<T.RepoOverview>("repo_overview", { path }),
+  repoSetRunConfigs: (id: string, configs: T.RunConfig[]) => invoke<T.Repo>("repo_set_run_configs", { id, configs }),
+  /** Ask an agent (read-only) which commands start the project in `path`. */
+  runConfigGenerate: (taskId: string, path: string, agent?: T.AgentKind) =>
+    invoke<T.RunConfig[]>("run_config_generate", { taskId, path, agent: agent ?? null }),
+  runConfigCancel: (taskId: string) => invoke<boolean>("run_config_cancel", { taskId }),
 
   workspaceCreate: (input: { name: string; parentDir?: string | null; items: T.ItemSpec[] }) =>
     invoke<T.Workspace>("workspace_create", { input }),

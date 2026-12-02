@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useStore } from "../lib/store";
 import { useFiles } from "../lib/files";
+import { useTerms } from "../lib/terminal";
 import { Icon } from "../components/Icon";
 import { TabBar, useFilesShow, useTerminalToggle } from "./RepoView";
 
@@ -71,6 +72,18 @@ export function ScopeLayout({
 
 type Props = Parameters<typeof ScopeLayout>[0];
 
+/** Call `show` when something (e.g. a run configuration) asks this scope to show its terminal. */
+function useTerminalShow(termKey: string, show: () => void) {
+  const req = useTerms((s) => s.showReq[termKey] ?? 0);
+  const seen = useRef(req);
+  useEffect(() => {
+    if (req !== seen.current) {
+      seen.current = req;
+      show();
+    }
+  }, [req]); // eslint-disable-line react-hooks/exhaustive-deps
+}
+
 function TabsLayout({ id, termKey, counts, render }: Props) {
   const [tab, setTab] = useState<Tab>(() => {
     let saved: string | null = null;
@@ -83,6 +96,7 @@ function TabsLayout({ id, termKey, counts, render }: Props) {
   });
   useTerminalToggle(tab, setTab);
   useFilesShow(termKey, setTab);
+  useTerminalShow(termKey, () => setTab("terminal"));
   useEffect(() => {
     try {
       localStorage.setItem(`tab.${id}`, tab);
@@ -139,6 +153,8 @@ function ChatLayout({ id, termKey, counts, render }: Props) {
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
   }, []);
+
+  useTerminalShow(termKey, () => setSide({ pane: "terminal", open: true }));
 
   // Opening a file elsewhere (e.g. from the changes list) shows the Files pane.
   const req = useFiles((s) => s.scopes[termKey]?.showReq ?? 0);

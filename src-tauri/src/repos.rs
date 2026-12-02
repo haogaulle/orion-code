@@ -25,7 +25,7 @@ pub fn add_local(store: &Store, path: &str, init: bool) -> Result<Repo> {
         return Ok(existing);
     }
     let name = Path::new(&top).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| top.clone());
-    let repo = Repo { id: new_id(), name, origin_url: git::origin_url(Path::new(&top)), path: top, added_at: now_ms() };
+    let repo = Repo { id: new_id(), name, origin_url: git::origin_url(Path::new(&top)), path: top, added_at: now_ms(), run_configs: vec![] };
     store.write(|d| {
         d.repos.push(repo.clone());
         Ok(())

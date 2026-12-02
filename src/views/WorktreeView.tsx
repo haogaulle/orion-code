@@ -10,6 +10,7 @@ import { confirmDialog, promptDialog } from "../components/Dialogs";
 import { Icon } from "../components/Icon";
 import { Loading } from "../components/Loading";
 import { OpenWith } from "../components/OpenWith";
+import { RunButton, type RunTarget } from "../components/RunConfigs";
 import { AdoptDialog } from "../components/WorktreeDialogs";
 import { BranchesView } from "./BranchesView";
 import { ChangesView } from "./ChangesView";
@@ -54,6 +55,8 @@ export function WorktreeView({ path }: { path: string }) {
 
   const w = found.entry;
   const name = baseName(w.path);
+  // Run configurations come from the repository and run in this worktree's folder.
+  const runs: RunTarget[] = w.exists ? [{ repo, base: w.path }] : [];
   const act = async (action: Parameters<typeof api.worktreeAction>[1]) => {
     const r = await run(() => api.worktreeAction(repo.path, action));
     if (!r) return;
@@ -123,6 +126,7 @@ export function WorktreeView({ path }: { path: string }) {
           {w.path}  ·  {repo.name} 的工作树
         </div>
         <div className="view-actions">
+          <RunButton termKey={termKey} targets={runs} />
           <OpenWith path={w.path} />
           <button className="btn sm" onClick={() => select({ kind: "repo", id: repo.id })}><Icon name="repo" size={14} /> 源仓库</button>
           <button className="icon-btn" onClick={(e) => openMenu(e, menu)}><Icon name="more" size={16} /></button>
@@ -150,7 +154,7 @@ export function WorktreeView({ path }: { path: string }) {
                 {tab === "files" && <FilesView scope={scope} root={w.path} rootName={name} onTerminal={openTerminal} />}
                 {tab === "history" && <BranchesView path={w.path} />}
                 {tab === "changes" && <ChangesView scope={scope} />}
-                {tab === "terminal" && <TerminalPanel scope={termKey} places={[{ path: w.path, label: name }]} />}
+                {tab === "terminal" && <TerminalPanel scope={termKey} places={[{ path: w.path, label: name }]} runs={runs} />}
               </>
             );
           }}

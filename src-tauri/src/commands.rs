@@ -1,7 +1,7 @@
 use crate::agent::{self, Agents};
 use crate::error::{blocking, Result};
 use crate::git::{self, branches::GitAction};
-use crate::store::{Repo, Scope, SessionMeta, Settings, Store, Workspace};
+use crate::store::{Repo, RunConfig, Scope, SessionMeta, Settings, Store, Workspace};
 use crate::{files, open, repos, terminal, workspace, worktrees};
 use serde::Serialize;
 use std::path::PathBuf;
@@ -76,6 +76,54 @@ pub fn repo_remove(store: S<'_>, id: String) -> Result<()> {
 #[tauri::command]
 pub async fn repo_overview(path: String) -> Result<repos::RepoOverview> {
     blocking(move || repos::overview(&PathBuf::from(path))).await
+}
+
+/// Replace a repository's run configurations (also used by its worktrees and workspaces).
+#[tauri::command]
+pub fn repo_set_run_configs(store: S<'_>, id: String, configs: Vec<RunConfig>) -> Result<Repo> {
+    let mut clean = Vec::with_capacity(configs.len());
+    for mut c in configs {
+        c.name = c.name.trim().to_string();
+        c.command = c.command.trim().to_string();
+        if c.command.is_empty() {
+            continue;
+        }
+        let Some(cwd) = agent::runcmd::clean_cwd(&c.cwd) else {
+            crate::bail!("「{}」的运行目录必须是仓库内的相对路径", if c.name.is_empty() { &c.command } else { &c.name });
+        };
+        c.cwd = cwd;
+        if c.name.is_empty() {
+            c.name = c.command.lines().next().unwrap_or_default().to_string();
+        }
+        if c.id.is_empty() {
+            c.id = crate::store::new_id();
+        }
+        clean.push(c);
+    }
+    store.write(|d| {
+        let r = d.repos.iter_mut().find(|r| r.id == id).ok_or("仓库不存在")?;
+        r.run_configs = clean;
+        Ok(r.clone())
+    })
+}
+
+/// Ask an agent which commands start the project in `path`.
+#[tauri::command]
+pub async fn run_config_generate(app: AppHandle, task_id: String, path: String, agent: Option<String>) -> Result<Vec<RunConfig>> {
+    let (agent, bin, shell) = store(&app).read(|d| {
+        let s = &d.settings;
+        let agent = agent
+            .filter(|a| a == "claude" || a == "codex")
+            .unwrap_or_else(|| if s.default_agent == "codex" { "codex".into() } else { "claude".into() });
+        let bin = if agent == "claude" { s.claude_bin.clone() } else { s.codex_bin.clone() };
+        (agent, bin, s.terminal_shell.clone())
+    });
+    agent::runcmd::generate(agent::runcmd::GenerateInput { task_id, repo: path, agent: &agent, bin: &bin, shell: &shell }).await
+}
+
+#[tauri::command]
+pub fn run_config_cancel(task_id: String) -> bool {
+    agent::oneshot::cancel(&task_id)
 }
 
 // ---------- workspaces ----------
@@ -356,7 +404,7 @@ pub async fn commit_message_generate(
 
 #[tauri::command]
 pub fn commit_message_cancel(task_id: String) -> bool {
-    agent::commitmsg::cancel(&task_id)
+    agent::oneshot::cancel(&task_id)
 }
 
 #[tauri::command]

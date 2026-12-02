@@ -46,6 +46,17 @@ export interface PaneMeta {
   label: string;
   /** Title set by the shell (OSC 0/2), if any. */
   title: string;
+  /** Command typed into the shell once it is ready (a run configuration). */
+  run?: string;
+}
+
+/** What a run configuration needs to start in a terminal. */
+export interface RunSpec {
+  /** Folder to run in. */
+  cwd: string;
+  /** Tab label, e.g. the configuration's name. */
+  label: string;
+  command: string;
 }
 
 export const isMac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
@@ -88,8 +99,14 @@ function pathTo(n: TermNode, id: string): { split: Extract<TermNode, { kind: "sp
 interface TermState {
   scopes: Record<string, ScopeTerms>;
   meta: Record<string, PaneMeta>;
+  /** Bumped when something asks a scope's view to show its terminal. */
+  showReq: Record<string, number>;
 
   newTab: (scope: string, cwd: string, label?: string) => void;
+  /** Open a new tab that runs a command, and show the terminal. */
+  runTab: (scope: string, spec: RunSpec) => void;
+  /** Close the tab running `paneId`'s command and start it again in a new one. */
+  rerun: (paneId: string) => void;
   split: (scope: string, dir: SplitDir) => void;
   closePane: (paneId: string) => void;
   closeTab: (scope: string, tabId: string) => void;
@@ -116,28 +133,49 @@ export const useTerms = create<TermState>((set, get) => {
     const s = get().scopes[scope];
     return s?.tabs.find((t) => t.id === s.active);
   };
-  const addPane = (scope: string, cwd: string, label?: string) => {
+  const addPane = (scope: string, cwd: string, label?: string, run?: string) => {
     const id = uid();
-    set((st) => ({ meta: { ...st.meta, [id]: { scope, cwd, label: label || baseName(cwd), title: "" } } }));
+    set((st) => ({ meta: { ...st.meta, [id]: { scope, cwd, label: label || baseName(cwd), title: "", run } } }));
     focusSoon(id);
     return id;
   };
+  const addTab = (scope: string, pane: string, at?: number) => {
+    const tab: TermTab = { id: uid(), root: { kind: "pane", id: pane }, focus: pane, zoom: null };
+    patchScope(scope, (s) => {
+      const tabs = [...s.tabs];
+      tabs.splice(at ?? tabs.length, 0, tab);
+      return { tabs, active: tab.id };
+    });
+  };
+  const reveal = (scope: string) => set((st) => ({ showReq: { ...st.showReq, [scope]: (st.showReq[scope] ?? 0) + 1 } }));
 
   return {
     scopes: {},
     meta: {},
+    showReq: {},
 
-    newTab: (scope, cwd, label) => {
-      const pane = addPane(scope, cwd, label);
-      const tab: TermTab = { id: uid(), root: { kind: "pane", id: pane }, focus: pane, zoom: null };
-      patchScope(scope, (s) => ({ tabs: [...s.tabs, tab], active: tab.id }));
+    newTab: (scope, cwd, label) => addTab(scope, addPane(scope, cwd, label)),
+
+    runTab: (scope, spec) => {
+      addTab(scope, addPane(scope, spec.cwd, spec.label, spec.command));
+      reveal(scope);
+    },
+
+    rerun: (paneId) => {
+      const m = get().meta[paneId];
+      if (!m?.run) return;
+      const s = get().scopes[m.scope];
+      const at = s?.tabs.findIndex((t) => panesOf(t.root).includes(paneId)) ?? -1;
+      if (at >= 0) get().closeTab(m.scope, s!.tabs[at].id);
+      addTab(m.scope, addPane(m.scope, m.cwd, m.label, m.run), at >= 0 ? at : undefined);
+      reveal(m.scope);
     },
 
     split: (scope, dir) => {
       const tab = activeTab(scope);
       if (!tab) return;
       const from = get().meta[tab.focus];
-      const pane = addPane(scope, from?.cwd ?? "", from?.label);
+      const pane = addPane(scope, from?.cwd ?? "", from?.run ? undefined : from?.label);
       patchTab(scope, tab.id, (t) => ({
         ...t,
         zoom: null,
@@ -274,7 +312,14 @@ export const tabPanes = (t: TermTab) => panesOf(t.root);
 
 export function tabLabel(t: TermTab, meta: Record<string, PaneMeta>): string {
   const m = meta[t.focus];
-  return m ? m.title || m.label : "终端";
+  if (!m) return "终端";
+  // A run tab keeps its configuration's name; the shell title would just echo the command.
+  return m.run ? m.label : m.title || m.label;
+}
+
+/** The run command of a tab (its first pane that has one). */
+export function tabRun(t: TermTab, meta: Record<string, PaneMeta>): string | undefined {
+  return panesOf(t.root).map((p) => meta[p]).find((m) => m?.run)?.run;
 }
 
 export function paneCount(s: ScopeTerms | undefined): number {
@@ -409,6 +454,8 @@ interface PaneRt {
   opened: boolean;
   started: boolean;
   exited: boolean;
+  /** Timer that types the run command once the shell has gone quiet. */
+  runTimer: number;
   wantFocus: boolean;
   frame: number;
 }
@@ -535,7 +582,7 @@ function ensurePane(id: string): PaneRt {
   term.loadAddon(fit);
   const host = document.createElement("div");
   host.className = "term-host";
-  p = { id, term, fit, host, opened: false, started: false, exited: false, wantFocus: false, frame: 0 };
+  p = { id, term, fit, host, opened: false, started: false, exited: false, runTimer: 0, wantFocus: false, frame: 0 };
   const self = p;
   term.attachCustomKeyEventHandler((e) => {
     const scope = useTerms.getState().meta[id]?.scope;
@@ -564,16 +611,36 @@ function start(p: PaneRt) {
   const meta = useTerms.getState().meta[p.id];
   if (!meta) return;
   p.started = true;
+  // A run command is typed once the shell has printed its prompt: after its first
+  // output and a short quiet spell (shells may drop input typed during start-up).
+  let pending = meta.run ? meta.run.replace(/\r\n?/g, "\n").trim() : "";
+  const sendRun = () => {
+    p.runTimer = 0;
+    if (!pending || p.exited) return;
+    const text = pending.split("\n").join("\r") + "\r";
+    pending = "";
+    api.termWrite(p.id, text).catch(() => {});
+  };
+  if (pending) p.runTimer = window.setTimeout(sendRun, RUN_MAX_WAIT);
   const ch = new Channel<TermEvent>();
   ch.onmessage = (ev) => {
-    if (ev.type === "data") p.term.write(ev.data);
-    else onExit(p, ev.code);
+    if (ev.type === "data") {
+      p.term.write(ev.data);
+      if (pending) {
+        clearTimeout(p.runTimer);
+        p.runTimer = window.setTimeout(sendRun, RUN_QUIET);
+      }
+    } else onExit(p, ev.code);
   };
   api.termOpen(p.id, meta.cwd, p.term.cols, p.term.rows, ch).catch((e) => {
     p.exited = true;
     p.term.write(`\x1b[31m${errMsg(e)}\x1b[0m\r\n\x1b[2m按任意键关闭此窗格\x1b[0m`);
   });
 }
+
+/** Quiet time after shell output before a run command is typed, and the longest wait without output. */
+const RUN_QUIET = 300;
+const RUN_MAX_WAIT = 4000;
 
 function onExit(p: PaneRt, code: number | null) {
   if (p.exited || !rt.has(p.id)) return;
@@ -640,6 +707,7 @@ function disposePane(id: string) {
   if (!p) return;
   rt.delete(id);
   if (p.frame) cancelAnimationFrame(p.frame);
+  clearTimeout(p.runTimer);
   if (p.started && !p.exited) api.termClose(id).catch(() => {});
   p.exited = true;
   p.term.dispose();
