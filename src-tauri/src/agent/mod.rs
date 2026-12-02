@@ -7,7 +7,9 @@ pub mod codex;
 pub mod commitmsg;
 pub mod item;
 pub mod models;
+pub mod oneshot;
 pub mod resume;
+pub mod runcmd;
 pub mod skills;
 
 use crate::bail;

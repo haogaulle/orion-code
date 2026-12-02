@@ -9,6 +9,7 @@ import { CreateWorkspaceDialog } from "../components/CreateWorkspaceDialog";
 import { confirmOk } from "../components/Dialogs";
 import { Icon } from "../components/Icon";
 import { OpenWith } from "../components/OpenWith";
+import { RunButton, type RunTarget } from "../components/RunConfigs";
 import { BranchesView } from "./BranchesView";
 import { ChangesView } from "./ChangesView";
 import { FilesView } from "./FilesView";
@@ -82,6 +83,7 @@ export function RepoView({ repo }: { repo: Repo }) {
   const termKey = scopeKey({ kind: "repo", id: repo.id });
   const terms = useTerms((s) => paneCount(s.scopes[termKey]));
   const unsaved = useFiles((s) => dirtyCount(s.scopes[termKey]));
+  const runs: RunTarget[] = [{ repo, base: repo.path }];
 
   const remove = async () => {
     if (!(await confirmOk({ title: "移除仓库", message: `从 Orion Code 中移除「${repo.name}」？\n不会删除磁盘上的文件，但会删除该仓库下的会话记录。`, danger: true, okText: "移除" }))) return;
@@ -109,6 +111,7 @@ export function RepoView({ repo }: { repo: Repo }) {
         </div>
         <div className="view-sub mono ellipsis" title={repo.path}>{repo.path}{repo.originUrl ? `  ·  ${repo.originUrl}` : ""}</div>
         <div className="view-actions">
+          <RunButton termKey={termKey} targets={runs} />
           <OpenWith path={repo.path} />
           <button className="btn sm" onClick={() => setWsDialog(true)}><Icon name="workspace" size={14} /> 创建工作区</button>
           <button className="icon-btn" onClick={(e) => openMenu(e, [{ label: "移除仓库", danger: true, onClick: remove }])}><Icon name="more" size={16} /></button>
@@ -129,7 +132,7 @@ export function RepoView({ repo }: { repo: Repo }) {
               {tab === "files" && <FilesView scope={{ kind: "repo", id: repo.id }} root={repo.path} rootName={repo.name} onTerminal={openTerminal} />}
               {tab === "history" && <BranchesView path={repo.path} />}
               {tab === "changes" && <ChangesView scope={{ kind: "repo", id: repo.id }} />}
-              {tab === "terminal" && <TerminalPanel scope={termKey} places={[{ path: repo.path, label: repo.name }]} />}
+              {tab === "terminal" && <TerminalPanel scope={termKey} places={[{ path: repo.path, label: repo.name }]} runs={runs} />}
             </>
           );
         }}

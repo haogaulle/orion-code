@@ -25,6 +25,22 @@ pub struct Repo {
     #[serde(default)]
     pub origin_url: Option<String>,
     pub added_at: i64,
+    /// Commands that start the project. Worktrees and workspaces of this repository
+    /// use them too, each run in its own copy of the repository.
+    #[serde(default)]
+    pub run_configs: Vec<RunConfig>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunConfig {
+    pub id: String,
+    pub name: String,
+    /// Typed into a new terminal; several lines run one after another.
+    pub command: String,
+    /// Folder relative to the repository root ("" for the root).
+    #[serde(default)]
+    pub cwd: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -7,6 +7,17 @@ export interface Repo {
   path: string;
   originUrl?: string | null;
   addedAt: number;
+  /** Commands that start the project; worktrees and workspaces of the repo use them too. */
+  runConfigs: RunConfig[];
+}
+
+export interface RunConfig {
+  id: string;
+  name: string;
+  /** Typed into a new terminal; several lines run one after another. */
+  command: string;
+  /** Folder relative to the repository root ("" for the root). */
+  cwd: string;
 }
 
 export interface WorkspaceItem {

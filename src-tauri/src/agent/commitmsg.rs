@@ -1,17 +1,10 @@
 //! Generate a commit message for a repository's working-tree changes by
 //! running the user's chosen agent CLI once, read-only, with no session.
 
-use super::item::{Out, Parser};
-use super::{claude, codex};
 use crate::bail;
 use crate::error::Result;
 use crate::git::git;
-use parking_lot::Mutex;
-use std::collections::HashMap;
 use std::path::Path;
-use std::sync::OnceLock;
-use std::time::Duration;
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
 /// Used when the user's system prompt in Settings is empty.
 pub const DEFAULT_PROMPT: &str = "\
@@ -29,17 +22,6 @@ Reply with the commit message only: no explanations, no quotes, no Markdown code
 const MAX_DIFF: usize = 60_000;
 /// Per untracked file.
 const MAX_NEW_FILE: usize = 6_000;
-const TIMEOUT: Duration = Duration::from_secs(300);
-
-fn cancels() -> &'static Mutex<HashMap<String, tokio::sync::oneshot::Sender<()>>> {
-    static C: OnceLock<Mutex<HashMap<String, tokio::sync::oneshot::Sender<()>>>> = OnceLock::new();
-    C.get_or_init(Default::default)
-}
-
-/// Stop a running generation. Returns whether one was running.
-pub fn cancel(task_id: &str) -> bool {
-    cancels().lock().remove(task_id).map(|tx| tx.send(()).is_ok()).unwrap_or(false)
-}
 
 fn push_clipped(out: &mut String, text: &str, budget: usize) -> bool {
     let room = budget.saturating_sub(out.len());
@@ -165,114 +147,17 @@ pub async fn generate(input: GenerateInput<'_>) -> Result<String> {
     let files = input.files.clone();
     let context = crate::error::blocking(move || collect_context(Path::new(&repo), files.as_deref())).await?;
     let prompt = build_prompt(input.system_prompt, &context);
-    let model = input.model.filter(|m| !m.trim().is_empty());
-
-    let mut cmd = crate::proc::tokio_command(input.bin);
-    cmd.current_dir(&input.repo);
-    cmd.env_remove("CLAUDECODE").env_remove("CLAUDE_CODE_ENTRYPOINT");
-    let mut parser: Box<dyn Parser> = if input.agent == "claude" {
-        cmd.args(["-p", "--output-format", "stream-json", "--verbose", "--permission-mode", "plan"]);
-        if let Some(m) = &model {
-            cmd.args(["--model", m]);
-        }
-        Box::new(claude::ClaudeParser::new(input.repo.clone()))
-    } else {
-        cmd.args(["exec", "--skip-git-repo-check", "--json", "-c", "sandbox_mode=\"read-only\"", "-c", "approval_policy=\"never\""]);
-        if let Some(m) = &model {
-            cmd.args(["-m", m]);
-        }
-        cmd.arg("-");
-        Box::new(codex::CodexParser::new(input.repo.clone()))
-    };
-    cmd.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).kill_on_drop(true);
-    let name = if input.agent == "claude" { "Claude Code" } else { "Codex" };
-    let mut child = cmd.spawn().map_err(|e| format!("启动 {name} 失败（{}）: {e}", input.bin))?;
-    if let Some(mut stdin) = child.stdin.take() {
-        tokio::spawn(async move {
-            let _ = stdin.write_all(prompt.as_bytes()).await;
-            let _ = stdin.shutdown().await;
-        });
-    }
-    let mut stderr = child.stderr.take().unwrap();
-    let stderr_task = tokio::spawn(async move {
-        let mut buf = Vec::new();
-        let _ = stderr.read_to_end(&mut buf).await;
-        String::from_utf8_lossy(&buf).into_owned()
-    });
-
-    let (tx, mut rx) = tokio::sync::oneshot::channel();
-    cancels().lock().insert(input.task_id.clone(), tx);
-    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
-    // Assistant texts in order, upserted by item id; the last one is the answer.
-    let mut texts: Vec<(String, String)> = Vec::new();
-    let mut errors: Vec<String> = Vec::new();
-    let mut collect = |outs: Vec<Out>| {
-        for o in outs {
-            if let Out::Item(item) = o {
-                match item.kind.as_str() {
-                    "assistant" => {
-                        let t = item.text.unwrap_or_default();
-                        match texts.iter_mut().find(|(id, _)| *id == item.id) {
-                            Some(e) => e.1 = t,
-                            None => texts.push((item.id, t)),
-                        }
-                    }
-                    "notice" if item.level.as_deref() == Some("error") => errors.extend(item.text),
-                    _ => {}
-                }
-            }
-        }
-    };
-    let deadline = tokio::time::sleep(TIMEOUT);
-    tokio::pin!(deadline);
-    let mut stopped: Option<&str> = None;
-    loop {
-        tokio::select! {
-            line = lines.next_line() => match line {
-                Ok(Some(l)) => {
-                    let l = l.trim();
-                    if !l.is_empty() {
-                        collect(parser.feed(l));
-                    }
-                }
-                _ => break,
-            },
-            _ = &mut rx => {
-                stopped = Some("已取消");
-                break;
-            }
-            _ = &mut deadline => {
-                stopped = Some("生成超时");
-                break;
-            }
-        }
-    }
-    if stopped.is_some() {
-        let _ = child.start_kill();
-    }
-    let status = child.wait().await;
-    cancels().lock().remove(&input.task_id);
-    let stderr = stderr_task.await.unwrap_or_default();
-    if let Some(why) = stopped {
-        bail!("{why}");
-    }
-
-    let answer = texts.iter().rev().map(|(_, t)| clean(t)).find(|t| !t.is_empty());
-    match answer {
-        Some(a) => Ok(a),
-        None => {
-            let detail = errors.last().cloned().filter(|e| !e.trim().is_empty()).unwrap_or_else(|| {
-                let tail: String = stderr.trim().chars().rev().take(2000).collect::<Vec<_>>().into_iter().rev().collect();
-                if tail.is_empty() {
-                    let code = status.ok().and_then(|s| s.code()).map(|c| c.to_string()).unwrap_or_else(|| "?".into());
-                    format!("没有返回内容 (exit {code})")
-                } else {
-                    tail
-                }
-            });
-            bail!("{name} 生成提交信息失败: {detail}")
-        }
-    }
+    let answer = super::oneshot::run(super::oneshot::OneShot {
+        task_id: &input.task_id,
+        cwd: &input.repo,
+        agent: input.agent,
+        bin: input.bin,
+        model: input.model,
+        prompt,
+        what: "生成提交信息",
+    })
+    .await?;
+    Ok(clean(&answer))
 }
 
 #[cfg(test)]

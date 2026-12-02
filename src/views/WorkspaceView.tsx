@@ -10,6 +10,7 @@ import { confirmDialog, promptDialog } from "../components/Dialogs";
 import { Icon } from "../components/Icon";
 import { relTo } from "../lib/util";
 import { OpenWith } from "../components/OpenWith";
+import { RunButton, type RunTarget } from "../components/RunConfigs";
 import { BranchesView } from "./BranchesView";
 import { ChangesView } from "./ChangesView";
 import { FilesView } from "./FilesView";
@@ -73,6 +74,12 @@ export function WorkspaceView({ ws }: { ws: Workspace }) {
   const termKey = scopeKey({ kind: "workspace", id: ws.id });
   const terms = useTerms((s) => paneCount(s.scopes[termKey]));
   const unsaved = useFiles((s) => dirtyCount(s.scopes[termKey]));
+  const repos = useStore((s) => s.repos);
+  // Each repository's run configurations run in its worktree inside the workspace.
+  const runs: RunTarget[] = ws.items.flatMap((i) => {
+    const repo = repos.find((r) => r.id === i.repoId);
+    return repo ? [{ repo, base: i.path, label: i.name }] : [];
+  });
   useEffect(() => {
     if (!ws.items.some((i) => i.path === treePath)) setTreePath(ws.items[0]?.path ?? "");
   }, [ws, treePath]);
@@ -109,6 +116,7 @@ export function WorkspaceView({ ws }: { ws: Workspace }) {
         </div>
         <div className="view-sub mono ellipsis" title={ws.path}>{ws.path}</div>
         <div className="view-actions">
+          <RunButton termKey={termKey} targets={runs} />
           <OpenWith path={ws.path} workspaceId={ws.id} />
           <button className="btn sm" onClick={() => setAddDialog(true)}><Icon name="plus" size={14} /> 添加仓库</button>
           <button className="icon-btn" onClick={(e) => openMenu(e, [
@@ -155,6 +163,7 @@ export function WorkspaceView({ ws }: { ws: Workspace }) {
                 <TerminalPanel
                   scope={termKey}
                   places={[{ path: ws.path, label: ws.name }, ...ws.items.map((i) => ({ path: i.path, label: i.name }))]}
+                  runs={runs}
                 />
               )}
             </>
