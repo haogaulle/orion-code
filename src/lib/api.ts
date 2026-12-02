@@ -7,6 +7,7 @@ export const api = {
   agentsCheck: () => invoke<T.AgentStatus[]>("agents_check"),
   agentModels: (agent: T.AgentKind, refresh = false) => invoke<T.ModelList>("agent_models", { agent, refresh }),
   agentDefaultModel: (agent: T.AgentKind) => invoke<string | null>("agent_default_model", { agent }),
+  agentDefaultEffort: (agent: T.AgentKind) => invoke<string | null>("agent_default_effort", { agent }),
 
   repoAddLocal: (path: string, init = false) => invoke<T.Repo>("repo_add_local", { path, init }),
   repoClone: (taskId: string, url: string, parent?: string, name?: string) =>
@@ -63,8 +64,15 @@ export const api = {
   sessionStop: (id: string) => invoke<boolean>("session_stop", { id }),
   sessionDelete: (id: string) => invoke<void>("session_delete", { id }),
   sessionMarkRead: (id: string) => invoke<T.SessionMeta>("session_mark_read", { id }),
-  sessionPatch: (id: string, patch: { title?: string; model?: string; access?: T.Access }) =>
-    invoke<T.SessionMeta>("session_patch", { id, title: patch.title ?? null, model: patch.model ?? null, access: patch.access ?? null }),
+  /** `effort: ""` clears it (CLI default). */
+  sessionPatch: (id: string, patch: { title?: string; model?: string; effort?: string; access?: T.Access }) =>
+    invoke<T.SessionMeta>("session_patch", {
+      id,
+      title: patch.title ?? null,
+      model: patch.model ?? null,
+      effort: patch.effort ?? null,
+      access: patch.access ?? null,
+    }),
   /** `files`: describe only these paths; all changes when omitted. */
   commitMessageGenerate: (taskId: string, path: string, agent?: T.AgentKind, model?: string, files?: string[]) =>
     invoke<string>("commit_message_generate", { taskId, path, agent: agent ?? null, model: model ?? null, files: files ?? null }),

@@ -44,6 +44,8 @@ pub struct CreateSession {
     pub agent: String,
     pub title: Option<String>,
     pub model: Option<String>,
+    #[serde(default)]
+    pub effort: Option<String>,
     pub access: Option<String>,
 }
 
@@ -129,6 +131,19 @@ fn snapshot_diff(before: &Fingerprint, after: &Fingerprint) -> Vec<(String, Stri
     out
 }
 
+/// Reasoning effort levels each CLI accepts: Claude Code `--effort`,
+/// Codex `model_reasoning_effort`. Not every model supports every level.
+pub const EFFORTS: &[(&str, &[&str])] = &[
+    ("claude", &["low", "medium", "high", "xhigh", "max"]),
+    ("codex", &["minimal", "low", "medium", "high", "xhigh"]),
+];
+
+/// `effort` normalized, if the agent's CLI accepts it.
+pub fn valid_effort(agent: &str, effort: &str) -> Option<String> {
+    let e = effort.trim().to_ascii_lowercase();
+    EFFORTS.iter().find(|(a, _)| *a == agent).and_then(|(_, l)| l.contains(&e.as_str()).then_some(e))
+}
+
 pub fn create(store: &Store, input: CreateSession) -> Result<SessionMeta> {
     if input.agent != "claude" && input.agent != "codex" {
         bail!("不支持的 Agent: {}", input.agent);
@@ -140,6 +155,7 @@ pub fn create(store: &Store, input: CreateSession) -> Result<SessionMeta> {
         s => s,
     };
     let now = now_ms();
+    let effort = input.effort.and_then(|e| valid_effort(&input.agent, &e));
     let meta = SessionMeta {
         id: new_id(),
         title: input.title.filter(|t| !t.trim().is_empty()).unwrap_or_else(|| "新会话".into()),
@@ -149,6 +165,7 @@ pub fn create(store: &Store, input: CreateSession) -> Result<SessionMeta> {
         agent_session_id: None,
         model: input.model.filter(|m| !m.trim().is_empty()),
         active_model: None,
+        effort,
         access: input.access.unwrap_or_else(|| store.read(|d| d.settings.default_access.clone())),
         created_at: now,
         updated_at: now,
@@ -203,6 +220,7 @@ fn build_command(meta: &SessionMeta, bin: &str, extras: &TurnExtras) -> (tokio::
     // Avoid nested-session detection if the app itself was launched from an agent.
     cmd.env_remove("CLAUDECODE").env_remove("CLAUDE_CODE_ENTRYPOINT");
     let model = meta.model.as_deref().filter(|m| !m.is_empty());
+    let effort = meta.effort.as_deref().and_then(|e| valid_effort(&meta.agent, e));
     if meta.agent == "claude" {
         let mode = match meta.access.as_str() {
             "readonly" => "plan",
@@ -215,6 +233,9 @@ fn build_command(meta: &SessionMeta, bin: &str, extras: &TurnExtras) -> (tokio::
         }
         if let Some(m) = model {
             cmd.args(["--model", m]);
+        }
+        if let Some(e) = &effort {
+            cmd.args(["--effort", e]);
         }
         if let Some(id) = &meta.agent_session_id {
             cmd.args(["--resume", id]);
@@ -246,6 +267,9 @@ fn build_command(meta: &SessionMeta, bin: &str, extras: &TurnExtras) -> (tokio::
         }
         if let Some(m) = model {
             cmd.args(["-m", m]);
+        }
+        if let Some(e) = &effort {
+            cmd.arg("-c").arg(format!("model_reasoning_effort=\"{e}\""));
         }
         cmd.arg("-");
         (cmd, true)
@@ -514,6 +538,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn validates_effort_per_agent() {
+        assert_eq!(valid_effort("claude", " High ").as_deref(), Some("high"));
+        assert_eq!(valid_effort("claude", "max").as_deref(), Some("max"));
+        assert_eq!(valid_effort("codex", "max"), None);
+        assert_eq!(valid_effort("codex", "minimal").as_deref(), Some("minimal"));
+        assert_eq!(valid_effort("claude", ""), None);
+    }
+
+    #[test]
     fn reads_top_level_toml_model() {
         let t = "# c\nmodel = \"gpt-5-codex\"\n[profiles.x]\nmodel = \"o3\"\n";
         assert_eq!(toml_top_level_string(t, "model").as_deref(), Some("gpt-5-codex"));
@@ -567,7 +600,14 @@ pub fn delete(store: &Store, agents: &Agents, id: &str) -> Result<()> {
     Ok(())
 }
 
-pub fn patch(store: &Store, id: &str, title: Option<String>, model: Option<String>, access: Option<String>) -> Result<SessionMeta> {
+/// `effort`: `Some("")` clears it (CLI default).
+pub fn patch(store: &Store, id: &str, title: Option<String>, model: Option<String>, effort: Option<String>, access: Option<String>) -> Result<SessionMeta> {
+    if let Some(e) = effort.as_deref().filter(|e| !e.trim().is_empty()) {
+        let agent = store.read(|d| d.sessions.iter().find(|s| s.id == id).map(|s| s.agent.clone())).ok_or("会话不存在")?;
+        if valid_effort(&agent, e).is_none() {
+            bail!("{agent} 不支持思考强度: {e}");
+        }
+    }
     update_meta(store, id, |m| {
         if let Some(t) = title.filter(|t| !t.trim().is_empty()) {
             m.title = t.trim().to_string();
@@ -580,10 +620,28 @@ pub fn patch(store: &Store, id: &str, title: Option<String>, model: Option<Strin
             }
             m.model = model;
         }
+        if let Some(e) = effort {
+            m.effort = valid_effort(&m.agent, &e);
+        }
         if let Some(a) = access {
             m.access = a;
         }
     })
+}
+
+/// The reasoning effort each CLI uses when none is passed, read from its own config.
+pub fn default_effort(agent: &str) -> Option<String> {
+    let home = dirs::home_dir()?;
+    let raw = if agent == "claude" {
+        let text = std::fs::read_to_string(home.join(".claude").join("settings.json")).ok()?;
+        let v: serde_json::Value = serde_json::from_str(&text).ok()?;
+        v.get("effortLevel").and_then(|m| m.as_str()).map(String::from)?
+    } else {
+        let dir = std::env::var_os("CODEX_HOME").map(std::path::PathBuf::from).unwrap_or_else(|| home.join(".codex"));
+        let text = std::fs::read_to_string(dir.join("config.toml")).ok()?;
+        toml_top_level_string(&text, "model_reasoning_effort")?
+    };
+    valid_effort(agent, &raw)
 }
 
 /// The model each CLI uses when none is passed, read from its own config.
