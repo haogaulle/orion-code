@@ -1,9 +1,36 @@
-import { ReactNode, memo } from "react";
+import { MouseEvent, ReactNode, createContext, memo, useContext } from "react";
+import { api } from "../lib/api";
+import { classifyHref, type LinkTarget } from "../lib/links";
+import { useStore } from "../lib/store";
+import { errMsg } from "../lib/util";
+
+/** Opens code-location links; supplied by the view that knows the session's folder. */
+export const FileLinkContext = createContext<((t: Extract<LinkTarget, { kind: "file" }>) => void) | null>(null);
+
+/** Link target: `<...>` or text with at most one level of balanced parentheses. */
+const HREF = String.raw`(?:<[^>\n]+>|(?:[^()\n]|\([^()\n]*\))+)`;
+const LINK = new RegExp(String.raw`^\[([^\]]+)\]\((${HREF})\)$`);
+
+function Link({ href, children }: { href: string; children: ReactNode }) {
+  const onFile = useContext(FileLinkContext);
+  const target = classifyHref(href);
+  const onClick = (e: MouseEvent) => {
+    // Never let the webview navigate or try to open a window.
+    e.preventDefault();
+    if (target.kind === "web") api.openUrl(target.url).catch((err) => useStore.getState().toast(`打开链接失败：${errMsg(err)}`, "error"));
+    else if (target.kind === "file") {
+      if (onFile) onFile(target);
+      else useStore.getState().toast("无法在此处打开文件链接", "error");
+    }
+  };
+  const title = target.kind === "file" ? target.path + (target.line ? `:${target.line}${target.endLine ? `-${target.endLine}` : ""}` : "") : href;
+  return <a href={href} title={title} onClick={onClick} className={target.kind === "none" ? "md-link-dead" : undefined}>{children}</a>;
+}
 
 /** Small, dependency-free markdown renderer for agent replies. */
 function inline(text: string, key: string): ReactNode[] {
   const out: ReactNode[] = [];
-  const re = /(`[^`]+`)|(\*\*[^*]+\*\*)|(\[[^\]]+\]\([^)]+\))|(\*[^*\s][^*]*\*)/g;
+  const re = new RegExp(String.raw`(\`[^\`]+\`)|(\*\*[^*]+\*\*)|(\[[^\]]+\]\(${HREF}\))|(\*[^*\s][^*]*\*)`, "g");
   let last = 0;
   let m: RegExpExecArray | null;
   let i = 0;
@@ -14,8 +41,8 @@ function inline(text: string, key: string): ReactNode[] {
     if (t.startsWith("`")) out.push(<code key={k}>{t.slice(1, -1)}</code>);
     else if (t.startsWith("**")) out.push(<b key={k}>{t.slice(2, -2)}</b>);
     else if (t.startsWith("[")) {
-      const mm = /\[([^\]]+)\]\(([^)]+)\)/.exec(t)!;
-      out.push(<a key={k} href={mm[2]} target="_blank" rel="noreferrer">{mm[1]}</a>);
+      const mm = LINK.exec(t)!;
+      out.push(<Link key={k} href={mm[2]}>{inline(mm[1], k)}</Link>);
     } else out.push(<i key={k}>{t.slice(1, -1)}</i>);
     last = m.index + t.length;
   }

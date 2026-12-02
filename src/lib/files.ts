@@ -26,6 +26,15 @@ export interface OpenFile {
   saving?: boolean;
   /** Bumped when the content is replaced from disk, so the editor remounts. */
   version: number;
+  /** Bumped to ask the editor to jump to `Buffer.reveal`. */
+  reveal?: number;
+}
+
+/** Lines (1-based) to select and scroll into view. */
+export interface RevealTarget {
+  line: number;
+  endLine?: number;
+  col?: number;
 }
 
 export interface ScopeFiles {
@@ -51,11 +60,15 @@ export interface Buffer {
   cursor?: number;
   /** Name of the language loaded into `state`. */
   lang?: string;
+  /** Pending jump, consumed by the editor. */
+  reveal?: RevealTarget;
   onDirty?: (dirty: boolean) => void;
   onCursor?: (line: number, col: number, selected: number) => void;
 }
 
 const buffers = new Map<string, Buffer>();
+/** Jumps asked for while the file was still loading. */
+const pendingReveal = new Map<string, RevealTarget>();
 const bkey = (key: string, rel: string) => `${key}\u0000${rel}`;
 export const getBuffer = (key: string, rel: string) => buffers.get(bkey(key, rel));
 
@@ -80,7 +93,7 @@ function loadPersisted(key: string): Persisted | null {
 interface FilesState {
   scopes: Record<string, ScopeFiles>;
   ensure: (key: string, root: string) => ScopeFiles;
-  openFile: (key: string, root: string, rel: string, opts?: { pin?: boolean; show?: boolean }) => void;
+  openFile: (key: string, root: string, rel: string, opts?: { pin?: boolean; show?: boolean; reveal?: RevealTarget }) => void;
   activate: (key: string, rel: string) => void;
   pin: (key: string, rel: string) => void;
   closeFile: (key: string, rel: string) => void;
@@ -124,6 +137,13 @@ export const useFiles = create<FilesState>((set, get) => {
           buf.cursor = Math.min(old.state.selection.main.head, buf.saved.length);
           buf.scroll = old.scroll;
         }
+        const pend = pendingReveal.get(bkey(key, rel));
+        if (pend) {
+          pendingReveal.delete(bkey(key, rel));
+          buf.reveal = pend;
+          buf.scroll = undefined;
+          p.reveal = (file(key, rel)?.reveal ?? 0) + 1;
+        }
         buffers.set(bkey(key, rel), buf);
         p.eol = text.includes("\r\n") ? "\r\n" : "\n";
       }
@@ -161,13 +181,21 @@ export const useFiles = create<FilesState>((set, get) => {
       const showReq = s.showReq + (opts.show ? 1 : 0);
       const ex = s.open.find((f) => f.rel === rel);
       if (ex) {
+        let reveal = ex.reveal;
+        const buf = buffers.get(bkey(key, rel));
+        if (opts.reveal && ex.status === "ready" && buf) {
+          buf.reveal = opts.reveal;
+          reveal = (reveal ?? 0) + 1;
+        } else if (opts.reveal) pendingReveal.set(bkey(key, rel), opts.reveal);
         patchScope(key, (s) => ({
           active: rel,
           showReq,
-          open: opts.pin && ex.preview ? s.open.map((f) => (f.rel === rel ? { ...f, preview: false } : f)) : s.open,
+          open: s.open.map((f) => (f.rel === rel ? { ...f, reveal, preview: opts.pin ? false : f.preview } : f)),
         }));
+        if (ex.status === "error") load(key, rel);
         return;
       }
+      if (opts.reveal) pendingReveal.set(bkey(key, rel), opts.reveal);
       const nf = newFile(rel, !opts.pin);
       let open = [...s.open];
       // A clean preview tab is reused for the next file, as in VS Code.
@@ -188,6 +216,7 @@ export const useFiles = create<FilesState>((set, get) => {
 
     closeFile: (key, rel) => {
       buffers.delete(bkey(key, rel));
+      pendingReveal.delete(bkey(key, rel));
       patchScope(key, (s) => {
         const i = s.open.findIndex((f) => f.rel === rel);
         const open = s.open.filter((f) => f.rel !== rel);

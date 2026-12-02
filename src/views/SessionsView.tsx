@@ -7,6 +7,8 @@ import { openMenu } from "../components/ContextMenu";
 import { confirmOk, promptDialog } from "../components/Dialogs";
 import { Icon } from "../components/Icon";
 import { ChangesPanel } from "./ChangesPanel";
+import { FilePreview } from "./FilePreview";
+import { usePreview } from "../lib/preview";
 import { ChatView } from "./ChatView";
 
 export function SessionsView({ scope }: { scope: Scope }) {
@@ -15,6 +17,11 @@ export function SessionsView({ scope }: { scope: Scope }) {
   const active = useStore((s) => s.activeSession[scopeKey(scope)]);
   const setActive = useStore((s) => s.setActiveSession);
   const [showPanel, setShowPanel] = useState(true);
+  const preview = usePreview((s) => s.byScope[scopeKey(scope)]);
+  // Opening a file shows the side panel even if it was hidden.
+  useEffect(() => {
+    if (preview) setShowPanel(true);
+  }, [preview?.n]); // eslint-disable-line react-hooks/exhaustive-deps
   /** Multi-select: in select mode a plain click toggles; Ctrl/⌘-click and Shift-click work anytime. */
   const [selectMode, setSelectMode] = useState(false);
   const [picked, setPicked] = useState<Set<string>>(new Set());
@@ -166,7 +173,7 @@ export function SessionsView({ scope }: { scope: Scope }) {
   };
 
   return (
-    <div className={`sessions ${showPanel ? "" : "no-panel"}`}>
+    <div className={`sessions ${showPanel ? (preview ? "previewing" : "") : "no-panel"}`}>
       <div className="session-list">
         <div className="session-new">
           <button className="btn primary grow" onClick={() => create(settings?.defaultAgent ?? "claude")}>
@@ -273,12 +280,12 @@ export function SessionsView({ scope }: { scope: Scope }) {
             </div>
           </div>
         )}
-        <button className="panel-toggle" title={showPanel ? "隐藏改动面板" : "显示改动面板"} onClick={() => setShowPanel(!showPanel)}>
+        <button className="panel-toggle" title={showPanel ? "隐藏侧边栏" : "显示侧边栏"} onClick={() => setShowPanel(!showPanel)}>
           <Icon name="chevron" size={14} className={showPanel ? "" : "flip"} />
         </button>
       </div>
 
-      {showPanel && <ChangesPanel scope={scope} session={current} />}
+      {showPanel && (preview ? <FilePreview key={preview.path} scope={scope} target={preview} /> : <ChangesPanel scope={scope} session={current} />)}
     </div>
   );
 }

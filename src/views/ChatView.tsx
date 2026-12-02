@@ -2,8 +2,11 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { api } from "../lib/api";
-import { run, useStore } from "../lib/store";
+import { run, scopeKey, useStore } from "../lib/store";
 import { errMsg, uid } from "../lib/util";
+import { usePreview } from "../lib/preview";
+import { resolvePath, type LinkTarget } from "../lib/links";
+import { FileLinkContext } from "../components/Markdown";
 import type { Access, AgentKind, Attachment, ModelList, SessionMeta, Skill } from "../lib/types";
 import { AttachmentChip } from "../components/Attachments";
 import { SCOPE_LABEL, SkillMenu, filterSkills } from "../components/SkillMenu";
@@ -112,6 +115,11 @@ function useCliDefaultModel(agent: AgentKind) {
   return model;
 }
 
+/** Show a code location from an agent reply read-only in the side panel. */
+function openFileLink(session: SessionMeta, t: Extract<LinkTarget, { kind: "file" }>) {
+  usePreview.getState().open(scopeKey(session.scope), { path: resolvePath(session.cwd, t.path), line: t.line, endLine: t.endLine, col: t.col });
+}
+
 export function ChatView({ session }: { session: SessionMeta }) {
   const items = useStore((s) => s.transcripts[session.id]) ?? EMPTY;
   const loadTranscript = useStore((s) => s.loadTranscript);
@@ -122,6 +130,10 @@ export function ChatView({ session }: { session: SessionMeta }) {
   const stick = useRef(true);
   const running = session.status === "running";
   const motion = useMotion();
+  // Stable, so links in memoised messages don't re-render on every keystroke.
+  const sessionRef = useRef(session);
+  sessionRef.current = session;
+  const onFileLink = useCallback((t: Extract<LinkTarget, { kind: "file" }>) => openFileLink(sessionRef.current, t), []);
 
   // Items already in the transcript when it was opened don't replay their entrance effects.
   const base = useRef({ sid: "", n: 0, loaded: false });
@@ -391,6 +403,7 @@ export function ChatView({ session }: { session: SessionMeta }) {
             <div className="muted">会话会通过本地 CLI 运行，修改的文件会显示在右侧。</div>
           </div>
         )}
+        <FileLinkContext.Provider value={onFileLink}>
         {items.map((it, i) => (
           <ChatItemView
             key={it.id}
@@ -401,6 +414,7 @@ export function ChatView({ session }: { session: SessionMeta }) {
             summary={summaries[it.id]}
           />
         ))}
+        </FileLinkContext.Provider>
         {running &&
           (motion.shimmer ? (
             <LiveStatus text={liveStatus(items)} since={since} />
