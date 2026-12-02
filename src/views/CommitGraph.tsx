@@ -84,7 +84,7 @@ export const CommitGraph = forwardRef<CommitGraphHandle, {
         <GraphCell c={c} width={width} isHead={c.hash === head} />
         <div className="commit-msg">
           {c.refs.map((r) => (
-            <span key={r.kind + r.name} className={`ref ref-${r.kind}`} style={r.kind === "local" || r.kind === "head" ? { borderColor: graphColor(c.graph.color) } : undefined}>
+            <span key={r.kind + r.name} title={r.name} className={`ref ref-${r.kind}`} style={r.kind === "local" || r.kind === "head" ? { borderColor: graphColor(c.graph.color) } : undefined}>
               {r.name}
             </span>
           ))}
