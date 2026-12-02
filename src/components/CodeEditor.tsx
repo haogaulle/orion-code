@@ -117,12 +117,14 @@ function extensions(buf: Buffer, wrap: boolean): Extension[] {
   ];
 }
 
-export function CodeEditor({ buf, name, wrap, autoFocus, onDirty, onCursor }: {
+export function CodeEditor({ buf, name, wrap, autoFocus, reveal, onDirty, onCursor }: {
   buf: Buffer;
   /** File name, used to pick the language. */
   name: string;
   wrap: boolean;
   autoFocus?: boolean;
+  /** Changes when `buf.reveal` holds a new location to jump to. */
+  reveal?: number;
   onDirty: (dirty: boolean) => void;
   onCursor: (line: number, col: number, selected: number) => void;
 }) {
@@ -171,6 +173,25 @@ export function CodeEditor({ buf, name, wrap, autoFocus, onDirty, onCursor }: {
     // The buffer object is replaced when the file is reloaded; `name` changes on rename.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [buf]);
+
+  // Jump to a location asked for by a link (runs after the mount effect above).
+  useEffect(() => {
+    const v = view.current;
+    const target = buf.reveal;
+    if (!v || !target) return;
+    buf.reveal = undefined;
+    // Next frame: after the mount effect's scroll restore and once the view is laid out.
+    const id = requestAnimationFrame(() => {
+      const doc = v.state.doc;
+      const from = doc.line(Math.min(Math.max(target.line, 1), doc.lines));
+      const to = target.endLine ? doc.line(Math.min(Math.max(target.endLine, from.number), doc.lines)) : from;
+      const anchor = target.col && !target.endLine ? Math.min(from.from + target.col - 1, from.to) : from.from;
+      const head = target.endLine ? to.to : anchor;
+      v.dispatch({ selection: { anchor, head }, effects: EditorView.scrollIntoView(anchor, { y: "center" }) });
+      v.focus();
+    });
+    return () => cancelAnimationFrame(id);
+  }, [buf, reveal]);
 
   useEffect(() => {
     view.current?.dispatch({ effects: wrapComp.reconfigure(wrap ? EditorView.lineWrapping : []) });

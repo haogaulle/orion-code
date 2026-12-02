@@ -28,3 +28,29 @@ pub fn open_with(opener: &Opener, path: &str) -> Result<()> {
     cmd.spawn()?;
     Ok(())
 }
+
+/// Open a web link in the default browser (or mail client). Only http(s) and
+/// mailto are allowed, so a link in an agent reply can never launch a program.
+pub fn open_url(url: &str) -> Result<()> {
+    let lower = url.to_ascii_lowercase();
+    if !(lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("mailto:")) {
+        bail!("不支持的链接：{}", url);
+    }
+    if url.chars().any(|c| c.is_control()) {
+        bail!("链接包含非法字符");
+    }
+    let mut cmd = if cfg!(windows) {
+        // Hands the URL to the registered protocol handler without going through cmd.exe,
+        // so `&` and friends in query strings need no escaping.
+        let mut c = crate::proc::command("rundll32");
+        c.arg("url.dll,FileProtocolHandler").arg(url);
+        c
+    } else {
+        let mut c = crate::proc::command(if cfg!(target_os = "macos") { "open" } else { "xdg-open" });
+        c.arg(url);
+        c
+    };
+    cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    cmd.spawn()?;
+    Ok(())
+}

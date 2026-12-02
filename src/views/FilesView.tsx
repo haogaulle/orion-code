@@ -601,7 +601,7 @@ function EditorPane({ scopeKey: key, root, file, wrap, setWrap }: {
             <img src={file.dataUrl ?? ""} alt={file.rel} />
           </div>
         ) : file.kind === "text" && buf ? (
-          <CodeEditor key={`${buf.id}:${file.version}`} buf={buf} name={baseName(file.rel)} wrap={wrap} autoFocus={!file.preview} onDirty={onDirty} onCursor={onCursor} />
+          <CodeEditor key={`${buf.id}:${file.version}`} buf={buf} name={baseName(file.rel)} wrap={wrap} autoFocus={!file.preview} reveal={file.reveal} onDirty={onDirty} onCursor={onCursor} />
         ) : (
           <div className="empty editor-empty">
             <Icon name="file" size={32} />

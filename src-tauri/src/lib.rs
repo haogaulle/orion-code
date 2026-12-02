@@ -47,6 +47,7 @@ pub fn run() {
             commands::worktree_add,
             commands::worktree_action,
             commands::open_path,
+            commands::open_url,
             commands::git_branches,
             commands::git_log,
             commands::git_commit_detail,

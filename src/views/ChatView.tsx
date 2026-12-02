@@ -2,8 +2,11 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { api } from "../lib/api";
-import { run, useStore } from "../lib/store";
-import { errMsg, uid } from "../lib/util";
+import { run, scopeKey, useStore } from "../lib/store";
+import { errMsg, relTo, uid } from "../lib/util";
+import { scopeRoot, useFiles } from "../lib/files";
+import { resolvePath, type LinkTarget } from "../lib/links";
+import { FileLinkContext } from "../components/Markdown";
 import type { Access, AgentKind, Attachment, ModelList, SessionMeta, Skill } from "../lib/types";
 import { AttachmentChip } from "../components/Attachments";
 import { SCOPE_LABEL, SkillMenu, filterSkills } from "../components/SkillMenu";
@@ -112,6 +115,28 @@ function useCliDefaultModel(agent: AgentKind) {
   return model;
 }
 
+/**
+ * Open a code location from an agent reply: in this repository's / workspace's
+ * Files tab when it is inside it, otherwise in VS Code.
+ */
+async function openFileLink(session: SessionMeta, t: Extract<LinkTarget, { kind: "file" }>) {
+  const toast = useStore.getState().toast;
+  const abs = resolvePath(session.cwd, t.path);
+  const root = scopeRoot(session.scope);
+  const rel = root ? relTo(root, abs) : null;
+  if (root && rel) {
+    const [mtime] = await api.fsStat(root, [rel]).catch(() => [null]);
+    if (mtime == null) {
+      toast(`文件不存在：${abs}`, "error");
+      return;
+    }
+    const reveal = t.line ? { line: t.line, endLine: t.endLine, col: t.col } : undefined;
+    useFiles.getState().openFile(scopeKey(session.scope), root, rel, { pin: true, show: true, reveal });
+    return;
+  }
+  api.openPath(abs, "vscode").catch((e) => toast(`打开文件失败：${errMsg(e)}`, "error"));
+}
+
 export function ChatView({ session }: { session: SessionMeta }) {
   const items = useStore((s) => s.transcripts[session.id]) ?? EMPTY;
   const loadTranscript = useStore((s) => s.loadTranscript);
@@ -122,6 +147,10 @@ export function ChatView({ session }: { session: SessionMeta }) {
   const stick = useRef(true);
   const running = session.status === "running";
   const motion = useMotion();
+  // Stable, so links in memoised messages don't re-render on every keystroke.
+  const sessionRef = useRef(session);
+  sessionRef.current = session;
+  const onFileLink = useCallback((t: Extract<LinkTarget, { kind: "file" }>) => void openFileLink(sessionRef.current, t), []);
 
   // Items already in the transcript when it was opened don't replay their entrance effects.
   const base = useRef({ sid: "", n: 0, loaded: false });
@@ -391,6 +420,7 @@ export function ChatView({ session }: { session: SessionMeta }) {
             <div className="muted">会话会通过本地 CLI 运行，修改的文件会显示在右侧。</div>
           </div>
         )}
+        <FileLinkContext.Provider value={onFileLink}>
         {items.map((it, i) => (
           <ChatItemView
             key={it.id}
@@ -401,6 +431,7 @@ export function ChatView({ session }: { session: SessionMeta }) {
             summary={summaries[it.id]}
           />
         ))}
+        </FileLinkContext.Provider>
         {running &&
           (motion.shimmer ? (
             <LiveStatus text={liveStatus(items)} since={since} />

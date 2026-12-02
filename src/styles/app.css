@@ -343,7 +343,8 @@ textarea.input { height: auto; padding: 8px 10px; resize: vertical; }
 .md-code { background: var(--bg2); border: 1px solid var(--line); border-radius: var(--radius); padding: 10px 12px; overflow-x: auto; margin: 8px 0; }
 .md-code code { background: none; padding: 0; }
 .md blockquote { margin: 6px 0; padding-left: 10px; border-left: 3px solid var(--line2); color: var(--fg2); }
-.md a { color: var(--accent); }
+.md a { color: var(--accent); cursor: pointer; }
+.md a.md-link-dead { cursor: default; text-decoration: none; }
 .md-table { border-collapse: collapse; margin: 8px 0; font-size: 12.5px; }
 .md-table td, .md-table th { border: 1px solid var(--line2); padding: 4px 8px; text-align: left; }
 

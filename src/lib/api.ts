@@ -31,6 +31,8 @@ export const api = {
 
   openPath: (path: string, target: string, workspaceId?: string) =>
     invoke<void>("open_path", { path, target, workspaceId: workspaceId ?? null }),
+  /** Open an http(s) / mailto link in the system's default handler. */
+  openUrl: (url: string) => invoke<void>("open_url", { url }),
 
   gitBranches: (path: string) => invoke<T.BranchList>("git_branches", { path }),
   gitLog: (path: string, limit: number, rev?: string | null, search?: string | null) =>

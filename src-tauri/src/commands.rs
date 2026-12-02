@@ -152,6 +152,11 @@ pub fn open_path(store: S<'_>, path: String, target: String, workspace_id: Optio
     open::open_with(&opener, &p)
 }
 
+#[tauri::command]
+pub fn open_url(url: String) -> Result<()> {
+    open::open_url(&url)
+}
+
 // ---------- git ----------
 
 #[tauri::command]
