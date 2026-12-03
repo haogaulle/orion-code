@@ -74,7 +74,7 @@ export function FilePreview({ scope, target }: { scope: Scope; target: PreviewTa
       return (
         <div className="file-preview-md">
           <FileLinkContext.Provider value={onLink}>
-            <Markdown text={content.text ?? ""} />
+            <Markdown text={content.text ?? ""} doc />
           </FileLinkContext.Provider>
         </div>
       );

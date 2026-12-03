@@ -386,6 +386,14 @@ textarea.input { height: auto; padding: 8px 10px; resize: vertical; }
 .md { line-height: 1.65; word-break: break-word; }
 .md p { margin: 6px 0; }
 .md h3, .md h4, .md h5, .md h6 { margin: 12px 0 6px; }
+.md-doc h1, .md-doc h2, .md-doc h3, .md-doc h4, .md-doc h5, .md-doc h6 { margin: 18px 0 8px; line-height: 1.3; font-weight: 600; }
+.md-doc > :first-child { margin-top: 0; }
+.md-doc h1 { font-size: 1.75em; padding-bottom: 6px; border-bottom: 1px solid var(--line); }
+.md-doc h2 { font-size: 1.4em; padding-bottom: 4px; border-bottom: 1px solid var(--line); }
+.md-doc h3 { font-size: 1.2em; }
+.md-doc h4 { font-size: 1.05em; }
+.md-doc h5 { font-size: 1em; }
+.md-doc h6 { font-size: 0.9em; color: var(--fg2); }
 .md ul, .md ol { margin: 6px 0; padding-left: 22px; }
 .md code { background: var(--bg3); padding: 1px 5px; border-radius: 4px; }
 .md-code { background: var(--bg2); border: 1px solid var(--line); border-radius: var(--radius); padding: 10px 12px; overflow-x: auto; margin: 8px 0; }
