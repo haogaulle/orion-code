@@ -52,6 +52,8 @@ export interface PaneMeta {
   runKey?: string;
   /** Run state: "running" until the command exits, "stopping" while a stop is under way. */
   runState?: "running" | "stopping" | "done";
+  /** A shell pane whose process ended (or failed to start) and waits for a key to close. */
+  exited?: boolean;
 }
 
 /** What a run configuration needs to start in a terminal. */
@@ -127,6 +129,14 @@ interface TermState {
   resizeFocused: (scope: string, d: Direction) => void;
   toggleZoom: (scope: string) => void;
   setTitle: (paneId: string, title: string) => void;
+  /** Mark a shell pane as ended. */
+  setExited: (paneId: string) => void;
+  /** Ask a scope's view to show its terminal (also when the view mounts later). */
+  reveal: (scope: string) => void;
+  /** Make a pane the visible, focused one of its scope's terminal, and show that terminal. */
+  showPane: (paneId: string) => void;
+  /** Close every terminal of a scope. */
+  closeScope: (scope: string) => void;
   /** Close every terminal of a repository / workspace that no longer exists. */
   dropScope: (scope: string) => void;
 }
@@ -323,6 +333,26 @@ export const useTerms = create<TermState>((set, get) => {
     setTitle: (paneId, title) =>
       set((st) => (st.meta[paneId] ? { meta: { ...st.meta, [paneId]: { ...st.meta[paneId], title } } } : {})),
 
+    setExited: (paneId) =>
+      set((st) => (st.meta[paneId] ? { meta: { ...st.meta, [paneId]: { ...st.meta[paneId], exited: true } } } : {})),
+
+    reveal,
+
+    showPane: (paneId) => {
+      const m = get().meta[paneId];
+      if (!m) return;
+      const tab = get().scopes[m.scope]?.tabs.find((t) => panesOf(t.root).includes(paneId));
+      if (!tab) return;
+      patchScope(m.scope, (s) => ({ ...s, active: tab.id }));
+      patchTab(m.scope, tab.id, (t) => ({ ...t, focus: paneId, zoom: t.zoom && t.zoom !== paneId ? null : t.zoom }));
+      focusSoon(paneId);
+      reveal(m.scope);
+    },
+
+    closeScope: (scope) => {
+      for (const t of get().scopes[scope]?.tabs ?? []) get().closeTab(scope, t.id);
+    },
+
     dropScope: (scope) => {
       const s = get().scopes[scope];
       if (!s) return;
@@ -358,6 +388,16 @@ export function runningPane(meta: Record<string, PaneMeta>, scope: string, key: 
     const m = meta[id];
     return m.scope === scope && m.runKey === key && m.runState !== "done";
   });
+}
+
+/** Whether a pane still has a live process (a running shell or command). */
+export function paneLive(m: PaneMeta): boolean {
+  return m.run ? m.runState !== "done" : !m.exited;
+}
+
+/** Panes of a scope in on-screen order (tabs left to right, splits depth-first). */
+export function scopePanes(s: ScopeTerms | undefined): { tab: TermTab; pane: string }[] {
+  return s ? s.tabs.flatMap((tab) => panesOf(tab.root).map((pane) => ({ tab, pane }))) : [];
 }
 
 export function paneCount(s: ScopeTerms | undefined): number {
@@ -662,6 +702,7 @@ function start(p: PaneRt) {
   if (meta.run) p.term.write(`\x1b[2m${meta.cwd}\x1b[0m\r\n\x1b[32m▶\x1b[0m ${meta.run.trim().replace(/\r?\n/g, "\r\n  ")}\r\n\r\n`);
   api.termOpen(p.id, meta.cwd, meta.run ?? null, p.term.cols, p.term.rows, ch).catch((e) => {
     if (meta.run) useTerms.getState().setRunState(p.id, "done");
+    else useTerms.getState().setExited(p.id);
     p.exited = true;
     p.term.write(`\x1b[31m${errMsg(e)}\x1b[0m\r\n\x1b[2m按任意键关闭此窗格\x1b[0m`);
   });
@@ -682,6 +723,7 @@ function onExit(p: PaneRt, code: number | null) {
     useTerms.getState().closePane(p.id);
     return;
   }
+  useTerms.getState().setExited(p.id);
   p.term.write(`\r\n\x1b[2m[进程已退出${code == null ? "" : `，代码 ${code}`}] 按任意键关闭此窗格\x1b[0m`);
 }
 

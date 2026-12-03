@@ -1,6 +1,8 @@
 import { useEffect, useState, type MouseEvent } from "react";
 import { api } from "../lib/api";
-import { linkedWorktrees, run, unreadIn, useStore } from "../lib/store";
+import { linkedWorktrees, run, scopeKey, unreadIn, useStore } from "../lib/store";
+import { paneCount, paneLive, scopePanes, useTerms } from "../lib/terminal";
+import type { Scope } from "../lib/types";
 import type { Repo, WorktreeEntry } from "../lib/types";
 import { baseName, samePath } from "../lib/util";
 import { MenuItem, openMenu } from "./ContextMenu";
@@ -8,6 +10,7 @@ import { CreateWorkspaceDialog } from "./CreateWorkspaceDialog";
 import { Icon } from "./Icon";
 import { ImportRepoDialog } from "./ImportRepoDialog";
 import { SettingsDialog } from "./SettingsDialog";
+import { TerminalsDialog } from "./TerminalsDialog";
 import { AddWorktreeDialog, AdoptDialog } from "./WorktreeDialogs";
 
 /** Marks finished sessions of a scope that have not been looked at yet. */
@@ -20,9 +23,32 @@ function UnreadBadge({ n }: { n: number }) {
   );
 }
 
+/** Open terminals of a scope; clicking it shows that scope's terminal. */
+function TermBadge({ scope }: { scope: Scope }) {
+  const key = scopeKey(scope);
+  const n = useTerms((s) => paneCount(s.scopes[key]));
+  const running = useTerms((s) => scopePanes(s.scopes[key]).some(({ pane }) => s.meta[pane]?.run && paneLive(s.meta[pane])));
+  if (n === 0) return null;
+  return (
+    <button
+      className={`term-badge${running ? " running" : ""}`}
+      title={`${n} 个打开的终端${running ? "（有命令在运行）" : ""}，点击查看`}
+      onClick={(e) => {
+        e.stopPropagation();
+        useStore.getState().select(scope);
+        useTerms.getState().reveal(key);
+      }}
+    >
+      <Icon name="terminal" size={10} />
+      {n}
+    </button>
+  );
+}
+
 export function Sidebar() {
   const { repos, workspaces, sessions, selection, select } = useStore();
-  const [dialog, setDialog] = useState<"import" | "workspace" | "settings" | null>(null);
+  const [dialog, setDialog] = useState<"import" | "workspace" | "settings" | "terminals" | null>(null);
+  const termTotal = useTerms((s) => Object.keys(s.meta).length);
   const [addingWt, setAddingWt] = useState<Repo | null>(null);
   const [filter, setFilter] = useState("");
 
@@ -64,6 +90,7 @@ export function Sidebar() {
               <div className="ellipsis">{w.name}</div>
               <div className="side-sub ellipsis">{w.items.map((i) => i.name).join(" · ") || "空"}</div>
             </div>
+            <TermBadge scope={{ kind: "workspace", id: w.id }} />
             <UnreadBadge n={unreadIn(sessions, "workspace", w.id)} />
             {running("workspace", w.id) && <span className="pulse" title="有会话正在运行" />}
           </div>
@@ -90,6 +117,7 @@ export function Sidebar() {
             <div className="side-text">
               <div className="ellipsis">{r.name}</div>
             </div>
+            <TermBadge scope={{ kind: "repo", id: r.id }} />
             <UnreadBadge n={unreadIn(sessions, "repo", r.id)} />
             {running("repo", r.id) && <span className="pulse" title="有会话正在运行" />}
             <button
@@ -109,11 +137,15 @@ export function Sidebar() {
 
       <div className="side-foot">
         <button className="btn ghost" onClick={() => setDialog("settings")}><Icon name="settings" size={15} /> 设置</button>
+        <button className="btn ghost" title="查看所有打开的终端" onClick={() => setDialog("terminals")}>
+          <Icon name="terminal" size={15} /> 终端{termTotal > 0 && <span className="count">{termTotal}</span>}
+        </button>
       </div>
 
       {dialog === "import" && <ImportRepoDialog onClose={() => setDialog(null)} />}
       {dialog === "workspace" && <CreateWorkspaceDialog onClose={() => setDialog(null)} />}
       {dialog === "settings" && <SettingsDialog onClose={() => setDialog(null)} />}
+      {dialog === "terminals" && <TerminalsDialog onClose={() => setDialog(null)} />}
       {addingWt && (
         <AddWorktreeDialog
           repoPath={addingWt.path}
@@ -237,6 +269,7 @@ function WorktreeSection({ filter, onAdd }: { filter: string; onAdd: (r: Repo) =
           {w.locked && <span className="badge warn">锁定</span>}
           {!w.exists && <span className="badge warn">失效</span>}
           {w.workspace && <span className="wt-mark" title={`属于工作区「${w.workspace.name}」`}>WS</span>}
+          <TermBadge scope={{ kind: "worktree", id: w.path }} />
           <UnreadBadge n={unreadIn(sessions, "worktree", w.path)} />
           {isRunning(w.path) && <span className="pulse" title="有会话正在运行" />}
         </div>
