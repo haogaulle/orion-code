@@ -3,6 +3,7 @@ import { api } from "../lib/api";
 import { classifyHref, type LinkTarget } from "../lib/links";
 import { useStore } from "../lib/store";
 import { errMsg } from "../lib/util";
+import { MermaidBlock } from "./MermaidBlock";
 
 /** Opens code-location links; supplied by the view that knows the session's folder. */
 export const FileLinkContext = createContext<((t: Extract<LinkTarget, { kind: "file" }>) => void) | null>(null);
@@ -70,8 +71,11 @@ export const Markdown = memo(function Markdown({ text, doc = false }: { text: st
       const buf: string[] = [];
       i++;
       while (i < lines.length && !/^\s*```/.test(lines[i])) buf.push(lines[i++]);
+      // Unclosed while a reply is still streaming in.
+      const closed = i < lines.length;
       i++;
-      blocks.push(<pre key={k++} className="md-code"><code>{buf.join("\n")}</code></pre>);
+      if (fence[1].toLowerCase() === "mermaid") blocks.push(<MermaidBlock key={k++} code={buf.join("\n")} complete={closed} />);
+      else blocks.push(<pre key={k++} className="md-code"><code>{buf.join("\n")}</code></pre>);
       continue;
     }
     const h = HEADING.exec(line);

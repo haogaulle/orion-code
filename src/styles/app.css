@@ -398,6 +398,18 @@ textarea.input { height: auto; padding: 8px 10px; resize: vertical; }
 .md code { background: var(--bg3); padding: 1px 5px; border-radius: 4px; }
 .md-code { background: var(--bg2); border: 1px solid var(--line); border-radius: var(--radius); padding: 10px 12px; overflow-x: auto; margin: 8px 0; }
 .md-code code { background: none; padding: 0; }
+.md-mermaid { border: 1px solid var(--line); border-radius: var(--radius); margin: 8px 0; background: var(--bg2); overflow: hidden; }
+.md-mermaid-bar { display: flex; align-items: center; gap: 6px; padding: 3px 6px 3px 10px; border-bottom: 1px solid var(--line); font-size: 11.5px; color: var(--fg2); }
+.md-mermaid-label { font-family: var(--mono); }
+.md-mermaid-hint.err { color: var(--red, #e5534b); cursor: help; }
+.md-mermaid-seg { display: flex; gap: 2px; background: var(--bg3); border-radius: 6px; padding: 2px; }
+.md-mermaid-seg button { border: none; background: transparent; color: var(--fg2); font-size: 11.5px; padding: 2px 8px; border-radius: 4px; cursor: pointer; }
+.md-mermaid-seg button.on { background: var(--bg); color: var(--fg); }
+.md-mermaid .md-mermaid-src { margin: 0; border: none; border-radius: 0; }
+.md-mermaid-svg { padding: 12px; overflow: auto; display: flex; justify-content: center; }
+.md-mermaid-svg svg { max-width: 100%; height: auto; }
+.md-mermaid-zoom { padding: 4px; }
+.md-mermaid-zoom svg { max-width: none; max-height: none; min-width: min(100%, 1200px); }
 .md blockquote { margin: 6px 0; padding-left: 10px; border-left: 3px solid var(--line2); color: var(--fg2); }
 .md a { color: var(--accent); cursor: pointer; }
 .md a.md-link-dead { cursor: default; text-decoration: none; }
