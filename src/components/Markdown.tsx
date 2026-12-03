@@ -50,8 +50,16 @@ function inline(text: string, key: string): ReactNode[] {
   return out;
 }
 
-export const Markdown = memo(function Markdown({ text }: { text: string }) {
-  const lines = text.split("\n");
+/** ATX heading: up to 3 spaces of indent, 1–6 `#`, optional closing `#`s. */
+const HEADING = /^ {0,3}(#{1,6})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$/;
+
+/**
+ * `doc`: render a markdown file (headings keep their real level). Without it,
+ * headings in agent replies are shifted down two levels to stay small in the chat.
+ */
+export const Markdown = memo(function Markdown({ text, doc = false }: { text: string; doc?: boolean }) {
+  // Files from Windows end lines with CRLF and may start with a BOM.
+  const lines = text.replace(/^\uFEFF/, "").split(/\r\n|\r|\n/);
   const blocks: ReactNode[] = [];
   let i = 0;
   let k = 0;
@@ -66,11 +74,11 @@ export const Markdown = memo(function Markdown({ text }: { text: string }) {
       blocks.push(<pre key={k++} className="md-code"><code>{buf.join("\n")}</code></pre>);
       continue;
     }
-    const h = /^(#{1,4})\s+(.*)$/.exec(line);
+    const h = HEADING.exec(line);
     if (h) {
-      const L = Math.min(h[1].length + 2, 6);
+      const L = Math.min(h[1].length + (doc ? 0 : 2), 6);
       const Tag = `h${L}` as "h3";
-      blocks.push(<Tag key={k++}>{inline(h[2], `h${k}`)}</Tag>);
+      blocks.push(<Tag key={k++}>{inline(h[2] ?? "", `h${k}`)}</Tag>);
       i++;
       continue;
     }
@@ -114,9 +122,9 @@ export const Markdown = memo(function Markdown({ text }: { text: string }) {
       continue;
     }
     const buf: string[] = [];
-    while (i < lines.length && lines[i].trim() && !/^\s*(```|#{1,4}\s|([-*+]|\d+\.)\s|>|\|)/.test(lines[i])) buf.push(lines[i++]);
+    while (i < lines.length && lines[i].trim() && !HEADING.test(lines[i]) && !/^\s*(```|([-*+]|\d+\.)\s|>|\|)/.test(lines[i])) buf.push(lines[i++]);
     if (!buf.length) buf.push(lines[i++]);
     blocks.push(<p key={k++}>{buf.flatMap((b, bi) => (bi ? [<br key={`br${bi}`} />, ...inline(b, `p${k}-${bi}`)] : inline(b, `p${k}-${bi}`)))}</p>);
   }
-  return <div className="md">{blocks}</div>;
+  return <div className={doc ? "md md-doc" : "md"}>{blocks}</div>;
 });
