@@ -384,6 +384,9 @@ pub async fn send(app: AppHandle, session_id: String, text: String, attachments:
     };
     let (mut cmd, stdin_prompt) = build_command(&meta, &bin, &extras);
     cmd.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).kill_on_drop(true);
+    // Own process group, so stopping can kill what the CLI started too.
+    #[cfg(unix)]
+    cmd.process_group(0);
     let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => {
@@ -495,13 +498,24 @@ async fn run_turn(
             },
             _ = &mut cancel => {
                 cancelled = true;
+                // The CLI is often a wrapper (claude.cmd -> cmd.exe -> node on
+                // Windows, an npm shim around codex): killing only the direct
+                // child leaves the real agent running and holding the pipes.
+                if let Some(pid) = child.id() {
+                    crate::proc::kill_tree(pid);
+                }
                 let _ = child.start_kill();
                 break;
             }
         }
     }
     let status = child.wait().await;
-    let stderr_tail = stderr_task.await.unwrap_or_default();
+    // Once stopped, don't wait on a pipe that something detached may still hold.
+    let stderr_tail = if cancelled {
+        tokio::time::timeout(std::time::Duration::from_secs(2), stderr_task).await.ok().and_then(|r| r.ok()).unwrap_or_default()
+    } else {
+        stderr_task.await.unwrap_or_default()
+    };
     handle(parser.finish(cancelled));
     let after = tauri::async_runtime::spawn_blocking(move || snapshot(&targets)).await.unwrap_or_default();
     let touched = snapshot_diff(&before, &after);

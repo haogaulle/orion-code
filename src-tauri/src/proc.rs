@@ -97,9 +97,48 @@ pub fn tokio_command(program: &str) -> tokio::process::Command {
     cmd
 }
 
+/// Kill a process and everything it started. On Unix `pid` must lead its own
+/// process group (spawned with `process_group(0)`, or a PTY session leader).
+#[cfg(windows)]
+pub fn kill_tree(pid: u32) {
+    let _ = command("taskkill").args(["/PID", &pid.to_string(), "/T", "/F"]).output();
+}
+
+#[cfg(unix)]
+pub fn kill_tree(pid: u32) {
+    if let Some(pid) = i32::try_from(pid).ok().filter(|p| *p > 1) {
+        unsafe {
+            libc::killpg(pid, libc::SIGKILL);
+        }
+    }
+}
+
 /// Normalise a path for comparison and display: forward slashes, no trailing slash.
 pub fn norm(p: impl AsRef<Path>) -> String {
     let s = p.as_ref().to_string_lossy().replace('\\', "/");
     let s = s.trim_end_matches('/').to_string();
     if s.is_empty() { "/".into() } else { s }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::time::{Duration, Instant};
+    use tokio::io::AsyncReadExt;
+
+    /// A wrapper whose grandchild holds stdout: killing only the wrapper would
+    /// leave the pipe open until the grandchild ends.
+    #[tokio::test]
+    async fn kill_tree_closes_pipes_held_by_grandchildren() {
+        let mut cmd = tokio::process::Command::new("sh");
+        cmd.args(["-c", "sleep 30 & wait"]).stdout(std::process::Stdio::piped()).process_group(0);
+        let mut child = cmd.spawn().unwrap();
+        let mut out = child.stdout.take().unwrap();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let t = Instant::now();
+        super::kill_tree(child.id().unwrap());
+        let _ = child.wait().await;
+        let mut buf = Vec::new();
+        tokio::time::timeout(Duration::from_secs(5), out.read_to_end(&mut buf)).await.expect("pipe still held").unwrap();
+        assert!(t.elapsed() < Duration::from_secs(5));
+    }
 }

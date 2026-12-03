@@ -126,22 +126,11 @@ fn kill(t: &mut Term) {
     let _ = t.killer.kill();
 }
 
-/// Kill a process and everything it started.
-#[cfg(windows)]
+/// Kill a process and everything it started (the PTY child is a session
+/// leader, so on Unix whatever it started without job control is in its group).
 fn kill_tree(pid: Option<u32>) {
     if let Some(pid) = pid {
-        let _ = crate::proc::command("taskkill").args(["/PID", &pid.to_string(), "/T", "/F"]).output();
-    }
-}
-
-/// Kill the process group the PTY child leads (it is a session leader, so
-/// whatever it started without job control is in that group).
-#[cfg(unix)]
-fn kill_tree(pid: Option<u32>) {
-    if let Some(pid) = pid.and_then(|p| i32::try_from(p).ok()).filter(|p| *p > 1) {
-        unsafe {
-            libc::killpg(pid, libc::SIGKILL);
-        }
+        crate::proc::kill_tree(pid);
     }
 }
 
