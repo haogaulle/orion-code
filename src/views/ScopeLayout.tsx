@@ -72,16 +72,22 @@ export function ScopeLayout({
 
 type Props = Parameters<typeof ScopeLayout>[0];
 
+/**
+ * Show-terminal requests already handled, per scope. Kept outside the view so a
+ * request made just before the view mounts (e.g. from the global terminal list,
+ * which selects the scope and then asks for its terminal) is still honoured.
+ */
+const shownReq: Record<string, number> = {};
+
 /** Call `show` when something (e.g. a run configuration) asks this scope to show its terminal. */
 function useTerminalShow(termKey: string, show: () => void) {
   const req = useTerms((s) => s.showReq[termKey] ?? 0);
-  const seen = useRef(req);
   useEffect(() => {
-    if (req !== seen.current) {
-      seen.current = req;
+    if (req !== (shownReq[termKey] ?? 0)) {
+      shownReq[termKey] = req;
       show();
     }
-  }, [req]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [req, termKey]); // eslint-disable-line react-hooks/exhaustive-deps
 }
 
 function TabsLayout({ id, termKey, counts, render }: Props) {
