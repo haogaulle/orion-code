@@ -143,6 +143,9 @@ pub struct SessionMeta {
     /// A turn finished (done or failed) since the user last looked at this session.
     #[serde(default)]
     pub unread: bool,
+    /// The running turn waits for the user to answer a question the agent asked.
+    #[serde(default)]
+    pub waiting: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -298,6 +301,7 @@ impl Store {
             if s.status == "running" {
                 s.status = "idle".into();
             }
+            s.waiting = false;
         }
         // The built-in ChatGPT opener was removed; drop it from older settings.
         data.settings.openers.retain(|o| o.id != "chatgpt");

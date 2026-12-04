@@ -79,6 +79,8 @@ export interface SessionMeta {
   outputTokens: number;
   /** A turn finished (done or failed) since the user last looked at this session. */
   unread?: boolean;
+  /** The running turn waits for the user to answer a question the agent asked. */
+  waiting?: boolean;
 }
 
 export interface Opener {
@@ -160,13 +162,35 @@ export interface TurnStats {
 
 export interface ChatItem {
   id: string;
-  kind: "user" | "assistant" | "reasoning" | "tool" | "notice" | "turn";
+  kind: "user" | "assistant" | "reasoning" | "tool" | "notice" | "turn" | "question";
   ts: number;
   text?: string;
   tool?: ToolCall;
   level?: "info" | "warn" | "error";
   stats?: TurnStats;
   attachments?: Attachment[];
+  question?: AgentQuestion;
+}
+
+/** Questions the agent asked mid-turn (Claude Code AskUserQuestion, Codex request_user_input). */
+export interface AgentQuestion {
+  requestId: string;
+  questions: Ask[];
+  status: "pending" | "answered" | "cancelled";
+  /** Answers by question id. */
+  answers?: Record<string, string[]>;
+}
+
+export interface Ask {
+  id: string;
+  header: string;
+  question: string;
+  options: { label: string; description: string }[];
+  multiSelect: boolean;
+  /** A typed answer is allowed besides the options. */
+  other: boolean;
+  /** The typed answer is secret: mask it. */
+  secret: boolean;
 }
 
 export interface Attachment {

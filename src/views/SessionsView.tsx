@@ -251,8 +251,8 @@ export function SessionsView({ scope }: { scope: Scope }) {
                   />
                 )}
                 <span
-                  className={`dot ${s.status} ${s.unread && s.status !== "running" ? "unread" : ""}`}
-                  title={s.unread && s.status !== "running" ? (s.status === "error" ? "已结束（出错），未查看" : "已完成，未查看") : undefined}
+                  className={`dot ${s.status} ${s.unread && s.status !== "running" ? "unread" : ""} ${s.waiting && s.status === "running" ? "waiting" : ""}`}
+                  title={s.waiting && s.status === "running" ? "等待你的回答" : s.unread && s.status !== "running" ? (s.status === "error" ? "已结束（出错），未查看" : "已完成，未查看") : undefined}
                 />
                 <span className="ellipsis grow">{s.title}</span>
               </div>
