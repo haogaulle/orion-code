@@ -74,7 +74,7 @@
 Agent 需要你做决定时可以在一轮中途停下提问：对话中出现问题卡片（选项可单选或多选，允许时也可直接输入回答），提交后本轮带着回答继续；等待回答时会话列表中的状态点变为黄色。一轮结束前未回答的问题会标为「未回答」。
 
 - **Claude Code**：以 `--input-format stream-json --permission-prompt-tool stdio` 运行，提示词作为 stream-json 用户消息写入 stdin，stdin 保持打开直到本轮结束；`AskUserQuestion` 的权限请求（`can_use_tool`）显示为问题卡片，回答通过 `updatedInput.answers` 返回。其他工具的权限请求照旧拒绝，与 `-p` 未设置权限提示工具时一致。
-- **Codex**：会话通过 `codex app-server`（stdio 上的 JSON-RPC）运行，而不是 `codex exec`：每轮启动一个 app-server，`initialize` 后 `thread/start` 或 `thread/resume`，再 `turn/start`，`turn/completed` 后关闭 stdin。`request_user_input` 工具由 `-c features.collaboration_modes=true -c features.default_mode_request_user_input=true` 开启，`turn/start` 明确传入默认协作模式（`collaborationMode: {mode: "default"}`，使用 Codex 内置的默认模式说明）；app-server 的配置警告显示在对话中，它的 `item/tool/requestUserInput` 请求显示为问题卡片。模型也可能用不阻塞本轮的 `request_user_input_async` 提问（`agentMessage` 带 `delivery: "async"` 与 `questions`）：同样显示为卡片，本轮仍在运行时回答通过 `turn/steer` 送入本轮，本轮结束后回答作为下一条消息发送；发了别的消息之后，这张卡片就不再可答。AI 提交信息与运行命令生成仍使用 `codex exec`。
+- **Codex**：会话通过 `codex app-server`（stdio 上的 JSON-RPC）运行，而不是 `codex exec`：每轮启动一个 app-server，`initialize` 后 `thread/start` 或 `thread/resume`，再 `turn/start`，`turn/completed` 后关闭 stdin。`request_user_input` 工具由 `-c features.collaboration_modes=true -c features.default_mode_request_user_input=true` 开启，`turn/start` 明确传入默认协作模式（`collaborationMode: {mode: "default"}`，使用 Codex 内置的默认模式说明）；app-server 的配置警告显示在对话中，但只列出 Orion 自己打开的开发中功能的那条提醒不显示，它的 `item/tool/requestUserInput` 请求显示为问题卡片。模型也可能用不阻塞本轮的 `request_user_input_async` 提问（`agentMessage` 带 `delivery: "async"` 与 `questions`）：同样显示为卡片，本轮仍在运行时回答通过 `turn/steer` 送入本轮，本轮结束后回答作为下一条消息发送；发了别的消息之后，这张卡片就不再可答。AI 提交信息与运行命令生成仍使用 `codex exec`。
 
 ### 技能扫描路径
 
