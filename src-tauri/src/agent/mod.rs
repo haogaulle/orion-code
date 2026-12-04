@@ -206,8 +206,8 @@ fn emit_meta(app: &AppHandle, meta: &SessionMeta) {
 struct TurnExtras {
     /// Folders outside the working directory the agent should be allowed to read.
     read_dirs: Vec<String>,
-    /// Members of a workspace outside its folder: the agent works across them
-    /// as if they were part of its working directory.
+    /// Members of a workspace: the agent works across them as if they were
+    /// part of its working directory.
     work_dirs: Vec<String>,
     /// Images passed natively (Codex `--image`).
     images: Vec<String>,
@@ -360,7 +360,7 @@ pub async fn send(app: AppHandle, session_id: String, text: String, attachments:
     let mut extras = TurnExtras::default();
     if matches!(meta.scope, Scope::Workspace(_)) {
         for (_, dir) in scope_targets(&store, &meta.scope) {
-            if Path::new(&dir).is_dir() && !inside(&dir, &meta.cwd) && !extras.work_dirs.iter().any(|d| crate::proc::same_dir(d, &dir)) {
+            if Path::new(&dir).is_dir() && !extras.work_dirs.iter().any(|d| crate::proc::same_dir(d, &dir)) {
                 extras.work_dirs.push(dir);
             }
         }

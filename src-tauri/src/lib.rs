@@ -25,11 +25,6 @@ pub fn run() {
             });
             let dir = app.path().app_data_dir()?;
             let store = store::Store::load(dir)?;
-            // Members are referred to by absolute path: keep the files describing them current
-            // (also rewrites those of workspaces made when members lived inside the folder).
-            for ws in store.read(|d| d.workspaces.clone()) {
-                workspace::write_support_files(&ws);
-            }
             app.manage(store);
             app.manage(Arc::new(agent::Agents::default()));
             app.manage(Arc::new(terminal::Terminals::default()));

@@ -74,8 +74,7 @@ pub struct Workspace {
     /// The workspace's own folder, `<app data>/workspaces/<id>`, managed by the
     /// app: it holds only AGENTS.md / CLAUDE.md and a .code-workspace file and
     /// is the working directory of its AI sessions and default terminal.
-    /// Members live wherever they are. (Workspaces made by older versions have
-    /// a folder the user chose, with their worktrees inside it.)
+    /// Members live wherever they are.
     pub path: String,
     pub created_at: i64,
     pub items: Vec<WorkspaceItem>,
@@ -298,15 +297,6 @@ impl Store {
         for s in &mut data.sessions {
             if s.status == "running" {
                 s.status = "idle".into();
-            }
-        }
-        // Workspaces used to hold their worktrees inside their folder, which
-        // were created or moved there for them: those may be deleted with it.
-        for w in &mut data.workspaces {
-            for i in &mut w.items {
-                if crate::proc::inside(&i.path, &w.path) && !crate::proc::same_dir(&i.path, &w.path) {
-                    i.created_worktree = true;
-                }
             }
         }
         // The built-in ChatGPT opener was removed; drop it from older settings.
