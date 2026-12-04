@@ -686,6 +686,8 @@ textarea.input { height: auto; padding: 8px 10px; resize: vertical; }
 /* ---------- integrated terminal ---------- */
 .icon-btn:disabled { opacity: .4; cursor: default; }
 .icon-btn.on { background: var(--accent-bg); color: var(--accent); }
+.fast-btn.on { background: rgba(255, 106, 0, .14); color: #ff7a1a; }
+.fast-btn.on.degraded { background: transparent; color: #ff7a1a; opacity: .6; }
 .term-panel { display: flex; flex-direction: column; min-height: 0; min-width: 0; background: var(--bg); }
 .term-bar { display: flex; align-items: center; gap: 8px; padding: 4px 10px; border-bottom: 1px solid var(--line); background: var(--bg2); }
 .term-tabs { flex: 1; min-width: 0; display: flex; align-items: center; gap: 2px; overflow-x: auto; scrollbar-width: none; }

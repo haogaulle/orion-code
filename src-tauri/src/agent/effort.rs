@@ -33,6 +33,9 @@ pub struct EffortList {
     pub levels: Vec<EffortOption>,
     /// The model the levels belong to (the CLI default resolved), if known.
     pub model: Option<String>,
+    /// Whether the model offers fast mode, when the CLI says (Claude Code's
+    /// `supportsFastMode`, the Codex catalog's service tiers).
+    pub fast: Option<bool>,
     /// Where the list came from.
     pub source: String,
     /// Why the official list could not be used; `levels` is then a fallback.
@@ -57,7 +60,7 @@ pub fn valid_effort(effort: &str) -> Option<String> {
 
 fn fallback(agent: &str, model: Option<String>, source: &str, error: String) -> EffortList {
     let levels = FALLBACK.iter().find(|(a, _)| *a == agent).map(|(_, l)| *l).unwrap_or_default();
-    EffortList { levels: levels.iter().map(|id| EffortOption { id: id.to_string(), desc: None }).collect(), model, source: source.into(), error: Some(error) }
+    EffortList { levels: levels.iter().map(|id| EffortOption { id: id.to_string(), desc: None }).collect(), model, fast: None, source: source.into(), error: Some(error) }
 }
 
 /// The levels `model` offers ("" = the CLI's default model).
@@ -74,9 +77,11 @@ pub fn levels(agent: &str, bin: &str, model: &str, refresh: bool) -> EffortList 
     let Some(m) = model.clone() else {
         return fallback(agent, None, "内置列表", "未指定模型，Codex 配置中也没有 model".into());
     };
-    match list.models.iter().find(|o| o.id == m).and_then(|o| o.efforts.clone()) {
-        Some(levels) => EffortList { levels, model, source: list.source, error: None },
-        None => fallback(agent, model, "内置列表", format!("Codex 模型目录（{}）没有列出 {m} 的思考强度", list.source)),
+    let entry = list.models.iter().find(|o| o.id == m);
+    let fast = entry.and_then(|o| o.fast);
+    match entry.and_then(|o| o.efforts.clone()) {
+        Some(levels) => EffortList { levels, model, fast, source: list.source, error: None },
+        None => EffortList { fast, ..fallback(agent, model, "内置列表", format!("Codex 模型目录（{}）没有列出 {m} 的思考强度", list.source)) },
     }
 }
 
@@ -101,7 +106,8 @@ fn claude_levels(models: &[Value], model: &str) -> EffortList {
     } else {
         Vec::new()
     };
-    EffortList { levels, model: resolved, source: "Claude Code".into(), error: None }
+    let fast = Some(m.get("supportsFastMode").and_then(Value::as_bool) == Some(true));
+    EffortList { levels, model: resolved, fast, source: "Claude Code".into(), error: None }
 }
 
 const TTL: Duration = Duration::from_secs(10 * 60);
@@ -190,16 +196,18 @@ mod tests {
     #[test]
     fn reads_claude_initialize_models() {
         let line = r#"{"type":"control_response","response":{"subtype":"success","request_id":"orion-init","response":{"models":[
-            {"value":"default","resolvedModel":"claude-opus-5-5","supportsEffort":true,"supportedEffortLevels":["low","medium","high","xhigh","max"]},
+            {"value":"default","resolvedModel":"claude-opus-5-5","supportsFastMode":true,"supportsEffort":true,"supportedEffortLevels":["low","medium","high","xhigh","max"]},
             {"value":"claude-opus-4-6","resolvedModel":"claude-opus-4-6","supportsEffort":true,"supportedEffortLevels":["low","medium","high","max"]},
             {"value":"claude-haiku-4-5-20251001","resolvedModel":"claude-haiku-4-5-20251001"}]}}}"#;
         let ms = init_models(&line.replace('\n', "")).unwrap();
         let d = claude_levels(&ms, "");
         assert_eq!(d.model.as_deref(), Some("claude-opus-5-5"));
         assert_eq!(d.levels.len(), 5);
+        assert_eq!(d.fast, Some(true));
         let o = claude_levels(&ms, "claude-opus-4-6");
         assert!(!o.levels.iter().any(|l| l.id == "xhigh"));
         assert!(claude_levels(&ms, "claude-haiku-4-5-20251001").levels.is_empty());
+        assert_eq!(o.fast, Some(false));
         let x = claude_levels(&ms, "some-relay-model");
         assert!(x.error.is_some() && !x.levels.is_empty());
         assert!(init_models(r#"{"type":"system","subtype":"init"}"#).is_none());

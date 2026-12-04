@@ -31,6 +31,9 @@ pub struct ModelOption {
     /// Reasoning levels the catalog lists for this model (Codex).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub efforts: Option<Vec<super::effort::EffortOption>>,
+    /// Whether the catalog offers this model a fast tier (Codex).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fast: Option<bool>,
 }
 
 #[derive(Serialize, Clone, Debug, Default)]
@@ -70,7 +73,7 @@ pub fn list(agent: &str, bin: &str, refresh: bool) -> ModelList {
 
 fn opt(id: &str, label: Option<&str>, desc: Option<String>) -> ModelOption {
     let label = label.map(str::trim).filter(|l| !l.is_empty()).unwrap_or(id);
-    ModelOption { id: id.to_string(), label: label.to_string(), desc: desc.filter(|d| !d.trim().is_empty()), efforts: None }
+    ModelOption { id: id.to_string(), label: label.to_string(), desc: desc.filter(|d| !d.trim().is_empty()), efforts: None, fast: None }
 }
 
 fn push_unique(out: &mut Vec<ModelOption>, o: ModelOption) {
@@ -654,6 +657,7 @@ fn parse_codex_models(v: &Value) -> Vec<ModelOption> {
             let slug = m["slug"].as_str().unwrap_or_default();
             ModelOption {
                 efforts: codex_efforts(m),
+                fast: Some(codex_fast(m)),
                 ..opt(slug, m.get("display_name").and_then(Value::as_str), m.get("description").and_then(Value::as_str).map(String::from))
             }
         })
@@ -673,6 +677,21 @@ fn codex_efforts(m: &Value) -> Option<Vec<super::effort::EffortOption>> {
         })
         .collect();
     (!out.is_empty()).then_some(out)
+}
+
+/// Whether a catalog entry offers Fast mode: a `priority` (or `fast`) entry in
+/// `service_tiers`, or `fast` in the older `additional_speed_tiers`.
+fn codex_fast(m: &Value) -> bool {
+    let ids = |k: &str| -> Vec<String> {
+        m.get(k)
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|t| t.as_str().or_else(|| t.get("id").and_then(Value::as_str)))
+            .map(str::to_ascii_lowercase)
+            .collect()
+    };
+    ids("service_tiers").iter().chain(ids("additional_speed_tiers").iter()).any(|t| t == "priority" || t == "fast")
 }
 
 /// The Codex CLI version the ChatGPT backend is asked for: it lists only the
@@ -737,12 +756,14 @@ mod tests {
     #[test]
     fn parses_codex_catalog() {
         let v = json!({"client_version":"0.1.0","models":[
-            {"slug":"b","display_name":"B","priority":2,"visibility":"list","description":"bee"},
+            {"slug":"b","display_name":"B","priority":2,"visibility":"list","description":"bee","service_tiers":[{"id":"priority","name":"Fast"}]},
             {"slug":"h","priority":0,"visibility":"hide"},
-            {"slug":"a","display_name":"A","priority":1,"visibility":"list"}]});
+            {"slug":"a","display_name":"A","priority":1,"visibility":"list","service_tiers":[],"additional_speed_tiers":[]}]});
         let ms = parse_codex_models(&v);
         assert_eq!(ms.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["a", "b"]);
         assert_eq!(ms[1].desc.as_deref(), Some("bee"));
+        assert_eq!((ms[0].fast, ms[1].fast), (Some(false), Some(true)));
+        assert!(codex_fast(&json!({"additional_speed_tiers":["fast"]})));
     }
 
     #[test]

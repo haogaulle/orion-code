@@ -65,12 +65,13 @@ export const api = {
   sessionStop: (id: string) => invoke<boolean>("session_stop", { id }),
   sessionDelete: (id: string) => invoke<void>("session_delete", { id }),
   sessionMarkRead: (id: string) => invoke<T.SessionMeta>("session_mark_read", { id }),
-  sessionPatch: (id: string, patch: { title?: string; model?: string; effort?: string; access?: T.Access }) =>
+  sessionPatch: (id: string, patch: { title?: string; model?: string; effort?: string; fast?: boolean; access?: T.Access }) =>
     invoke<T.SessionMeta>("session_patch", {
       id,
       title: patch.title ?? null,
       model: patch.model ?? null,
       effort: patch.effort ?? null,
+      fast: patch.fast ?? null,
       access: patch.access ?? null,
     }),
   /** `files`: describe only these paths; all changes when omitted. */

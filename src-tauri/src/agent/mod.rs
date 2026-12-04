@@ -48,6 +48,8 @@ pub struct CreateSession {
     pub model: Option<String>,
     #[serde(default)]
     pub effort: Option<String>,
+    #[serde(default)]
+    pub fast: Option<bool>,
     pub access: Option<String>,
 }
 
@@ -147,6 +149,7 @@ pub fn create(store: &Store, input: CreateSession) -> Result<SessionMeta> {
     let (default_model, default_effort) = store.read(|d| d.settings.session_defaults(&input.agent));
     let model = input.model.or(Some(default_model)).filter(|m| !m.trim().is_empty()).map(|m| m.trim().to_string());
     let effort = input.effort.and_then(|e| valid_effort(&e)).unwrap_or(default_effort);
+    let fast = input.fast.unwrap_or_else(|| store.read(|d| d.settings.default_fast(&input.agent)));
     let meta = SessionMeta {
         id: new_id(),
         title: input.title.filter(|t| !t.trim().is_empty()).unwrap_or_else(|| "新会话".into()),
@@ -157,6 +160,8 @@ pub fn create(store: &Store, input: CreateSession) -> Result<SessionMeta> {
         model,
         active_model: None,
         effort: Some(effort),
+        fast: Some(fast),
+        fast_state: None,
         access: input.access.unwrap_or_else(|| store.read(|d| d.settings.default_access.clone())),
         created_at: now,
         updated_at: now,
@@ -228,6 +233,11 @@ fn build_command(meta: &SessionMeta, bin: &str, extras: &TurnExtras) -> (tokio::
         if let Some(e) = &effort {
             cmd.args(["--effort", e]);
         }
+        if let Some(f) = meta.fast {
+            // What `--fast-mode on|off` does on CLIs new enough to have it: a
+            // flag-level `fastMode` setting, above the one in settings.json.
+            cmd.arg("--settings").arg(format!("{{\"fastMode\":{f}}}"));
+        }
         if let Some(id) = &meta.agent_session_id {
             cmd.args(["--resume", id]);
         }
@@ -262,8 +272,23 @@ fn build_command(meta: &SessionMeta, bin: &str, extras: &TurnExtras) -> (tokio::
         if let Some(e) = &effort {
             cmd.arg("-c").arg(format!("model_reasoning_effort=\"{e}\""));
         }
+        if let Some(tier) = codex_service_tier(meta.fast, codex_config_value("service_tier").is_some()) {
+            cmd.arg("-c").arg(format!("service_tier=\"{tier}\""));
+        }
         cmd.arg("-");
         (cmd, true)
+    }
+}
+
+/// The `service_tier` a Codex turn is given. `fast` (Codex's own name for its
+/// Fast mode, the `priority` tier; newer CLIs take the catalog id too) turns it
+/// on; off is the standard tier, said out loud only when `config.toml` picks a
+/// tier itself, since CLIs before tier ids know no `default`.
+fn codex_service_tier(fast: Option<bool>, config_sets_tier: bool) -> Option<&'static str> {
+    match fast {
+        Some(true) => Some("fast"),
+        Some(false) if config_sets_tier => Some("default"),
+        _ => None,
     }
 }
 
@@ -302,14 +327,17 @@ pub async fn send(app: AppHandle, session_id: String, text: String, attachments:
     }
     let meta = store.read(|d| d.sessions.iter().find(|s| s.id == session_id).cloned()).ok_or("会话不存在")?;
     // Sessions from before effort was tracked take the default from Settings.
-    let meta = match meta.effort {
-        Some(_) => meta,
-        None => {
-            let e = store.read(|d| d.settings.session_defaults(&meta.agent).1);
-            let m = update_meta(&store, &session_id, |m| m.effort = Some(e))?;
-            emit_meta(&app, &m);
-            m
-        }
+    // Likewise fast mode.
+    let meta = if meta.effort.is_some() && meta.fast.is_some() {
+        meta
+    } else {
+        let (e, f) = store.read(|d| (d.settings.session_defaults(&meta.agent).1, d.settings.default_fast(&meta.agent)));
+        let m = update_meta(&store, &session_id, |m| {
+            m.effort.get_or_insert(e);
+            m.fast.get_or_insert(f);
+        })?;
+        emit_meta(&app, &m);
+        m
     };
     if !Path::new(&meta.cwd).is_dir() {
         bail!("工作目录不存在: {}", meta.cwd);
@@ -455,6 +483,11 @@ async fn run_turn(
                         emit_meta(&app, &m);
                     }
                 }
+                Out::FastState(st) => {
+                    if let Ok(m) = update_meta(&store, &session_id, |m| m.fast_state = Some(st)) {
+                        emit_meta(&app, &m);
+                    }
+                }
                 Out::Touch(files) => {
                     let now = now_ms();
                     if let Ok(m) = update_meta(&store, &session_id, |m| {
@@ -561,6 +594,14 @@ mod tests {
     }
 
     #[test]
+    fn codex_fast_mode_tier() {
+        assert_eq!(codex_service_tier(Some(true), false), Some("fast"));
+        assert_eq!(codex_service_tier(Some(false), false), None);
+        assert_eq!(codex_service_tier(Some(false), true), Some("default"));
+        assert_eq!(codex_service_tier(None, true), None);
+    }
+
+    #[test]
     fn snapshot_diff_detects_new_changed_and_vanished() {
         let t = Some(std::time::SystemTime::UNIX_EPOCH);
         let mut before: Fingerprint = HashMap::new();
@@ -606,7 +647,7 @@ pub fn delete(store: &Store, agents: &Agents, id: &str) -> Result<()> {
     Ok(())
 }
 
-pub fn patch(store: &Store, id: &str, title: Option<String>, model: Option<String>, effort: Option<String>, access: Option<String>) -> Result<SessionMeta> {
+pub fn patch(store: &Store, id: &str, title: Option<String>, model: Option<String>, effort: Option<String>, fast: Option<bool>, access: Option<String>) -> Result<SessionMeta> {
     if let Some(e) = &effort {
         if valid_effort(e).is_none() {
             bail!("无效的思考强度: {e}");
@@ -621,11 +662,18 @@ pub fn patch(store: &Store, id: &str, title: Option<String>, model: Option<Strin
             if model != m.model {
                 // The reported model belongs to the old selection; refresh on the next turn.
                 m.active_model = None;
+                m.fast_state = None;
             }
             m.model = model;
         }
         if let Some(e) = effort.as_deref().and_then(valid_effort) {
             m.effort = Some(e);
+        }
+        if let Some(f) = fast {
+            if m.fast != Some(f) {
+                m.fast_state = None;
+            }
+            m.fast = Some(f);
         }
         if let Some(a) = access {
             m.access = a;
@@ -644,10 +692,15 @@ pub fn default_model(agent: &str) -> Option<String> {
         let v: serde_json::Value = serde_json::from_str(&text).ok()?;
         v.get("model").and_then(|m| m.as_str()).map(str::trim).filter(|m| !m.is_empty()).map(String::from)
     } else {
-        let dir = std::env::var_os("CODEX_HOME").map(std::path::PathBuf::from).unwrap_or_else(|| home.join(".codex"));
-        let text = std::fs::read_to_string(dir.join("config.toml")).ok()?;
-        toml_top_level_string(&text, "model")
+        codex_config_value("model")
     }
+}
+
+/// A top-level string of Codex's `config.toml`.
+fn codex_config_value(key: &str) -> Option<String> {
+    let dir = std::env::var_os("CODEX_HOME").map(std::path::PathBuf::from).or_else(|| dirs::home_dir().map(|h| h.join(".codex")))?;
+    let text = std::fs::read_to_string(dir.join("config.toml")).ok()?;
+    toml_top_level_string(&text, key)
 }
 
 /// Reads `key = "value"` from the top-level table of a TOML document.

@@ -341,8 +341,8 @@ pub fn session_delete(store: S<'_>, agents: State<'_, Arc<Agents>>, id: String) 
 }
 
 #[tauri::command]
-pub fn session_patch(store: S<'_>, id: String, title: Option<String>, model: Option<String>, effort: Option<String>, access: Option<String>) -> Result<SessionMeta> {
-    agent::patch(&store, &id, title, model, effort, access)
+pub fn session_patch(store: S<'_>, id: String, title: Option<String>, model: Option<String>, effort: Option<String>, fast: Option<bool>, access: Option<String>) -> Result<SessionMeta> {
+    agent::patch(&store, &id, title, model, effort, fast, access)
 }
 
 #[tauri::command]

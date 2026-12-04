@@ -14,6 +14,11 @@ export function defaultEffortOf(settings: { claudeEffort?: string; codexEffort?:
   return (agent === "codex" ? settings?.codexEffort : settings?.claudeEffort) || "medium";
 }
 
+/** Whether new sessions of `agent` start in fast mode, from Settings. */
+export function defaultFastOf(settings: { claudeFast?: boolean; codexFast?: boolean } | null | undefined, agent: AgentKind): boolean {
+  return !!(agent === "codex" ? settings?.codexFast : settings?.claudeFast);
+}
+
 /** Levels `model` offers ("" = the CLI's default model), asked once per app run (or on refresh). */
 const cache = new Map<string, Promise<EffortList>>();
 export function useEffortList(agent: AgentKind, model: string) {
