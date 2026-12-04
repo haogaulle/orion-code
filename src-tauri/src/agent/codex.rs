@@ -26,6 +26,24 @@ pub struct CodexTurn {
     pub writable_roots: Vec<String>,
 }
 
+/// Feature flags Orion turns on for every app-server (`-c features.<name>=true`):
+/// request_user_input comes with collaboration modes, and outside Plan mode it
+/// is behind a flag of its own.
+pub const FEATURES: &[&str] = &["collaboration_modes", "default_mode_request_user_input"];
+
+/// Whether a warning is only Codex's notice that under-development features
+/// are on, naming none but the ones Orion turns on itself.
+fn only_our_unstable_features(text: &str) -> bool {
+    const MARK: &str = "under-development features enabled:";
+    let Some(at) = text.to_lowercase().find(MARK) else {
+        return false;
+    };
+    let rest = &text[at + MARK.len()..];
+    let list = rest.split(". ").next().unwrap_or(rest).trim().trim_end_matches('.');
+    let names: Vec<&str> = list.split(',').map(str::trim).filter(|n| !n.is_empty()).collect();
+    !names.is_empty() && names.iter().all(|n| FEATURES.contains(n))
+}
+
 const INIT: i64 = 0;
 const THREAD: i64 = 1;
 const TURN: i64 = 2;
@@ -378,9 +396,16 @@ impl CodexParser {
             "configWarning" => {
                 let details = s(p, "details");
                 let msg = if details.is_empty() { s(p, "summary").to_string() } else { format!("{}\n{details}", s(p, "summary")) };
-                out.push(Out::Item(Item::notice("warn", format!("Codex 配置警告: {msg}"))));
+                if !only_our_unstable_features(&msg) {
+                    out.push(Out::Item(Item::notice("warn", format!("Codex 配置警告: {msg}"))));
+                }
             }
-            "warning" => out.push(Out::Item(Item::notice("warn", s(p, "message")))),
+            "warning" => {
+                let msg = s(p, "message");
+                if !only_our_unstable_features(msg) {
+                    out.push(Out::Item(Item::notice("warn", msg)));
+                }
+            }
             "serverRequest/resolved" => {
                 // Answered elsewhere or given up on by the server.
                 let key = p.get("requestId").map(|r| r.as_str().map(String::from).unwrap_or_else(|| r.to_string())).unwrap_or_default();
@@ -667,6 +692,22 @@ mod tests {
         // A failed steer is reported, not a failed turn.
         let o = p.feed(r#"{"id":10,"error":{"message":"turn mismatch"}}"#);
         assert!(matches!(&o[0], Out::Item(i) if i.kind == "notice") && !p.completed());
+    }
+
+    #[test]
+    fn hides_the_unstable_feature_warning_for_our_own_flags() {
+        let ours = "Under-development features enabled: default_mode_request_user_input. Under-development features are incomplete and may behave unpredictably. To suppress this warning, set `suppress_unstable_features_warning = true` in C:\\Users\\u\\.codex\\config.toml.";
+        assert!(only_our_unstable_features(ours));
+        assert!(only_our_unstable_features("Under-development features enabled: collaboration_modes, default_mode_request_user_input."));
+        assert!(!only_our_unstable_features("Under-development features enabled: default_mode_request_user_input, memories. Under-development …"));
+        assert!(!only_our_unstable_features("unknown feature `foo`"));
+        let mut p = CodexParser::new(cfg());
+        let line = json!({"method": "configWarning", "params": {"summary": ours, "details": null}}).to_string();
+        assert!(p.feed(&line).is_empty());
+        let line = json!({"method": "warning", "params": {"threadId": null, "message": ours}}).to_string();
+        assert!(p.feed(&line).is_empty());
+        let line = json!({"method": "configWarning", "params": {"summary": "Under-development features enabled: memories.", "details": null}}).to_string();
+        assert_eq!(p.feed(&line).len(), 1);
     }
 
     #[test]
