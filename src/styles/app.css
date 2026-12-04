@@ -411,6 +411,11 @@ textarea.input { height: auto; padding: 8px 10px; resize: vertical; }
 .md code { background: var(--bg3); padding: 1px 5px; border-radius: 4px; }
 .md-code { background: var(--bg2); border: 1px solid var(--line); border-radius: var(--radius); padding: 10px 12px; overflow-x: auto; margin: 8px 0; }
 .md-code code { background: none; padding: 0; }
+.md-code-wrap { position: relative; margin: 8px 0; }
+.md-code-wrap > .md-code { margin: 0; }
+.md-code-copy { position: absolute; top: 5px; right: 5px; background: var(--bg2); opacity: 0; transition: opacity .12s; }
+.md-code-wrap:hover .md-code-copy, .md-code-copy:focus-visible, .md-code-copy.done { opacity: 1; }
+.md-code-copy.done { color: var(--green); }
 .md-mermaid { border: 1px solid var(--line); border-radius: var(--radius); margin: 8px 0; background: var(--bg2); overflow: hidden; }
 .md-mermaid-bar { display: flex; align-items: center; gap: 6px; padding: 3px 6px 3px 10px; border-bottom: 1px solid var(--line); font-size: 11.5px; color: var(--fg2); }
 .md-mermaid-label { font-family: var(--mono); }
