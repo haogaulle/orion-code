@@ -9,6 +9,7 @@ import { Icon } from "../components/Icon";
 import { ChangesPanel } from "./ChangesPanel";
 import { FilePreview } from "./FilePreview";
 import { usePreview } from "../lib/preview";
+import { isSideToggleKey, SIDE_TOGGLE_HINT } from "../lib/keys";
 import { ChatView } from "./ChatView";
 
 export function SessionsView({ scope }: { scope: Scope }) {
@@ -23,6 +24,20 @@ export function SessionsView({ scope }: { scope: Scope }) {
   useEffect(() => {
     if (preview) setShowPanel(true);
   }, [preview?.n]); // eslint-disable-line react-hooks/exhaustive-deps
+  // In the "tabs" layout this panel is the right side panel, so Ctrl+Alt+B toggles it
+  // (in the "chat" layout the shortcut belongs to the layout's own side panel).
+  const tabsLayout = settings?.layout === "tabs";
+  useEffect(() => {
+    if (!tabsLayout) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (!isSideToggleKey(e)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      setShowPanel((v) => !v);
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [tabsLayout]);
   /** Multi-select: in select mode a plain click toggles; Ctrl/⌘-click and Shift-click work anytime. */
   const [selectMode, setSelectMode] = useState(false);
   const [picked, setPicked] = useState<Set<string>>(new Set());
@@ -281,7 +296,7 @@ export function SessionsView({ scope }: { scope: Scope }) {
             </div>
           </div>
         )}
-        <button className="panel-toggle" title={showPanel ? "隐藏侧边栏" : "显示侧边栏"} onClick={() => setShowPanel(!showPanel)}>
+        <button className="panel-toggle" title={`${showPanel ? "隐藏侧边栏" : "显示侧边栏"}${tabsLayout ? ` (${SIDE_TOGGLE_HINT})` : ""}`} onClick={() => setShowPanel(!showPanel)}>
           <Icon name="chevron" size={14} className={showPanel ? "" : "flip"} />
         </button>
       </div>

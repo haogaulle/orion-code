@@ -17,6 +17,7 @@ import { api } from "./api";
 import { useStore } from "./store";
 import type { TermEvent } from "./types";
 import { errMsg, uid } from "./util";
+import { isMac, isWindows, keysOf, SHORTCUT_GROUPS } from "./keys";
 
 export type SplitDir = "row" | "col"; // row: side by side, col: stacked
 export type Direction = "left" | "right" | "up" | "down";
@@ -67,8 +68,7 @@ export interface RunSpec {
   key: string;
 }
 
-export const isMac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
-export const isWindows = /Win/.test(navigator.platform || navigator.userAgent);
+export { isMac, isWindows };
 
 // ---------------------------------------------------------------- tree helpers
 
@@ -407,30 +407,11 @@ export function paneCount(s: ScopeTerms | undefined): number {
 // ---------------------------------------------------------------- shortcuts
 
 /** Shortcut list shown in the UI. */
-export const SHORTCUTS: [string, string][] = isMac
-  ? [
-      ["⌘D / ⌥⇧=", "向右拆分"],
-      ["⌘⇧D / ⌥⇧-", "向下拆分"],
-      ["⌘⌥ 方向键", "切换到相邻窗格"],
-      ["⌥⇧ 方向键", "调整窗格大小"],
-      ["⌘⇧↩", "最大化 / 还原当前窗格"],
-      ["⌘W", "关闭当前窗格"],
-      ["⌘T", "新建终端标签"],
-      ["⌃Tab / ⌃⇧Tab", "切换终端标签"],
-      ["⌃`", "显示终端 / 返回上一个标签页"],
-    ]
-  : [
-      ["Alt+Shift+= / Ctrl+Shift+D", "向右拆分"],
-      ["Alt+Shift+- / Ctrl+Shift+E", "向下拆分"],
-      ["Alt+方向键", "切换到相邻窗格"],
-      ["Alt+Shift+方向键", "调整窗格大小"],
-      ["Ctrl+Shift+Enter", "最大化 / 还原当前窗格"],
-      ["Ctrl+Shift+W", "关闭当前窗格"],
-      ["Ctrl+Shift+T", "新建终端标签"],
-      ["Ctrl+Tab / Ctrl+Shift+Tab", "切换终端标签"],
-      ["Ctrl+Shift+C / Ctrl+Shift+V", "复制 / 粘贴（Windows 下有选区时 Ctrl+C 复制，Ctrl+V 粘贴）"],
-      ["Ctrl+`", "显示终端 / 返回上一个标签页"],
-    ];
+/** Terminal shortcuts for the toolbar's help tooltip: keys on this platform, and what they do. */
+export const SHORTCUTS: [string, string][] = SHORTCUT_GROUPS.find((g) => g.id === "terminal")!.items.map((it) => [
+  keysOf(it).join(" / "),
+  it[2],
+]);
 
 const ARROWS: Record<string, Direction> = { ArrowLeft: "left", ArrowRight: "right", ArrowUp: "up", ArrowDown: "down" };
 
