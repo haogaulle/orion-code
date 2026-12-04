@@ -844,3 +844,15 @@ body.resizing-row .xterm, body.resizing-col .xterm { pointer-events: none; }
   .sessions:not(.no-panel):not(.previewing) { grid-template-columns: minmax(0, 1fr) minmax(0, 300px); }
   .sessions:not(.no-panel) > .session-list { display: none; }
 }
+
+/* Settings: shortcut table */
+.input.shortcut-filter { width: 220px; margin-bottom: 10px; }
+.shortcut-groups { display: flex; flex-direction: column; gap: 14px; }
+.shortcut-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.shortcut-table caption { text-align: left; font-weight: 600; color: var(--fg); padding: 0 0 4px; }
+.shortcut-table td { padding: 5px 8px; border-top: 1px solid var(--line); vertical-align: top; }
+.shortcut-table td:first-child { padding-left: 0; }
+.shortcut-keys { width: 46%; }
+.shortcut-keys kbd { white-space: nowrap; }
+.shortcut-keys > span { display: inline-flex; align-items: center; gap: 6px; margin-right: 6px; }
+.shortcut-keys kbd { font-family: var(--mono); font-size: 11px; padding: 1px 5px; border: 1px solid var(--line2); border-bottom-width: 2px; border-radius: 4px; background: var(--bg3); color: var(--fg); }

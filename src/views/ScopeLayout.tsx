@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useStore } from "../lib/store";
 import { useFiles } from "../lib/files";
-import { isMac, useTerms } from "../lib/terminal";
+import { useTerms } from "../lib/terminal";
+import { isMac, isSideToggleKey, SIDE_TOGGLE_HINT } from "../lib/keys";
 import { Icon } from "../components/Icon";
 import { TabBar, useFilesShow, useTerminalToggle } from "./RepoView";
 
@@ -169,6 +170,11 @@ function ChatLayout({ id, termKey, counts, render }: Props) {
         e.preventDefault();
         e.stopPropagation();
         setSide((s) => (s.open && s.max ? { ...s, max: false } : { ...s, open: true, max: true }));
+      } else if (isSideToggleKey(e)) {
+        // Ctrl+Alt+B shows / hides the side panel; capture phase, so the editor and the terminal do not get it first.
+        e.preventDefault();
+        e.stopPropagation();
+        setSide((s) => (s.open ? { ...s, open: false, max: false } : { ...s, open: true }));
       }
     };
     window.addEventListener("keydown", onKey, true);
@@ -233,7 +239,7 @@ function ChatLayout({ id, termKey, counts, render }: Props) {
               <button className="icon-btn" title={max ? `还原侧边栏 (${MAX_HINT})` : `最大化侧边栏 (${MAX_HINT})`} onClick={toggleMax}>
                 <Icon name={max ? "restore" : "maximize"} size={14} />
               </button>
-              <button className="icon-btn" title="收起侧边栏" onClick={() => setSide(close)}>
+              <button className="icon-btn" title={`收起侧边栏 (${SIDE_TOGGLE_HINT})`} onClick={() => setSide(close)}>
                 <Icon name="x" size={14} />
               </button>
             </div>
@@ -255,7 +261,7 @@ function ChatLayout({ id, termKey, counts, render }: Props) {
           </button>
         ))}
         <span className="grow" />
-        <button title={side.open ? "收起侧边栏" : "展开侧边栏"} onClick={() => setSide((s) => (s.open ? close(s) : { ...s, open: true }))}>
+        <button title={`${side.open ? "收起侧边栏" : "展开侧边栏"} (${SIDE_TOGGLE_HINT})`} onClick={() => setSide((s) => (s.open ? close(s) : { ...s, open: true }))}>
           <Icon name="splitRight" size={16} />
         </button>
       </nav>
