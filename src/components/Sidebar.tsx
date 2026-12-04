@@ -6,11 +6,11 @@ import type { Scope } from "../lib/types";
 import type { Repo, WorktreeEntry } from "../lib/types";
 import { baseName, samePath } from "../lib/util";
 import { MenuItem, openMenu } from "./ContextMenu";
+import { confirmOk } from "./Dialogs";
 import { CreateWorkspaceDialog } from "./CreateWorkspaceDialog";
 import { Icon } from "./Icon";
 import { ImportRepoDialog } from "./ImportRepoDialog";
 import { SettingsDialog } from "./SettingsDialog";
-import { TerminalsDialog } from "./TerminalsDialog";
 import { AddWorktreeDialog, AdoptDialog } from "./WorktreeDialogs";
 
 /** Marks finished sessions of a scope that have not been looked at yet. */
@@ -45,10 +45,35 @@ function TermBadge({ scope }: { scope: Scope }) {
   );
 }
 
+/** Close every terminal of a scope, asking first when project commands are still running in them. */
+async function closeScopeTerminals(scope: Scope, name: string) {
+  const key = scopeKey(scope);
+  const st = useTerms.getState();
+  const running = scopePanes(st.scopes[key]).filter(({ pane }) => {
+    const m = st.meta[pane];
+    return m?.run && m.runState !== "done";
+  }).length;
+  if (running > 0) {
+    const ok = await confirmOk({
+      title: `关闭「${name}」的全部终端`,
+      message: `其中 ${running} 个终端仍在运行项目命令，关闭会结束这些命令。`,
+      danger: true,
+      okText: "全部关闭",
+    });
+    if (!ok) return;
+  }
+  useTerms.getState().closeScope(key);
+}
+
+/** Context-menu entry that closes all terminals of a scope; disabled when it has none. */
+function closeTermsItem(scope: Scope, name: string): MenuItem {
+  const n = paneCount(useTerms.getState().scopes[scopeKey(scope)]);
+  return { label: `关闭全部终端${n ? `（${n}）` : ""}`, danger: n > 0, disabled: n === 0, onClick: () => closeScopeTerminals(scope, name) };
+}
+
 export function Sidebar() {
   const { repos, workspaces, sessions, selection, select } = useStore();
-  const [dialog, setDialog] = useState<"import" | "workspace" | "settings" | "terminals" | null>(null);
-  const termTotal = useTerms((s) => Object.keys(s.meta).length);
+  const [dialog, setDialog] = useState<"import" | "workspace" | "settings" | null>(null);
   const [addingWt, setAddingWt] = useState<Repo | null>(null);
   const [filter, setFilter] = useState("");
 
@@ -61,6 +86,8 @@ export function Sidebar() {
     { separator: true },
     ...(useStore.getState().settings?.openers ?? []).map((o) => ({ label: `用 ${o.name} 打开`, onClick: () => run(() => api.openPath(r.path, o.id)) })),
     { label: "在文件管理器中打开", onClick: () => run(() => api.openPath(r.path, "explorer")) },
+    { separator: true },
+    closeTermsItem({ kind: "repo", id: r.id }, r.name),
   ];
 
   return (
@@ -84,6 +111,7 @@ export function Sidebar() {
             key={w.id}
             className={`side-item ${selection?.kind === "workspace" && selection.id === w.id ? "active" : ""}`}
             onClick={() => select({ kind: "workspace", id: w.id })}
+            onContextMenu={(e) => openMenu(e, [closeTermsItem({ kind: "workspace", id: w.id }, w.name)])}
           >
             <Icon name="workspace" size={15} />
             <div className="side-text">
@@ -111,7 +139,7 @@ export function Sidebar() {
             className={`side-item ${selection?.kind === "repo" && selection.id === r.id ? "active" : ""}`}
             onClick={() => select({ kind: "repo", id: r.id })}
             onContextMenu={(e) => openMenu(e, repoMenu(r))}
-            title={`${r.path}\n右键可新建工作树`}
+            title={`${r.path}\n右键可新建工作树、关闭全部终端`}
           >
             <Icon name="repo" size={15} />
             <div className="side-text">
@@ -137,15 +165,11 @@ export function Sidebar() {
 
       <div className="side-foot">
         <button className="btn ghost" onClick={() => setDialog("settings")}><Icon name="settings" size={15} /> 设置</button>
-        <button className="btn ghost" title="查看所有打开的终端" onClick={() => setDialog("terminals")}>
-          <Icon name="terminal" size={15} /> 终端{termTotal > 0 && <span className="count">{termTotal}</span>}
-        </button>
       </div>
 
       {dialog === "import" && <ImportRepoDialog onClose={() => setDialog(null)} />}
       {dialog === "workspace" && <CreateWorkspaceDialog onClose={() => setDialog(null)} />}
       {dialog === "settings" && <SettingsDialog onClose={() => setDialog(null)} />}
-      {dialog === "terminals" && <TerminalsDialog onClose={() => setDialog(null)} />}
       {addingWt && (
         <AddWorktreeDialog
           repoPath={addingWt.path}
@@ -257,6 +281,8 @@ function WorktreeSection({ filter, onAdd }: { filter: string; onAdd: (r: Repo) =
                 ? { label: `前往工作区「${w.workspace.name}」`, onClick: () => select({ kind: "workspace", id: w.workspace!.id }) }
                 : { label: "移入工作区…", disabled: w.isMain || !w.exists || w.locked, onClick: () => setAdopting({ repo, w }) },
               { label: "复制路径", onClick: () => navigator.clipboard.writeText(w.path) },
+              { separator: true },
+              closeTermsItem({ kind: "worktree", id: w.path }, w.branch ?? baseName(w.path)),
             ])
           }
           title={`${w.path}\n仓库：${repo.name}\n${w.branch ?? `detached ${w.shortHead ?? ""}`}${w.lockReason ? `\n锁定：${w.lockReason}` : ""}${w.workspace ? `\n工作区：${w.workspace.name}` : ""}`}
