@@ -28,7 +28,7 @@ export function QuestionCard({ q, sessionId, answerable }: { q: AgentQuestion; s
   const live = q.status === "pending" && answerable && !!sessionId;
 
   if (!live) {
-    const note = q.status === "answered" ? null : "未回答：本轮已结束";
+    const note = q.status === "answered" ? null : q.async ? "未回答" : "未回答：本轮已结束";
     return (
       <div className={`question-card done ${q.status}`}>
         <div className="question-title">❓ Agent 的提问{note && <span className="muted"> · {note}</span>}</div>
@@ -75,7 +75,10 @@ export function QuestionCard({ q, sessionId, answerable }: { q: AgentQuestion; s
 
   return (
     <div className="question-card">
-      <div className="question-title">❓ Agent 在等你的回答</div>
+      <div className="question-title">
+        {q.async ? "❓ Agent 的提问" : "❓ Agent 在等你的回答"}
+        {q.async && <span className="muted"> · 回答会作为消息发给 Agent</span>}
+      </div>
       {q.questions.map((a) => {
         const d = draft(a);
         return (

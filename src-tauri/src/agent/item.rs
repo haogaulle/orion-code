@@ -39,6 +39,19 @@ pub struct Question {
     /// Answers by question id.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub answers: Option<Answers>,
+    /// Asked without stopping the turn (Codex `request_user_input_async`):
+    /// the answer goes back as a message from the user, not as a reply.
+    #[serde(default, rename = "async", skip_serializing_if = "std::ops::Not::not")]
+    pub asynchronous: bool,
+}
+
+/// The message that answers async questions.
+pub fn async_answer_text(questions: &[Ask], answers: &Answers) -> String {
+    questions
+        .iter()
+        .filter_map(|q| answers.get(&q.id).filter(|a| !a.is_empty()).map(|a| format!("{}\n→ {}", q.question, a.join("、"))))
+        .collect::<Vec<_>>()
+        .join("\n\n")
 }
 
 pub type Answers = std::collections::BTreeMap<String, Vec<String>>;

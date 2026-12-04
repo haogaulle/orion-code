@@ -145,6 +145,11 @@ export function ChatView({ session }: { session: SessionMeta }) {
   // The reply is still streaming while it is the newest item of a running turn.
   const streamingAt = running && items[items.length - 1]?.kind === "assistant" ? items.length - 1 : -1;
   const since = running ? turnStart(items) : null;
+  // Async questions stay answerable until the user sends something else.
+  const lastUser = useMemo(() => {
+    for (let i = items.length - 1; i >= 0; i--) if (items[i].kind === "user") return i;
+    return -1;
+  }, [items]);
 
   // ---------- attachments ----------
   const sid = useRef(session.id);
@@ -448,7 +453,7 @@ export function ChatView({ session }: { session: SessionMeta }) {
             motion={motion}
             summary={summaries[it.id]}
             sessionId={session.id}
-            running={running}
+            canAnswer={it.kind === "question" && (it.question?.async ? i > lastUser : running)}
           />
         ))}
         </FileLinkContext.Provider>

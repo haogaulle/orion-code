@@ -73,7 +73,7 @@ impl ClaudeParser {
         let tool_use_id = s(&req, "tool_use_id");
         let id = if tool_use_id.is_empty() { format!("q-{request_id}") } else { format!("q-{tool_use_id}") };
         let item = Item {
-            question: Some(Question { request_id: request_id.clone(), questions, status: "pending".into(), answers: None }),
+            question: Some(Question { request_id: request_id.clone(), questions, status: "pending".into(), answers: None, asynchronous: false }),
             ..Item::new(id, "question")
         };
         out.push(Out::Item(item.clone()));

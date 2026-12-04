@@ -179,6 +179,8 @@ export interface AgentQuestion {
   status: "pending" | "answered" | "cancelled";
   /** Answers by question id. */
   answers?: Record<string, string[]>;
+  /** Asked without stopping the turn (Codex request_user_input_async): answered with a message. */
+  async?: boolean;
 }
 
 export interface Ask {
