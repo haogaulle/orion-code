@@ -240,6 +240,8 @@ textarea.input { height: auto; padding: 8px 10px; resize: vertical; }
 .chat-layout > .side-divider, .chat-layout > .work-side, .chat-layout > .side-rail { flex: none; }
 .chat-layout-main { display: flex; min-height: 0; overflow: hidden; container: main / inline-size; }
 .chat-layout-main > * { flex: 1; min-width: 0; }
+.chat-layout-main[hidden] { display: none; }
+.chat-layout.side-max > .work-side { flex: 1; }
 .side-divider { width: 5px; margin: 0 -2px; cursor: col-resize; position: relative; z-index: 3; }
 .side-divider::after { content: ""; position: absolute; top: 0; bottom: 0; left: 2px; width: 1px; background: var(--line); }
 .side-divider:hover::after { left: 1px; width: 3px; background: var(--accent); }

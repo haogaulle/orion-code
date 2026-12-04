@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useStore } from "../lib/store";
 import { useFiles } from "../lib/files";
-import { useTerms } from "../lib/terminal";
+import { isMac, useTerms } from "../lib/terminal";
 import { Icon } from "../components/Icon";
 import { TabBar, useFilesShow, useTerminalToggle } from "./RepoView";
 
@@ -27,6 +27,8 @@ const SIDE_DEFAULT = 520;
 const MAIN_MIN = 520;
 /** Width of the icon rail at the right edge (matches .side-rail). */
 const RAIL_W = 52;
+/** Maximizes / restores the side panel (⌘⇧M on macOS). */
+const MAX_HINT = isMac ? "⌘⇧M" : "Ctrl+Shift+M";
 
 function load<T>(key: string, fallback: T): T {
   try {
@@ -121,12 +123,14 @@ function TabsLayout({ id, termKey, counts, render }: Props) {
 interface Side {
   pane: Pane;
   open: boolean;
+  /** The panel fills the whole view, hiding the chat (which stays mounted). */
+  max?: boolean;
 }
 
 function ChatLayout({ id, termKey, counts, render }: Props) {
   const [side, setSide] = useState<Side>(() => {
     const s = load<Partial<Side>>(`side.${id}`, {});
-    return { pane: PANES.includes(s.pane as Pane) ? (s.pane as Pane) : "files", open: s.open ?? true };
+    return { pane: PANES.includes(s.pane as Pane) ? (s.pane as Pane) : "files", open: s.open ?? true, max: !!s.max };
   });
   const [width, setWidth] = useState(() => load<number>("side.width", SIDE_DEFAULT));
   /** Where Ctrl+` returns to after showing the terminal. */
@@ -137,7 +141,7 @@ function ChatLayout({ id, termKey, counts, render }: Props) {
 
   const show = (t: Tab) => {
     if (t === "sessions") return;
-    setSide({ pane: t, open: true });
+    setSide((s) => ({ ...s, pane: t, open: true }));
   };
 
   // Ctrl+` opens the terminal in the side panel, and pressing it again puts the panel back as it was.
@@ -152,15 +156,26 @@ function ChatLayout({ id, termKey, counts, render }: Props) {
             return b && !(b.open && b.pane === "terminal") ? b : { ...s, open: false };
           }
           before.current = s;
-          return { pane: "terminal", open: true };
+          return { ...s, pane: "terminal", open: true };
         });
+      } else if (
+        (isMac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey) &&
+        e.shiftKey &&
+        !e.altKey &&
+        e.code === "KeyM" &&
+        !e.repeat
+      ) {
+        // Ctrl+Shift+M maximizes the side panel (opening it if needed), and restores it when pressed again.
+        e.preventDefault();
+        e.stopPropagation();
+        setSide((s) => (s.open && s.max ? { ...s, max: false } : { ...s, open: true, max: true }));
       }
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
   }, []);
 
-  useTerminalShow(termKey, () => setSide({ pane: "terminal", open: true }));
+  useTerminalShow(termKey, () => setSide((s) => ({ ...s, pane: "terminal", open: true })));
 
   // Opening a file elsewhere (e.g. from the changes list) shows the Files pane.
   const req = useFiles((s) => s.scopes[termKey]?.showReq ?? 0);
@@ -168,7 +183,7 @@ function ChatLayout({ id, termKey, counts, render }: Props) {
   useEffect(() => {
     if (req !== seen.current) {
       seen.current = req;
-      setSide({ pane: "files", open: true });
+      setSide((s) => ({ ...s, pane: "files", open: true }));
     }
   }, [req]);
 
@@ -198,19 +213,27 @@ function ChatLayout({ id, termKey, counts, render }: Props) {
     document.body.classList.add("resizing-row");
   };
 
-  const pick = (p: Pane) => setSide((s) => (s.open && s.pane === p ? { ...s, open: false } : { pane: p, open: true }));
+  /** Closing the panel also leaves the maximized state, so reopening it never hides the chat by surprise. */
+  const close = (s: Side): Side => ({ ...s, open: false, max: false });
+  const pick = (p: Pane) => setSide((s) => (s.open && s.pane === p ? close(s) : { ...s, pane: p, open: true }));
+  const toggleMax = () => setSide((s) => ({ ...s, open: true, max: !(s.open && s.max) }));
+  const max = side.open && !!side.max;
 
   return (
-    <div className="view-body chat-layout" ref={box}>
-      <div className="chat-layout-main">{render("sessions", show)}</div>
+    <div className={`view-body chat-layout${max ? " side-max" : ""}`} ref={box}>
+      {/* Hidden rather than unmounted while the panel is maximized, so the chat keeps its state and scroll. */}
+      <div className="chat-layout-main" hidden={max}>{render("sessions", show)}</div>
       {side.open && (
         <>
-          <div className="side-divider" onPointerDown={drag} onDoubleClick={() => setWidth(clampW(SIDE_DEFAULT))} />
-          <aside className="work-side" style={{ width: clampW(width) }}>
-            <div className="work-side-head">
+          {!max && <div className="side-divider" onPointerDown={drag} onDoubleClick={() => setWidth(clampW(SIDE_DEFAULT))} />}
+          <aside className="work-side" style={max ? undefined : { width: clampW(width) }}>
+            <div className="work-side-head" onDoubleClick={(e) => e.target === e.currentTarget && toggleMax()}>
               <Icon name={META[side.pane].icon} size={14} />
               <span className="grow">{META[side.pane].side}</span>
-              <button className="icon-btn" title="收起侧边栏" onClick={() => setSide({ ...side, open: false })}>
+              <button className="icon-btn" title={max ? `还原侧边栏 (${MAX_HINT})` : `最大化侧边栏 (${MAX_HINT})`} onClick={toggleMax}>
+                <Icon name={max ? "restore" : "maximize"} size={14} />
+              </button>
+              <button className="icon-btn" title="收起侧边栏" onClick={() => setSide(close)}>
                 <Icon name="x" size={14} />
               </button>
             </div>
@@ -232,7 +255,7 @@ function ChatLayout({ id, termKey, counts, render }: Props) {
           </button>
         ))}
         <span className="grow" />
-        <button title={side.open ? "收起侧边栏" : "展开侧边栏"} onClick={() => setSide({ ...side, open: !side.open })}>
+        <button title={side.open ? "收起侧边栏" : "展开侧边栏"} onClick={() => setSide((s) => (s.open ? close(s) : { ...s, open: true }))}>
           <Icon name="splitRight" size={16} />
         </button>
       </nav>
