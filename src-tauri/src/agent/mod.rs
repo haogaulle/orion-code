@@ -260,8 +260,9 @@ fn build_command(meta: &SessionMeta, bin: &str, extras: &TurnExtras) -> tokio::p
             cmd.args(["--resume", id]);
         }
     } else {
-        // request_user_input outside Plan mode is behind a feature flag.
-        cmd.args(["-c", "features.default_mode_request_user_input=true", "app-server"]);
+        // request_user_input comes with collaboration modes, and outside Plan
+        // mode it is behind a flag of its own.
+        cmd.args(["-c", "features.collaboration_modes=true", "-c", "features.default_mode_request_user_input=true", "app-server"]);
     }
     cmd
 }

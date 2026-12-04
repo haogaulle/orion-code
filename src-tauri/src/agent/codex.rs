@@ -109,7 +109,8 @@ impl CodexParser {
         p
     }
 
-    fn turn_params(&self, thread_id: &str) -> Value {
+    /// `model`: what the thread runs on, when known.
+    fn turn_params(&self, thread_id: &str, model: Option<&str>) -> Value {
         let mut input = vec![json!({"type": "text", "text": self.cfg.prompt, "text_elements": []})];
         input.extend(self.cfg.images.iter().map(|p| json!({"type": "localImage", "path": p})));
         let mut p = json!({"threadId": thread_id, "input": input});
@@ -121,6 +122,14 @@ impl CodexParser {
         }
         if let Some(t) = &self.cfg.service_tier {
             p["serviceTier"] = json!(t);
+        }
+        if let Some(m) = self.cfg.model.as_deref().or(model) {
+            // Default mode, said explicitly: its instructions are the ones that
+            // tell the model request_user_input is there to ask the user.
+            p["collaborationMode"] = json!({
+                "mode": "default",
+                "settings": {"model": m, "reasoning_effort": self.cfg.effort, "developer_instructions": null},
+            });
         }
         if self.cfg.sandbox == "workspace-write" && !self.cfg.writable_roots.is_empty() {
             p["sandboxPolicy"] = json!({
@@ -173,10 +182,11 @@ impl CodexParser {
                     return;
                 };
                 out.push(Out::SessionId(tid.clone()));
-                if let Some(m) = result.get("model").and_then(Value::as_str).filter(|m| !m.is_empty()) {
+                let model = result.get("model").and_then(Value::as_str).filter(|m| !m.is_empty());
+                if let Some(m) = model {
                     out.push(Out::Model(m.to_string()));
                 }
-                out.push(request(TURN, "turn/start", self.turn_params(&tid)));
+                out.push(request(TURN, "turn/start", self.turn_params(&tid, model)));
                 self.thread_id = Some(tid);
             }
             _ => {}
@@ -319,6 +329,13 @@ impl CodexParser {
                 let retry = p.get("willRetry").and_then(Value::as_bool).unwrap_or(false);
                 out.push(Out::Item(Item::notice(if retry { "warn" } else { notice_level(msg) }, msg)));
             }
+            // Config the server could not use (an unknown feature flag, say) shows up here.
+            "configWarning" => {
+                let details = s(p, "details");
+                let msg = if details.is_empty() { s(p, "summary").to_string() } else { format!("{}\n{details}", s(p, "summary")) };
+                out.push(Out::Item(Item::notice("warn", format!("Codex 配置警告: {msg}"))));
+            }
+            "warning" => out.push(Out::Item(Item::notice("warn", s(p, "message")))),
             "serverRequest/resolved" => {
                 // Answered elsewhere or given up on by the server.
                 let key = p.get("requestId").map(|r| r.as_str().map(String::from).unwrap_or_else(|| r.to_string())).unwrap_or_default();
@@ -514,6 +531,10 @@ mod tests {
         assert_eq!(t["params"]["effort"], "high");
         assert_eq!(t["params"]["serviceTier"], "fast");
         assert_eq!(t["params"]["sandboxPolicy"]["writableRoots"], json!(["/m"]));
+        assert_eq!(t["params"]["collaborationMode"]["mode"], "default");
+        assert_eq!(t["params"]["collaborationMode"]["settings"]["model"], "gpt-5");
+        assert_eq!(t["params"]["collaborationMode"]["settings"]["reasoning_effort"], "high");
+        assert!(t["params"]["collaborationMode"]["settings"]["developer_instructions"].is_null());
     }
 
     #[test]
