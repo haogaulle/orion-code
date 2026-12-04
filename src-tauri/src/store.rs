@@ -105,6 +105,13 @@ pub struct SessionMeta {
     /// (older sessions get the Settings default on their next turn).
     #[serde(default)]
     pub effort: Option<String>,
+    /// Fast mode passed to the CLI (Claude Code `fastMode`, Codex `service_tier`);
+    /// `None` for sessions from before it was tracked (the CLI's own setting applies).
+    #[serde(default)]
+    pub fast: Option<bool>,
+    /// Fast mode as the CLI reported it on the last turn ("on" | "off" | "cooldown"; Claude Code only).
+    #[serde(default)]
+    pub fast_state: Option<String>,
     /// "readonly" | "edit" | "full"
     pub access: String,
     pub created_at: i64,
@@ -153,6 +160,10 @@ pub struct Settings {
     pub codex_model: String,
     /// Reasoning effort new Codex sessions start with.
     pub codex_effort: String,
+    /// Whether new Claude Code sessions start in fast mode.
+    pub claude_fast: bool,
+    /// Whether new Codex sessions start in fast mode.
+    pub codex_fast: bool,
     pub openers: Vec<Opener>,
     pub motion: MotionSettings,
     /// Extra folders scanned for skills / prompt commands.
@@ -179,6 +190,11 @@ impl Settings {
     pub fn session_defaults(&self, agent: &str) -> (String, String) {
         let (m, e) = if agent == "codex" { (&self.codex_model, &self.codex_effort) } else { (&self.claude_model, &self.claude_effort) };
         (m.trim().to_string(), crate::agent::valid_effort(e).unwrap_or_else(|| crate::agent::DEFAULT_EFFORT.into()))
+    }
+
+    /// Whether a new session of `agent` starts in fast mode.
+    pub fn default_fast(&self, agent: &str) -> bool {
+        if agent == "codex" { self.codex_fast } else { self.claude_fast }
     }
 }
 
@@ -215,6 +231,8 @@ impl Default for Settings {
             claude_effort: crate::agent::DEFAULT_EFFORT.into(),
             codex_model: String::new(),
             codex_effort: crate::agent::DEFAULT_EFFORT.into(),
+            claude_fast: false,
+            codex_fast: false,
             openers: default_openers(),
             motion: MotionSettings::default(),
             skill_dirs: vec![],

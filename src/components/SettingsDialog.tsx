@@ -86,6 +86,7 @@ const LAYOUT_OPTIONS: [key: Settings["layout"], label: string, desc: string][] =
 function SessionDefaults({ agent, s, setS }: { agent: AgentKind; s: Settings; setS: (s: Settings) => void }) {
   const modelKey = agent === "claude" ? "claudeModel" : "codexModel";
   const effortKey = agent === "claude" ? "claudeEffort" : "codexEffort";
+  const fastKey = agent === "claude" ? "claudeFast" : "codexFast";
   const model = (s[modelKey] ?? "").trim();
   const effort = defaultEffortOf(s, agent);
   const [models, setModels] = useState<ModelOption[]>([]);
@@ -126,6 +127,18 @@ function SessionDefaults({ agent, s, setS }: { agent: AgentKind; s: Settings; se
         </select>
         <div className="hint">{hint}</div>
       </div>
+      <label className="check-row">
+        <input type="checkbox" checked={!!s[fastKey]} onChange={(e) => setS({ ...s, [fastKey]: e.target.checked })} />
+        <span>
+          {agent === "claude" ? "Claude Code" : "Codex"} 新会话默认开启快速模式
+          <span className="hint">
+            {agent === "claude"
+              ? "传入 fastMode 设置（同 CLI 的 /fast）：输出更快，按更高单价计费；需模型与账户支持"
+              : "传入 service_tier=\"fast\"（同 CLI 的 /fast）：约 2 倍速度，消耗更多用量；需模型支持"}
+            {list?.fast === false ? `。当前默认模型${list.model ? `（${list.model}）` : ""}不支持` : ""}
+          </span>
+        </span>
+      </label>
     </div>
   );
 }

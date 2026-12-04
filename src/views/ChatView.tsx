@@ -15,7 +15,7 @@ import { promptDialog } from "../components/Dialogs";
 import { Loading } from "../components/Loading";
 import { Icon } from "../components/Icon";
 import { Picker, type PickerOption } from "../components/Picker";
-import { defaultEffortOf, effortName, useEffortList } from "../lib/effort";
+import { defaultEffortOf, defaultFastOf, effortName, useEffortList } from "../lib/effort";
 import { Elapsed, liveStatus, Odometer, turnStart, turnSummaries, useMotion } from "../components/ChatMotion";
 
 const EMPTY: never[] = [];
@@ -336,7 +336,7 @@ export function ChatView({ session }: { session: SessionMeta }) {
     }
   };
 
-  const patch = async (p: { title?: string; model?: string; effort?: string; access?: Access }) => {
+  const patch = async (p: { title?: string; model?: string; effort?: string; fast?: boolean; access?: Access }) => {
     const m = await run(() => api.sessionPatch(session.id, p));
     if (m) useStore.getState().upsertSession(m);
   };
@@ -393,6 +393,19 @@ export function ChatView({ session }: { session: SessionMeta }) {
   ) : (
     `来源：${effortList?.source}${effortModel}`
   );
+
+  // Fast mode: Claude Code's `fastMode`, Codex's Fast service tier.
+  const fast = session.fast ?? defaultFastOf(settings, session.agent);
+  const fastUnsupported = effortList?.fast === false;
+  const fastTitle = [
+    `快速模式：${fast ? "开" : "关"}`,
+    session.agent === "claude" ? "Claude Code 快速模式：输出更快，按更高单价计费" : "Codex Fast 服务层级：约 2 倍速度，消耗更多用量",
+    fastUnsupported ? `当前模型${effortList?.model ? `（${effortList.model}）` : ""}不支持快速模式，开启后 CLI 会按普通速度运行` : null,
+    fast && session.fastState === "cooldown" ? "快速模式冷却中：额度用尽，暂以普通速度运行" : null,
+    fast && session.fastState === "off" ? "上一轮 Claude Code 未启用快速模式（账户、模型或组织设置不支持）" : null,
+  ]
+    .filter(Boolean)
+    .join("\n");
 
   return (
     <div className="chat">
@@ -565,6 +578,16 @@ export function ChatView({ session }: { session: SessionMeta }) {
             onSelect={(v) => patch({ effort: v })}
             footer={[{ label: effortsLoading ? "正在刷新…" : "刷新可用等级", onClick: refreshEfforts }]}
           />
+          <button
+            type="button"
+            className={`icon-btn fast-btn${fast ? " on" : ""}${fast && (fastUnsupported || (session.fastState && session.fastState !== "on")) ? " degraded" : ""}`}
+            title={fastTitle}
+            aria-pressed={fast}
+            disabled={running}
+            onClick={() => patch({ fast: !fast })}
+          >
+            <Icon name="fast" size={14} />
+          </button>
           <Picker
             label={ACCESS_LABEL[session.access]}
             title="操作权限"

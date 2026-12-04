@@ -453,7 +453,7 @@ mod tests {
     fn worktree_session(store: &Store, path: &str) -> String {
         crate::agent::create(
             store,
-            crate::agent::CreateSession { scope: Scope::Worktree(path.into()), agent: "claude".into(), title: None, model: None, effort: None, access: None },
+            crate::agent::CreateSession { scope: Scope::Worktree(path.into()), agent: "claude".into(), title: None, model: None, effort: None, fast: None, access: None },
         )
         .unwrap()
         .id
@@ -480,7 +480,7 @@ mod tests {
         // a missing directory can't host a new session
         assert!(crate::agent::create(
             &store,
-            crate::agent::CreateSession { scope: Scope::Worktree(moved), agent: "claude".into(), title: None, model: None, effort: None, access: None },
+            crate::agent::CreateSession { scope: Scope::Worktree(moved), agent: "claude".into(), title: None, model: None, effort: None, fast: None, access: None },
         )
         .is_err());
 

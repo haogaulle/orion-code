@@ -69,6 +69,8 @@ pub enum Out {
     SessionId(String),
     /// The model the CLI reports it is running with.
     Model(String),
+    /// Fast mode as the CLI reports it ("on" | "off" | "cooldown").
+    FastState(String),
     /// (absolute path, kind)
     Touch(Vec<(String, String)>),
     Stats(TurnStats),

@@ -58,6 +58,10 @@ export interface SessionMeta {
   activeModel?: string | null;
   /** Reasoning effort passed to the CLI; older sessions get the Settings default on their next turn. */
   effort?: string | null;
+  /** Fast mode passed to the CLI; older sessions get the Settings default on their next turn. */
+  fast?: boolean | null;
+  /** Fast mode as Claude Code reported it on the last turn ("cooldown": temporarily at normal speed). */
+  fastState?: "on" | "off" | "cooldown" | null;
   access: Access;
   createdAt: number;
   updatedAt: number;
@@ -93,6 +97,10 @@ export interface Settings {
   codexModel: string;
   /** Reasoning effort new Codex sessions start with. */
   codexEffort: string;
+  /** Whether new Claude Code sessions start in fast mode. */
+  claudeFast: boolean;
+  /** Whether new Codex sessions start in fast mode. */
+  codexFast: boolean;
   openers: Opener[];
   motion: MotionSettings;
   /** Extra folders scanned for skills / prompt commands. */
@@ -357,6 +365,8 @@ export interface EffortList {
   levels: EffortOption[];
   /** The model the levels belong to (the CLI default resolved), if known. */
   model?: string | null;
+  /** Whether the model offers fast mode, when the CLI says; unknown otherwise. */
+  fast?: boolean | null;
   source: string;
   /** Why the official list could not be read; `levels` is then a built-in fallback. */
   error?: string | null;

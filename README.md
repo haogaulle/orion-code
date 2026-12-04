@@ -13,7 +13,7 @@
 | 打开方式 | 仓库、工作区、单个工作树都可用 VS Code / 资源管理器打开；打开方式在「设置」中可自定义（程序 + 参数，`{path}` 占位） |
 | 分支管理 | 本地/远程分支与标签列表、ahead/behind、检出、新建、重命名、删除、合并、变基、推送/强推、抓取、拉取、stash；合并、变基、cherry-pick、回滚出现冲突时，侧栏提示条显示进度（如变基 2/5）与冲突数，可直接继续、跳过或中止 |
 | 提交历史 | Rust 端计算提交图谱车道布局，前端虚拟滚动渲染（可流畅浏览数万提交），支持全部分支/当前分支、提交信息搜索；提交详情含文件列表与差异；右键支持 cherry-pick、revert、reset、打标签、在此建分支 |
-| AI 会话 | 在仓库或工作区下与本地 **Claude Code** / **Codex** CLI 会话：流式展示回复、工具调用（命令、编辑 diff、待办）、Token 与费用；会话可续聊（重启应用后依旧）、停止、重命名、删除；可设置权限等级、模型与思考强度（每个会话都明确传入思考强度：Claude Code `--effort`，Codex `model_reasoning_effort`；可选等级取自 CLI 的官方模型信息——Claude Code 通过其 stream-json 协议的 `initialize` 返回各模型支持的等级，Codex 取其模型目录的 `supported_reasoning_levels`；新会话的默认模型与思考强度在「设置 → 新会话默认值」中按 Agent 设置）；运行时有状态流光与完成摘要等动效，可在「设置 → 会话动效」中整体或逐项关闭 |
+| AI 会话 | 在仓库或工作区下与本地 **Claude Code** / **Codex** CLI 会话：流式展示回复、工具调用（命令、编辑 diff、待办）、Token 与费用；会话可续聊（重启应用后依旧）、停止、重命名、删除；可设置权限等级、模型与思考强度（每个会话都明确传入思考强度：Claude Code `--effort`，Codex `model_reasoning_effort`；可选等级取自 CLI 的官方模型信息——Claude Code 通过其 stream-json 协议的 `initialize` 返回各模型支持的等级，Codex 取其模型目录的 `supported_reasoning_levels`；新会话的默认模型与思考强度在「设置 → 新会话默认值」中按 Agent 设置）；输入栏的 ⏩ 按钮切换快速模式，每轮都明确传入（Claude Code 以 `--settings {"fastMode":true|false}` 传入，覆盖 settings.json 中的 `fastMode`，回传的 `fast_mode_state` 为冷却或未生效时按钮变淡并提示；Codex 开启时传 `-c service_tier="fast"`，关闭时仅当 `config.toml` 自己设置了 `service_tier` 才传 `"default"` 覆盖），模型是否支持取自 Claude Code `initialize` 的 `supportsFastMode` 与 Codex 模型目录的 `service_tiers`，新会话是否默认开启同样在「新会话默认值」中设置；运行时有状态流光与完成摘要等动效，可在「设置 → 会话动效」中整体或逐项关闭 |
 | 附件与图片 | 输入框可直接粘贴剪贴板中的图片（截图、浏览器复制的图片），也可点击 📎 选择多个文件或把文件拖入窗口；发送前显示缩略图，可逐个移除 |
 | 技能（Skill） | 输入 `/` 弹出技能与提示词命令列表（键盘上下选择，Enter/Tab 补全），也可点 ⚡ 按钮；自动扫描多种主流存放路径，详见下文 |
 | 改动面板 | 会话右侧显示「本会话修改的文件」与「全部改动」，点击查看 diff，可放弃修改或直接提交。合并 / 变基 / cherry-pick / 回滚停在冲突上时，改动面板与「改动」页顶部出现操作条：冲突文件置顶并标出仍含冲突标记的文件，右键可「标记为已解决」「采用我方 / 对方」（变基时我方是变基目标、对方是正在应用的提交，菜单中会注明）；在编辑器中改完后点「继续」，会暂存冲突文件、可修改提交信息并继续，后续提交再次冲突时停下提示；变基、cherry-pick、回滚还可「跳过」当前提交，任一操作都可「中止」。会话面板中还可「交给 AI 解决」，由当前会话的 Agent 只改冲突文件，完成后再点继续 |
@@ -81,6 +81,7 @@
 | 只读/规划 | `claude -p --output-format stream-json --verbose --permission-mode plan` | `codex exec --json -c sandbox_mode="read-only"` |
 | 可编辑（默认） | `--permission-mode acceptEdits` | `-c sandbox_mode="workspace-write" -c approval_policy="never"` |
 | 完全访问 | `--permission-mode bypassPermissions` | `--dangerously-bypass-approvals-and-sandbox` |
+| 快速模式 | `--settings {"fastMode":true}`（关闭时 `false`） | `-c service_tier="fast"` |
 
 模型列表按 CLI 实际使用的供应商实时获取（参考 [magpie](https://github.com/yetone/magpie)），10 分钟缓存，选择器内可刷新：
 

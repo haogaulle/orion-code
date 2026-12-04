@@ -42,6 +42,12 @@ pub fn tool_title(name: &str, input: &Value) -> String {
         .unwrap_or_default()
 }
 
+/// `fast_mode_state` of an init or result message (Claude Code 2.1+).
+fn fast_state(v: &Value) -> Option<Out> {
+    let st = s(v, "fast_mode_state");
+    matches!(st, "on" | "off" | "cooldown").then(|| Out::FastState(st.to_string()))
+}
+
 fn result_text(content: &Value) -> String {
     match content {
         Value::String(s) => s.clone(),
@@ -75,6 +81,7 @@ impl Parser for ClaudeParser {
                     if let Some(m) = v.get("model").and_then(Value::as_str).filter(|m| !m.is_empty()) {
                         out.push(Out::Model(m.to_string()));
                     }
+                    out.extend(fast_state(&v));
                 }
             }
             "assistant" => {
@@ -166,6 +173,7 @@ impl Parser for ClaudeParser {
                 if let Some(id) = v.get("session_id").and_then(Value::as_str) {
                     out.push(Out::SessionId(id.to_string()));
                 }
+                out.extend(fast_state(&v));
                 out.push(Out::Stats(stats.clone()));
                 out.push(Out::Item(Item { stats: Some(stats), ..Item::new(ev_id, "turn") }));
             }
@@ -198,8 +206,9 @@ mod tests {
     #[test]
     fn parses_tool_roundtrip_and_files() {
         let mut p = ClaudeParser::new("/repo".into());
-        let o = p.feed(r#"{"type":"system","subtype":"init","session_id":"abc"}"#);
+        let o = p.feed(r#"{"type":"system","subtype":"init","session_id":"abc","fast_mode_state":"cooldown"}"#);
         assert!(matches!(&o[0], Out::SessionId(s) if s == "abc"));
+        assert!(o.iter().any(|x| matches!(x, Out::FastState(s) if s == "cooldown")));
         let o = p.feed(r#"{"type":"assistant","uuid":"u1","message":{"content":[{"type":"tool_use","id":"t1","name":"Edit","input":{"file_path":"src/a.rs","old_string":"a","new_string":"b"}}]}}"#);
         assert!(o.iter().any(|x| matches!(x, Out::Touch(v) if v[0].0 == "/repo/src/a.rs")));
         let o = p.feed(r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"ok"}]}}"#);
