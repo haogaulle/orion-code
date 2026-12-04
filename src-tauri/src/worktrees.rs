@@ -469,18 +469,18 @@ mod tests {
         let fresh = |branch: &str| ItemSpec { repo_id: repo.id.clone(), branch: branch.into(), create_branch: true, base: None, existing: None, path: None };
 
         // a failure later in the list deletes the worktrees made so far and leaves the others alone
-        let bad = CreateWorkspace { name: "ws1".into(), parent_dir: Some(p(&root)), items: vec![existing(&wt, &repo.id), fresh("ws1-new"), existing("/nowhere", "missing-repo")] };
+        let bad = CreateWorkspace { name: "ws1".into(), items: vec![existing(&wt, &repo.id), fresh("ws1-new"), existing("/nowhere", "missing-repo")] };
         assert!(create(&store, bad).is_err());
         assert!(Path::new(&wt).join(".git").exists());
-        assert!(!root.join("ws1").exists());
+        assert!(store.read(|d| d.workspaces.is_empty()));
         assert_eq!(list(&store, &repo.path).unwrap().len(), 2);
 
         // a worktree of another repository is refused
-        let wrong = CreateWorkspace { name: "ws2".into(), parent_dir: Some(p(&root)), items: vec![existing(&root.join("x").to_string_lossy(), &repo.id)] };
+        let wrong = CreateWorkspace { name: "ws2".into(), items: vec![existing(&root.join("x").to_string_lossy(), &repo.id)] };
         assert!(create(&store, wrong).is_err());
 
         // the repository folder, an existing worktree and a new worktree, each where it is
-        let ws = create(&store, CreateWorkspace { name: "ws3".into(), parent_dir: Some(p(&root)), items: vec![existing(&repo.path, &repo.id), existing(&wt, &repo.id), fresh("feat/x")] }).unwrap();
+        let ws = create(&store, CreateWorkspace { name: "ws3".into(), items: vec![existing(&repo.path, &repo.id), existing(&wt, &repo.id), fresh("feat/x")] }).unwrap();
         let names: Vec<_> = ws.items.iter().map(|i| i.name.as_str()).collect();
         assert_eq!(names, vec!["app", "app-wt", "app-feat-x"]);
         assert_eq!(ws.items[0].path, repo.path);
@@ -488,7 +488,8 @@ mod tests {
         let new_wt = ws.items[2].path.clone();
         assert_eq!(new_wt, p(&root.join("app.worktrees").join("feat-x")));
         assert!(ws.items[2].created_worktree && ws.items[2].created_branch && !ws.items[1].created_worktree);
-        let ws_dir = root.join("ws3");
+        let ws_dir = root.join("data").join("workspaces").join(&ws.id);
+        assert_eq!(ws.path, p(&ws_dir));
         let mut entries: Vec<_> = std::fs::read_dir(&ws_dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
         entries.sort();
         assert_eq!(entries, vec!["AGENTS.md", "CLAUDE.md", "ws3.code-workspace"]);
@@ -496,7 +497,7 @@ mod tests {
         let scope_of = |id: &str| store.read(|d| d.sessions.iter().find(|s| s.id == id).map(|s| s.scope.clone()));
         assert_eq!(scope_of(&sid), Some(Scope::Worktree(wt.clone())));
         // the worktree can be in another workspace too
-        let ws4 = create(&store, CreateWorkspace { name: "ws4".into(), parent_dir: Some(p(&root)), items: vec![existing(&wt, &repo.id)] }).unwrap();
+        let ws4 = create(&store, CreateWorkspace { name: "ws4".into(), items: vec![existing(&wt, &repo.id)] }).unwrap();
         assert_eq!(list(&store, &wt).unwrap().iter().find(|e| same_path(&e.info.path, &wt)).unwrap().workspaces.len(), 2);
 
         // detaching a member leaves it on disk
@@ -510,7 +511,7 @@ mod tests {
         assert!(Path::new(&repo.path).join(".git").exists() && Path::new(&wt).exists());
         assert!(!ws_dir.exists());
         delete(&store, &ws4.id, false).unwrap();
-        assert!(Path::new(&wt).exists());
+        assert!(Path::new(&wt).exists() && !Path::new(&ws4.path).exists());
 
         let _ = std::fs::remove_dir_all(&root);
     }

@@ -18,7 +18,7 @@ const defaultWorktreePath = (repo: Repo, branch: string) => `${parentDir(repo.pa
  * repository folder itself are used where they are.
  */
 export function CreateWorkspaceDialog({ onClose, preselect, workspace }: { onClose: () => void; preselect?: string[]; workspace?: Workspace }) {
-  const { repos, settings, refresh, select, toast, worktrees, loadWorktrees, bumpGit } = useStore();
+  const { repos, refresh, select, toast, worktrees, loadWorktrees, bumpGit } = useStore();
   const members = workspace?.items ?? [];
   /** Working trees of a repo that can be used in place: the repository folder, then its linked worktrees. */
   const usable = (r: Repo): { path: string; label: string }[] =>
@@ -29,7 +29,6 @@ export function CreateWorkspaceDialog({ onClose, preselect, workspace }: { onClo
         .map((w) => ({ path: w.path, label: `${w.branch ?? `@${w.shortHead ?? ""}`} — ${w.path}` })),
     ].filter((o) => !members.some((m) => samePath(m.path, o.path)));
   const [name, setName] = useState(workspace?.name ?? "");
-  const [parent, setParent] = useState(settings?.workspaceRoot ?? "");
   const [specs, setSpecs] = useState<Record<string, ItemSpec>>(() =>
     Object.fromEntries((preselect ?? []).map((id) => [id, { repoId: id, branch: "ws/workspace", createBranch: true, base: null }])),
   );
@@ -67,7 +66,7 @@ export function CreateWorkspaceDialog({ onClose, preselect, workspace }: { onClo
         await refresh();
         toast(`已添加 ${chosen.length} 个成员`, "success");
       } else {
-        const ws = await api.workspaceCreate({ name, parentDir: parent, items: chosen });
+        const ws = await api.workspaceCreate({ name, items: chosen });
         await refresh();
         select({ kind: "workspace", id: ws.id });
         toast(`工作区「${ws.name}」已创建`, "success");
@@ -102,18 +101,9 @@ export function CreateWorkspaceDialog({ onClose, preselect, workspace }: { onClo
       }
     >
       {!workspace && (
-        <div className="grid2">
-          <div className="field">
-            <div className="field-label">工作区名称</div>
-            <input className="input" autoFocus value={name} placeholder="例如 feature-login" onChange={(e) => setName2(e.target.value)} />
-          </div>
-          <div className="field">
-            <div className="field-label" title="只存放 AGENTS.md / CLAUDE.md 和 .code-workspace，AI 会话在这里运行并可访问所有成员">工作区目录的位置</div>
-            <div className="row">
-              <input className="input" value={parent} onChange={(e) => setParent(e.target.value)} />
-              <button className="btn" onClick={async () => { const p = await open({ directory: true }); if (typeof p === "string") setParent(p); }}>浏览…</button>
-            </div>
-          </div>
+        <div className="field">
+          <div className="field-label">工作区名称</div>
+          <input className="input" autoFocus value={name} placeholder="例如 feature-login" onChange={(e) => setName2(e.target.value)} />
         </div>
       )}
       <div className="field">

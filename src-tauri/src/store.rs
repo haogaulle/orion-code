@@ -71,10 +71,11 @@ pub struct WorkspaceItem {
 pub struct Workspace {
     pub id: String,
     pub name: String,
-    /// The workspace's own folder: it holds only AGENTS.md / CLAUDE.md and a
-    /// .code-workspace file and is the working directory of its AI sessions
-    /// and default terminal. Members live wherever they are. (Workspaces made
-    /// by older versions also have their worktrees inside it.)
+    /// The workspace's own folder, `<app data>/workspaces/<id>`, managed by the
+    /// app: it holds only AGENTS.md / CLAUDE.md and a .code-workspace file and
+    /// is the working directory of its AI sessions and default terminal.
+    /// Members live wherever they are. (Workspaces made by older versions have
+    /// a folder the user chose, with their worktrees inside it.)
     pub path: String,
     pub created_at: i64,
     pub items: Vec<WorkspaceItem>,
@@ -158,7 +159,6 @@ pub struct Opener {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
-    pub workspace_root: String,
     pub clone_root: String,
     pub claude_bin: String,
     pub codex_bin: String,
@@ -233,7 +233,6 @@ impl Default for Settings {
         let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
         let base = home.join("OrionCode");
         Settings {
-            workspace_root: base.join("workspaces").to_string_lossy().into(),
             clone_root: base.join("repos").to_string_lossy().into(),
             claude_bin: "claude".into(),
             codex_bin: "codex".into(),
@@ -336,6 +335,11 @@ impl Store {
         fs::write(&tmp, serde_json::to_vec_pretty(data)?)?;
         fs::rename(&tmp, self.dir.join("state.json"))?;
         Ok(())
+    }
+
+    /// The app-managed folder of a workspace.
+    pub fn workspace_dir(&self, ws_id: &str) -> PathBuf {
+        self.dir.join("workspaces").join(ws_id)
     }
 
     pub fn transcript_path(&self, session_id: &str) -> PathBuf {

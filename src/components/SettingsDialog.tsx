@@ -211,10 +211,6 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
       <h4 className="section-title">目录</h4>
       <div className="grid2">
         <div className="field">
-          <div className="field-label" title="工作区目录只存放 AGENTS.md / CLAUDE.md 与 .code-workspace，并作为 AI 会话的工作目录；仓库和工作树留在原位置">工作区目录默认位置</div>
-          <input className="input" value={s.workspaceRoot} onChange={(e) => setS({ ...s, workspaceRoot: e.target.value })} />
-        </div>
-        <div className="field">
           <div className="field-label">克隆仓库默认位置</div>
           <input className="input" value={s.cloneRoot} onChange={(e) => setS({ ...s, cloneRoot: e.target.value })} />
         </div>

@@ -118,7 +118,7 @@ export function WorkspaceView({ ws }: { ws: Workspace }) {
             <span key={i.path} className="pill" title={i.path}><Icon name="branch" size={12} /> {i.name}:{i.branch}</span>
           ))}
         </div>
-        <div className="view-sub mono ellipsis" title={`工作区目录：${ws.path}\n只存放 AGENTS.md / CLAUDE.md / .code-workspace；AI 会话在这里运行，并可访问所有成员（成员都留在原位置）`}>{ws.path}</div>
+        <div className="view-sub mono ellipsis" title={`工作区目录（由应用自动管理）：${ws.path}\n只存放 AGENTS.md / CLAUDE.md / .code-workspace；AI 会话在这里运行，并可访问所有成员（成员都留在原位置）`}>{ws.path}</div>
         <div className="view-actions">
           <RunButton termKey={termKey} targets={runs} />
           <OpenWith path={ws.path} workspaceId={ws.id} />

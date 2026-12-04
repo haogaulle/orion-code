@@ -89,7 +89,6 @@ export interface Opener {
 }
 
 export interface Settings {
-  workspaceRoot: string;
   cloneRoot: string;
   claudeBin: string;
   codexBin: string;

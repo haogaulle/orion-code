@@ -21,7 +21,7 @@ export const api = {
     invoke<T.RunConfig[]>("run_config_generate", { taskId, path, agent: agent ?? null }),
   runConfigCancel: (taskId: string) => invoke<boolean>("run_config_cancel", { taskId }),
 
-  workspaceCreate: (input: { name: string; parentDir?: string | null; items: T.ItemSpec[] }) =>
+  workspaceCreate: (input: { name: string; items: T.ItemSpec[] }) =>
     invoke<T.Workspace>("workspace_create", { input }),
   workspaceAddItem: (id: string, item: T.ItemSpec) => invoke<T.Workspace>("workspace_add_item", { id, item }),
   /** Take a member out of a workspace; `deleteWorktree` also deletes a worktree created for it. */

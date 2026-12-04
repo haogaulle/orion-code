@@ -33,7 +33,6 @@ pub struct ItemSpec {
 #[serde(rename_all = "camelCase")]
 pub struct CreateWorkspace {
     pub name: String,
-    pub parent_dir: Option<String>,
     pub items: Vec<ItemSpec>,
 }
 
@@ -185,9 +184,15 @@ pub(crate) fn write_support_files(ws: &Workspace) {
     }
 }
 
-/// Remove what `write_support_files` wrote, and the folder if nothing else is in it.
-fn remove_support_files(ws: &Workspace) {
+/// Remove the workspace's folder: all of it when the app manages it; in a
+/// folder of an older workspace, only what `write_support_files` wrote, and
+/// the folder itself if nothing else is in it.
+fn remove_folder(store: &Store, ws: &Workspace) {
     let dir = Path::new(&ws.path);
+    if crate::proc::same_dir(&ws.path, &crate::proc::norm(store.workspace_dir(&ws.id))) {
+        let _ = std::fs::remove_dir_all(dir);
+        return;
+    }
     let _ = std::fs::remove_file(code_workspace_file(ws));
     for f in ["AGENTS.md", "CLAUDE.md"] {
         let p = dir.join(f);
@@ -206,11 +211,6 @@ pub fn create(store: &Store, input: CreateWorkspace) -> Result<Workspace> {
     if input.items.is_empty() {
         bail!("请至少选择一个仓库或工作树");
     }
-    let root = PathBuf::from(input.parent_dir.filter(|s| !s.trim().is_empty()).unwrap_or_else(|| store.read(|d| d.settings.workspace_root.clone())));
-    let ws_path = root.join(slug(&name));
-    if ws_path.exists() && ws_path.read_dir().map(|mut d| d.next().is_some()).unwrap_or(false) {
-        bail!("目录已存在且非空: {}", ws_path.display());
-    }
     let mut items: Vec<WorkspaceItem> = Vec::new();
     for spec in &input.items {
         match make_item(store, &items, spec) {
@@ -224,7 +224,9 @@ pub fn create(store: &Store, input: CreateWorkspace) -> Result<Workspace> {
             }
         }
     }
-    let ws = Workspace { id: new_id(), name, path: crate::proc::norm(&ws_path), created_at: now_ms(), items };
+    let id = new_id();
+    let ws_path = store.workspace_dir(&id);
+    let ws = Workspace { id, name, path: crate::proc::norm(&ws_path), created_at: now_ms(), items };
     std::fs::create_dir_all(&ws_path)?;
     write_support_files(&ws);
     store.write(|d| {
@@ -359,7 +361,7 @@ pub fn delete(store: &Store, ws_id: &str, delete_worktrees: bool) -> Result<()> 
             bail!("部分工作树删除失败:\n{}", errors.join("\n"));
         }
     }
-    remove_support_files(&ws);
+    remove_folder(store, &ws);
     store.write(|d| {
         d.workspaces.retain(|w| w.id != ws_id);
         Ok(())
