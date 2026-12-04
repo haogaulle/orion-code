@@ -6,6 +6,7 @@ import { InlineEdit } from "./DiffView";
 import { AttachmentChip } from "./Attachments";
 import { Icon } from "./Icon";
 import { Markdown } from "./Markdown";
+import { QuestionCard } from "./QuestionCard";
 
 const TOOL_ICON: Record<string, string> = {
   Bash: "terminal", Shell: "terminal", Read: "file", Edit: "edit", MultiEdit: "edit", Write: "edit", NotebookEdit: "edit",
@@ -121,9 +122,12 @@ export interface ChatItemProps {
   streaming?: boolean;
   motion?: MotionSettings;
   summary?: TurnSummary;
+  /** For question items: the session, and whether its turn still runs (so they can be answered). */
+  sessionId?: string;
+  running?: boolean;
 }
 
-export const ChatItemView = memo(function ChatItemView({ item, fresh = false, streaming = false, motion, summary }: ChatItemProps) {
+export const ChatItemView = memo(function ChatItemView({ item, fresh = false, streaming = false, motion, summary, sessionId, running = false }: ChatItemProps) {
   const [open, setOpen] = useState(false);
   const enter = fresh && motion?.shimmer ? " enter" : "";
   switch (item.kind) {
@@ -156,6 +160,8 @@ export const ChatItemView = memo(function ChatItemView({ item, fresh = false, st
         </div>
       );
     }
+    case "question":
+      return item.question ? <QuestionCard q={item.question} sessionId={sessionId} answerable={running} /> : null;
     case "notice":
       return <div className={`notice ${item.level}`}><span className="pre-wrap">{item.text}</span></div>;
     case "turn": {

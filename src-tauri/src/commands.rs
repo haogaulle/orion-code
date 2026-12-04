@@ -332,6 +332,11 @@ pub fn session_stop(agents: State<'_, Arc<Agents>>, id: String) -> bool {
 }
 
 #[tauri::command]
+pub fn session_answer(agents: State<'_, Arc<Agents>>, id: String, request_id: String, answers: agent::item::Answers) -> Result<()> {
+    agent::answer(&agents, &id, request_id, answers)
+}
+
+#[tauri::command]
 pub fn session_delete(store: S<'_>, agents: State<'_, Arc<Agents>>, id: String) -> Result<()> {
     agent::delete(&store, &agents, &id)
 }

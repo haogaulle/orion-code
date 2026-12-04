@@ -1,8 +1,8 @@
 //! Run the user's agent CLI once, read-only and with no session, and return
 //! its final answer. Used for AI commit messages and run-command generation.
 
-use super::item::{Out, Parser};
-use super::{claude, codex};
+use super::claude;
+use super::item::{Item, Out, Parser};
 use crate::bail;
 use crate::error::Result;
 use parking_lot::Mutex;
@@ -48,14 +48,15 @@ pub async fn run(input: OneShot<'_>) -> Result<String> {
         if let Some(m) = &model {
             cmd.args(["--model", m]);
         }
-        Box::new(claude::ClaudeParser::new(input.cwd.to_string()))
+        // Plain `-p`: the prompt goes in as text, so the parser's start() is not used.
+        Box::new(claude::ClaudeParser::new(input.cwd.to_string(), String::new()))
     } else {
         cmd.args(["exec", "--skip-git-repo-check", "--json", "-c", "sandbox_mode=\"read-only\"", "-c", "approval_policy=\"never\""]);
         if let Some(m) = &model {
             cmd.args(["-m", m]);
         }
         cmd.arg("-");
-        Box::new(codex::CodexParser::new(input.cwd.to_string()))
+        Box::new(ExecText)
     };
     cmd.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).kill_on_drop(true);
     let name = if input.agent == "claude" { "Claude Code" } else { "Codex" };
@@ -145,5 +146,41 @@ pub async fn run(input: OneShot<'_>) -> Result<String> {
             });
             bail!("{name} {}失败: {detail}", input.what)
         }
+    }
+}
+
+/// Reads what a one-shot run needs from `codex exec --json`: the agent's
+/// messages and errors.
+struct ExecText;
+
+impl Parser for ExecText {
+    fn feed(&mut self, line: &str) -> Vec<Out> {
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
+            return vec![];
+        };
+        let str_at = |p: &str| v.pointer(p).and_then(serde_json::Value::as_str).unwrap_or("").to_string();
+        match str_at("/type").as_str() {
+            "item.completed" if matches!(str_at("/item/type").as_str(), "agent_message" | "assistant_message") => {
+                vec![Out::Item(Item::text(str_at("/item/id"), "assistant", str_at("/item/text")))]
+            }
+            "turn.failed" => vec![Out::Item(Item::notice("error", str_at("/error/message")))],
+            "error" => {
+                let msg = str_at("/message");
+                if msg.starts_with("Reconnecting") || msg.starts_with("Falling back") {
+                    vec![]
+                } else {
+                    vec![Out::Item(Item::notice("error", msg))]
+                }
+            }
+            _ => vec![],
+        }
+    }
+
+    fn finish(&mut self, _cancelled: bool) -> Vec<Out> {
+        vec![]
+    }
+
+    fn completed(&self) -> bool {
+        false
     }
 }

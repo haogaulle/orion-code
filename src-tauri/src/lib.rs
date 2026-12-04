@@ -68,6 +68,7 @@ pub fn run() {
             commands::attachment_preview,
             commands::skill_list,
             commands::session_stop,
+            commands::session_answer,
             commands::session_delete,
             commands::session_patch,
             commands::agent_default_model,

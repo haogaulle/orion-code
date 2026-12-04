@@ -1,5 +1,7 @@
 //! AI agent sessions backed by local CLIs (Claude Code, Codex). Each user turn
-//! spawns one non-interactive CLI process that resumes the agent's own session.
+//! spawns one CLI process that resumes the agent's own session and talks to
+//! it over stdin/stdout until the turn ends, so the agent can stop mid-turn to
+//! ask the user a question and carry on with the answer.
 
 pub mod attach;
 pub mod claude;
@@ -18,7 +20,7 @@ use crate::error::Result;
 use crate::store::{now_ms, new_id, Scope, SessionMeta, Store, TouchedFile};
 use attach::Attachment;
 pub use effort::{valid_effort, DEFAULT_EFFORT};
-use item::{Item, Out, Parser};
+use item::{Answers, Item, Out, Parser};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -29,7 +31,13 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
 #[derive(Default)]
 pub struct Agents {
-    running: Mutex<HashMap<String, tokio::sync::oneshot::Sender<()>>>,
+    running: Mutex<HashMap<String, Running>>,
+}
+
+/// A turn in progress: how to stop it and how to hand it answers.
+struct Running {
+    cancel: tokio::sync::oneshot::Sender<()>,
+    answers: tokio::sync::mpsc::UnboundedSender<(String, Answers)>,
 }
 
 #[derive(Serialize, Clone)]
@@ -172,6 +180,7 @@ pub fn create(store: &Store, input: CreateSession) -> Result<SessionMeta> {
         input_tokens: 0,
         output_tokens: 0,
         unread: false,
+        waiting: false,
     };
     store.write(|d| {
         d.sessions.push(meta.clone());
@@ -213,7 +222,7 @@ struct TurnExtras {
     images: Vec<String>,
 }
 
-fn build_command(meta: &SessionMeta, bin: &str, extras: &TurnExtras) -> (tokio::process::Command, bool) {
+fn build_command(meta: &SessionMeta, bin: &str, extras: &TurnExtras) -> tokio::process::Command {
     let mut cmd = crate::proc::tokio_command(bin);
     cmd.current_dir(&meta.cwd);
     // Avoid nested-session detection if the app itself was launched from an agent.
@@ -226,7 +235,9 @@ fn build_command(meta: &SessionMeta, bin: &str, extras: &TurnExtras) -> (tokio::
             "full" => "bypassPermissions",
             _ => "acceptEdits",
         };
-        cmd.args(["-p", "--output-format", "stream-json", "--verbose", "--permission-mode", mode]);
+        cmd.args(["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--permission-mode", mode]);
+        // Permission checks (AskUserQuestion among them) come to us as control requests.
+        cmd.args(["--permission-prompt-tool", "stdio"]);
         for d in extras.work_dirs.iter().chain(&extras.read_dirs) {
             cmd.arg("--add-dir").arg(d);
         }
@@ -248,48 +259,32 @@ fn build_command(meta: &SessionMeta, bin: &str, extras: &TurnExtras) -> (tokio::
         if let Some(id) = &meta.agent_session_id {
             cmd.args(["--resume", id]);
         }
-        (cmd, true)
     } else {
-        cmd.arg("exec");
-        if !extras.images.is_empty() {
-            // One comma-separated value, followed by a flag, so the option
-            // can't swallow the `resume` subcommand (attachment paths we
-            // save never contain commas; picked files with one are skipped).
-            cmd.arg(format!("--image={}", extras.images.join(",")));
-        }
-        if meta.access != "readonly" && meta.access != "full" {
-            // Writable alongside the working directory (read-only and full access reach them anyway).
-            for d in &extras.work_dirs {
-                cmd.arg(format!("--add-dir={d}"));
-            }
-        }
-        cmd.arg("--skip-git-repo-check");
-        if let Some(id) = &meta.agent_session_id {
-            cmd.args(["resume", id]);
-        }
-        cmd.arg("--json");
-        match meta.access.as_str() {
-            "full" => {
-                cmd.arg("--dangerously-bypass-approvals-and-sandbox");
-            }
-            "readonly" => {
-                cmd.args(["-c", "sandbox_mode=\"read-only\"", "-c", "approval_policy=\"never\""]);
-            }
-            _ => {
-                cmd.args(["-c", "sandbox_mode=\"workspace-write\"", "-c", "approval_policy=\"never\""]);
-            }
-        }
-        if let Some(m) = model {
-            cmd.args(["-m", m]);
-        }
-        if let Some(e) = &effort {
-            cmd.arg("-c").arg(format!("model_reasoning_effort=\"{e}\""));
-        }
-        if let Some(tier) = codex_service_tier(meta.fast, codex_config_value("service_tier").is_some()) {
-            cmd.arg("-c").arg(format!("service_tier=\"{tier}\""));
-        }
-        cmd.arg("-");
-        (cmd, true)
+        // request_user_input outside Plan mode is behind a feature flag.
+        cmd.args(["-c", "features.default_mode_request_user_input=true", "app-server"]);
+    }
+    cmd
+}
+
+/// What a Codex turn tells its app-server.
+fn codex_turn(meta: &SessionMeta, prompt: String, extras: &TurnExtras) -> codex::CodexTurn {
+    let sandbox = match meta.access.as_str() {
+        "readonly" => "read-only",
+        "full" => "danger-full-access",
+        _ => "workspace-write",
+    };
+    codex::CodexTurn {
+        cwd: meta.cwd.clone(),
+        prompt,
+        images: extras.images.clone(),
+        thread_id: meta.agent_session_id.clone(),
+        model: meta.model.clone().filter(|m| !m.is_empty()),
+        effort: meta.effort.as_deref().and_then(valid_effort).map(|e| e.to_string()),
+        service_tier: codex_service_tier(meta.fast, codex_config_value("service_tier").is_some()).map(String::from),
+        sandbox: sandbox.into(),
+        // Workspace members are writable alongside the working directory
+        // (read-only and full access reach them anyway).
+        writable_roots: if sandbox == "workspace-write" { extras.work_dirs.clone() } else { vec![] },
     }
 }
 
@@ -385,7 +380,7 @@ pub async fn send(app: AppHandle, session_id: String, text: String, attachments:
             if !dir.is_empty() && !inside(&dir, &meta.cwd) && !extras.read_dirs.contains(&dir) && !extras.work_dirs.iter().any(|d| inside(&dir, d)) {
                 extras.read_dirs.push(dir);
             }
-            if a.is_image() && !a.path.contains(',') {
+            if a.is_image() {
                 extras.images.push(a.path.clone());
             }
         }
@@ -426,12 +421,12 @@ pub async fn send(app: AppHandle, session_id: String, text: String, attachments:
         let t = targets.clone();
         tauri::async_runtime::spawn_blocking(move || snapshot(&t)).await.unwrap_or_default()
     };
-    let (mut cmd, stdin_prompt) = build_command(&meta, &bin, &extras);
+    let mut cmd = build_command(&meta, &bin, &extras);
     cmd.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).kill_on_drop(true);
     // Own process group, so stopping can kill what the CLI started too.
     #[cfg(unix)]
     cmd.process_group(0);
-    let mut child = match cmd.spawn() {
+    let child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => {
             emit_item(&app, &store, &session_id, &Item::notice("error", format!("启动 {} 失败: {e}", meta.agent)));
@@ -440,40 +435,42 @@ pub async fn send(app: AppHandle, session_id: String, text: String, attachments:
             return Err(e.into());
         }
     };
-    if stdin_prompt {
-        if let Some(mut stdin) = child.stdin.take() {
-            let t = prompt;
-            tokio::spawn(async move {
-                let _ = stdin.write_all(t.as_bytes()).await;
-                let _ = stdin.shutdown().await;
-            });
-        }
-    }
-
-    let (tx, rx) = tokio::sync::oneshot::channel();
-    agents.running.lock().insert(session_id.clone(), tx);
+    let (cancel, rx) = tokio::sync::oneshot::channel();
+    let (answers, answers_rx) = tokio::sync::mpsc::unbounded_channel();
+    agents.running.lock().insert(session_id.clone(), Running { cancel, answers });
     let parser: Box<dyn Parser> = if meta.agent == "claude" {
-        Box::new(claude::ClaudeParser::new(meta.cwd.clone()))
+        Box::new(claude::ClaudeParser::new(meta.cwd.clone(), prompt))
     } else {
-        Box::new(codex::CodexParser::new(meta.cwd.clone()))
+        Box::new(codex::CodexParser::new(codex_turn(&meta, prompt, &extras)))
     };
     let app2 = app.clone();
     tauri::async_runtime::spawn(async move {
-        run_turn(app2, session_id, child, parser, rx, targets, before).await;
+        run_turn(app2, session_id, child, parser, Channels { cancel: rx, answers: answers_rx }, targets, before).await;
     });
     Ok(())
 }
+
+/// What reaches a running turn from the UI.
+struct Channels {
+    cancel: tokio::sync::oneshot::Receiver<()>,
+    answers: tokio::sync::mpsc::UnboundedReceiver<(String, Answers)>,
+}
+
+/// How long a CLI may take to exit once its turn is over and stdin is closed.
+const EXIT_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
 
 async fn run_turn(
     app: AppHandle,
     session_id: String,
     mut child: tokio::process::Child,
     mut parser: Box<dyn Parser>,
-    mut cancel: tokio::sync::oneshot::Receiver<()>,
+    channels: Channels,
     targets: Vec<String>,
     before: Fingerprint,
 ) {
+    let Channels { mut cancel, mut answers } = channels;
     let store = app.state::<Store>();
+    let mut stdin = child.stdin.take();
     let stdout = child.stdout.take().unwrap();
     let mut stderr = child.stderr.take().unwrap();
     let stderr_task = tokio::spawn(async move {
@@ -485,9 +482,21 @@ async fn run_turn(
     });
     let mut lines = BufReader::new(stdout).lines();
     let mut cancelled = false;
-    let handle = |outs: Vec<Out>| {
+    let mut resume_missing = false;
+    // Lines for stdin, and whether to close it, as the parser asks.
+    let mut to_send: Vec<String> = Vec::new();
+    let mut close_input = false;
+    let mut handle = |outs: Vec<Out>, to_send: &mut Vec<String>, close_input: &mut bool| {
         for o in outs {
             match o {
+                Out::Send(line) => to_send.push(line),
+                Out::CloseInput => *close_input = true,
+                Out::ResumeMissing => resume_missing = true,
+                Out::Waiting(w) => {
+                    if let Ok(m) = update_meta(&store, &session_id, |m| m.waiting = w) {
+                        emit_meta(&app, &m);
+                    }
+                }
                 Out::Item(item) => emit_item(&app, &store, &session_id, &item),
                 Out::SessionId(id) => {
                     if let Ok(m) = update_meta(&store, &session_id, |m| m.agent_session_id = Some(id)) {
@@ -534,17 +543,42 @@ async fn run_turn(
             }
         }
     };
+    handle(parser.start(), &mut to_send, &mut close_input);
     loop {
+        if let Some(w) = stdin.as_mut() {
+            for line in to_send.drain(..) {
+                if w.write_all(format!("{line}\n").as_bytes()).await.is_err() || w.flush().await.is_err() {
+                    break;
+                }
+            }
+        }
+        to_send.clear();
+        if close_input {
+            if let Some(mut w) = stdin.take() {
+                let _ = w.shutdown().await;
+            }
+        }
         tokio::select! {
             line = lines.next_line() => match line {
                 Ok(Some(l)) => {
                     let l = l.trim();
                     if !l.is_empty() {
-                        handle(parser.feed(l));
+                        handle(parser.feed(l), &mut to_send, &mut close_input);
                     }
                 }
                 _ => break,
             },
+            Some((request_id, a)) = answers.recv() => {
+                handle(parser.answer(&request_id, a), &mut to_send, &mut close_input);
+            }
+            // A CLI that keeps running after its turn is over is stopped.
+            _ = tokio::time::sleep(EXIT_GRACE), if close_input && parser.completed() => {
+                if let Some(pid) = child.id() {
+                    crate::proc::kill_tree(pid);
+                }
+                let _ = child.start_kill();
+                break;
+            }
             _ = &mut cancel => {
                 cancelled = true;
                 // The CLI is often a wrapper (claude.cmd -> cmd.exe -> node on
@@ -565,11 +599,12 @@ async fn run_turn(
     } else {
         stderr_task.await.unwrap_or_default()
     };
-    handle(parser.finish(cancelled));
+    drop(stdin);
+    handle(parser.finish(cancelled), &mut to_send, &mut close_input);
     let after = tauri::async_runtime::spawn_blocking(move || snapshot(&targets)).await.unwrap_or_default();
     let touched = snapshot_diff(&before, &after);
     if !touched.is_empty() {
-        handle(vec![Out::Touch(touched)]);
+        handle(vec![Out::Touch(touched)], &mut to_send, &mut close_input);
     }
     let failed = !cancelled && (!parser.completed() || status.as_ref().map(|s| !s.success()).unwrap_or(true));
     if cancelled {
@@ -579,15 +614,19 @@ async fn run_turn(
         let msg = if stderr_tail.trim().is_empty() { format!("进程异常退出 (exit {code})") } else { format!("进程异常退出 (exit {code}):\n{}", stderr_tail.trim()) };
         emit_item(&app, &store, &session_id, &Item::notice("error", msg));
         if resume::is_missing_session_error(&stderr_tail) {
-            if let Ok(m) = update_meta(&store, &session_id, |m| m.agent_session_id = None) {
-                emit_meta(&app, &m);
-            }
-            emit_item(&app, &store, &session_id, &Item::notice("warn", "Agent 端找不到要续接的会话，已重置。请重新发送这条消息，Agent 将从新会话开始（不记得之前的上下文）"));
+            resume_missing = true;
         }
+    }
+    if resume_missing && !cancelled {
+        if let Ok(m) = update_meta(&store, &session_id, |m| m.agent_session_id = None) {
+            emit_meta(&app, &m);
+        }
+        emit_item(&app, &store, &session_id, &Item::notice("warn", "Agent 端找不到要续接的会话，已重置。请重新发送这条消息，Agent 将从新会话开始（不记得之前的上下文）"));
     }
     app.state::<Arc<Agents>>().running.lock().remove(&session_id);
     if let Ok(m) = update_meta(&store, &session_id, |m| {
         m.status = if failed && !parser.completed() { "error" } else { "idle" }.into();
+        m.waiting = false;
         m.turns += 1;
         // A turn the user stopped themselves needs no attention.
         m.unread = !cancelled;
@@ -637,21 +676,24 @@ mod tests {
             input_tokens: 0,
             output_tokens: 0,
             unread: false,
+            waiting: false,
         };
         let extras = TurnExtras { work_dirs: vec!["/a".into(), "/b".into()], read_dirs: vec!["/skill".into()], images: vec![] };
-        let (cmd, _) = build_command(&meta, "claude", &extras);
+        let cmd = build_command(&meta, "claude", &extras);
         let a = args(&cmd);
         let dirs: Vec<_> = a.windows(2).filter(|w| w[0] == "--add-dir").map(|w| w[1].as_str()).collect();
         assert_eq!(dirs, vec!["/a", "/b", "/skill"]);
+        assert!(a.windows(2).any(|w| w[0] == "--permission-prompt-tool" && w[1] == "stdio"));
+        assert!(a.windows(2).any(|w| w[0] == "--input-format" && w[1] == "stream-json"));
         assert!(cmd.as_std().get_envs().any(|(k, v)| k == "CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD" && v.is_some()));
 
         meta.agent = "codex".into();
-        let a = args(&build_command(&meta, "codex", &extras).0);
-        let resume = a.iter().position(|x| x == "resume").unwrap();
-        assert_eq!(a.iter().position(|x| x == "--add-dir=/a").map(|i| i < resume), Some(true));
-        assert!(a.contains(&"--add-dir=/b".to_string()) && !a.iter().any(|x| x.contains("/skill")));
+        assert_eq!(args(&build_command(&meta, "codex", &extras)).last().map(String::as_str), Some("app-server"));
+        let t = codex_turn(&meta, "p".into(), &extras);
+        assert_eq!((t.sandbox.as_str(), t.writable_roots.clone(), t.thread_id.as_deref()), ("workspace-write", vec!["/a".to_string(), "/b".to_string()], Some("abc")));
         meta.access = "readonly".into();
-        assert!(!args(&build_command(&meta, "codex", &extras).0).iter().any(|x| x.starts_with("--add-dir")));
+        let t = codex_turn(&meta, "p".into(), &extras);
+        assert_eq!((t.sandbox.as_str(), t.writable_roots.len()), ("read-only", 0));
     }
 
     #[test]
@@ -684,9 +726,21 @@ mod tests {
 
 pub fn stop(agents: &Agents, session_id: &str) -> bool {
     match agents.running.lock().remove(session_id) {
-        Some(tx) => tx.send(()).is_ok(),
+        Some(r) => r.cancel.send(()).is_ok(),
         None => false,
     }
+}
+
+/// Hands the running turn the user's answers to a question the agent asked.
+pub fn answer(agents: &Agents, session_id: &str, request_id: String, answers: Answers) -> Result<()> {
+    let running = agents.running.lock();
+    let Some(r) = running.get(session_id) else {
+        bail!("这一轮已经结束，无法再回答");
+    };
+    if r.answers.send((request_id, answers)).is_err() {
+        bail!("这一轮已经结束，无法再回答");
+    }
+    Ok(())
 }
 
 pub fn is_running(agents: &Agents, session_id: &str) -> bool {

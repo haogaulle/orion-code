@@ -21,6 +21,53 @@ pub struct Item {
     /// Files attached to a user message.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<super::attach::Attachment>,
+    /// For "question" items: what the agent asked mid-turn.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub question: Option<Question>,
+}
+
+/// Questions the agent asks while its turn waits for the answers
+/// (Claude Code's AskUserQuestion, Codex's request_user_input).
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct Question {
+    /// What the answer is sent back under.
+    pub request_id: String,
+    pub questions: Vec<Ask>,
+    /// "pending" | "answered" | "cancelled"
+    pub status: String,
+    /// Answers by question id.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub answers: Option<Answers>,
+}
+
+pub type Answers = std::collections::BTreeMap<String, Vec<String>>;
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct Ask {
+    pub id: String,
+    #[serde(default)]
+    pub header: String,
+    pub question: String,
+    #[serde(default)]
+    pub options: Vec<AskOption>,
+    #[serde(default)]
+    pub multi_select: bool,
+    /// A typed answer is allowed besides the options.
+    #[serde(default)]
+    pub other: bool,
+    /// The typed answer is a secret: mask it.
+    #[serde(default)]
+    pub secret: bool,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct AskOption {
+    pub label: String,
+    #[serde(default)]
+    pub description: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
@@ -74,10 +121,26 @@ pub enum Out {
     /// (absolute path, kind)
     Touch(Vec<(String, String)>),
     Stats(TurnStats),
+    /// A line to write to the CLI's stdin.
+    Send(String),
+    /// Whether the turn is waiting for the user to answer a question.
+    Waiting(bool),
+    /// The turn is over: close stdin so the CLI exits.
+    CloseInput,
+    /// The agent's own session to resume no longer exists.
+    ResumeMissing,
 }
 
 pub trait Parser: Send {
+    /// What to write first, once the CLI is started.
+    fn start(&mut self) -> Vec<Out> {
+        vec![]
+    }
     fn feed(&mut self, line: &str) -> Vec<Out>;
+    /// The user answered a question the agent asked.
+    fn answer(&mut self, _request_id: &str, _answers: Answers) -> Vec<Out> {
+        vec![]
+    }
     /// Called when the process exits: close anything still open.
     fn finish(&mut self, cancelled: bool) -> Vec<Out>;
     /// Whether a terminal result/turn event was seen.

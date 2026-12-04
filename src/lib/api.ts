@@ -65,6 +65,7 @@ export const api = {
   attachmentPreview: (path: string) => invoke<string>("attachment_preview", { path }),
   skillList: (sessionId: string) => invoke<T.Skill[]>("skill_list", { sessionId }),
   sessionStop: (id: string) => invoke<boolean>("session_stop", { id }),
+  sessionAnswer: (id: string, requestId: string, answers: Record<string, string[]>) => invoke<void>("session_answer", { id, requestId, answers }),
   sessionDelete: (id: string) => invoke<void>("session_delete", { id }),
   sessionMarkRead: (id: string) => invoke<T.SessionMeta>("session_mark_read", { id }),
   sessionPatch: (id: string, patch: { title?: string; model?: string; effort?: string; fast?: boolean; access?: T.Access }) =>

@@ -447,6 +447,8 @@ export function ChatView({ session }: { session: SessionMeta }) {
             streaming={i === streamingAt}
             motion={motion}
             summary={summaries[it.id]}
+            sessionId={session.id}
+            running={running}
           />
         ))}
         </FileLinkContext.Provider>
