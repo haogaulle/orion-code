@@ -1,7 +1,7 @@
 import { useEffect, useState, type MouseEvent } from "react";
 import { api } from "../lib/api";
 import { linkedWorktrees, run, scopeKey, unreadIn, useStore } from "../lib/store";
-import { paneCount, paneLive, scopePanes, useTerms } from "../lib/terminal";
+import { isMac, paneCount, paneLive, scopePanes, useTerms } from "../lib/terminal";
 import type { Scope } from "../lib/types";
 import type { Repo, WorktreeEntry } from "../lib/types";
 import { baseName, samePath } from "../lib/util";
@@ -71,11 +71,48 @@ function closeTermsItem(scope: Scope, name: string): MenuItem {
   return { label: `关闭全部终端${n ? `（${n}）` : ""}`, danger: n > 0, disabled: n === 0, onClick: () => closeScopeTerminals(scope, name) };
 }
 
+const COLLAPSED_KEY = "orion.sidebarCollapsed";
+const TOGGLE_HINT = isMac ? "⌘B" : "Ctrl+B";
+
+/** Collapsed state of the sidebar, kept across restarts; Ctrl+B (⌘B on macOS) toggles it from anywhere. */
+function useCollapsed(): [boolean, () => void] {
+  const [collapsed, setCollapsed] = useState(() => {
+    try {
+      return localStorage.getItem(COLLAPSED_KEY) === "1";
+    } catch {
+      return false;
+    }
+  });
+  const toggle = () => setCollapsed((c) => !c);
+  useEffect(() => {
+    try {
+      localStorage.setItem(COLLAPSED_KEY, collapsed ? "1" : "0");
+    } catch {
+      /* ignore */
+    }
+  }, [collapsed]);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const mod = isMac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
+      if (mod && !e.altKey && !e.shiftKey && e.code === "KeyB" && !e.repeat) {
+        // Capture phase, so the editor and the terminal do not get it first.
+        e.preventDefault();
+        e.stopPropagation();
+        setCollapsed((c) => !c);
+      }
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, []);
+  return [collapsed, toggle];
+}
+
 export function Sidebar() {
   const { repos, workspaces, sessions, selection, select } = useStore();
   const [dialog, setDialog] = useState<"import" | "workspace" | "settings" | null>(null);
   const [addingWt, setAddingWt] = useState<Repo | null>(null);
   const [filter, setFilter] = useState("");
+  const [collapsed, toggleCollapsed] = useCollapsed();
 
   const running = (kind: "repo" | "workspace", id: string) =>
     sessions.some((s) => s.scope.kind === kind && s.scope.id === id && s.status === "running");
@@ -90,11 +127,50 @@ export function Sidebar() {
     closeTermsItem({ kind: "repo", id: r.id }, r.name),
   ];
 
+  const dialogs = (
+    <>
+      {dialog === "import" && <ImportRepoDialog onClose={() => setDialog(null)} />}
+      {dialog === "workspace" && <CreateWorkspaceDialog onClose={() => setDialog(null)} />}
+      {dialog === "settings" && <SettingsDialog onClose={() => setDialog(null)} />}
+      {addingWt && (
+        <AddWorktreeDialog
+          repoPath={addingWt.path}
+          mainPath={useStore.getState().worktrees[addingWt.id]?.[0]?.path ?? addingWt.path}
+          onClose={() => setAddingWt(null)}
+          onDone={async (p) => {
+            await useStore.getState().loadWorktrees(addingWt.id);
+            select({ kind: "worktree", id: p });
+            useStore.getState().bumpGit();
+          }}
+        />
+      )}
+    </>
+  );
+
+  if (collapsed) {
+    return (
+      <aside className="sidebar collapsed">
+        <div className="logo" title="Orion Code">✦</div>
+        <button className="icon-btn" title={`展开侧边栏 (${TOGGLE_HINT})`} onClick={toggleCollapsed}>
+          <Icon name="sidebar" size={16} />
+        </button>
+        <div className="grow" />
+        <button className="icon-btn" title="设置" onClick={() => setDialog("settings")}>
+          <Icon name="settings" size={16} />
+        </button>
+        {dialogs}
+      </aside>
+    );
+  }
+
   return (
     <aside className="sidebar">
       <div className="brand">
         <div className="logo">✦</div>
-        <span>Orion Code</span>
+        <span className="grow">Orion Code</span>
+        <button className="icon-btn" title={`收起侧边栏 (${TOGGLE_HINT})`} onClick={toggleCollapsed}>
+          <Icon name="sidebar" size={15} />
+        </button>
       </div>
       <div className="side-search">
         <Icon name="search" size={13} />
@@ -167,21 +243,7 @@ export function Sidebar() {
         <button className="btn ghost" onClick={() => setDialog("settings")}><Icon name="settings" size={15} /> 设置</button>
       </div>
 
-      {dialog === "import" && <ImportRepoDialog onClose={() => setDialog(null)} />}
-      {dialog === "workspace" && <CreateWorkspaceDialog onClose={() => setDialog(null)} />}
-      {dialog === "settings" && <SettingsDialog onClose={() => setDialog(null)} />}
-      {addingWt && (
-        <AddWorktreeDialog
-          repoPath={addingWt.path}
-          mainPath={useStore.getState().worktrees[addingWt.id]?.[0]?.path ?? addingWt.path}
-          onClose={() => setAddingWt(null)}
-          onDone={async (p) => {
-            await useStore.getState().loadWorktrees(addingWt.id);
-            select({ kind: "worktree", id: p });
-            useStore.getState().bumpGit();
-          }}
-        />
-      )}
+      {dialogs}
     </aside>
   );
 }
