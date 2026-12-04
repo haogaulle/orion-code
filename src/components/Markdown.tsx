@@ -1,8 +1,9 @@
-import { MouseEvent, ReactNode, createContext, memo, useContext } from "react";
+import { MouseEvent, ReactNode, createContext, memo, useContext, useEffect, useRef, useState } from "react";
 import { api } from "../lib/api";
 import { classifyHref, type LinkTarget } from "../lib/links";
 import { useStore } from "../lib/store";
 import { errMsg } from "../lib/util";
+import { Icon } from "./Icon";
 import { MermaidBlock } from "./MermaidBlock";
 
 /** Opens code-location links; supplied by the view that knows the session's folder. */
@@ -26,6 +27,30 @@ function Link({ href, children }: { href: string; children: ReactNode }) {
   };
   const title = target.kind === "file" ? target.path + (target.line ? `:${target.line}${target.endLine ? `-${target.endLine}` : ""}` : "") : href;
   return <a href={href} title={title} onClick={onClick} className={target.kind === "none" ? "md-link-dead" : undefined}>{children}</a>;
+}
+
+/** Fenced code block with a copy button in its top-right corner. */
+function CodeBlock({ code }: { code: string }) {
+  const [copied, setCopied] = useState(false);
+  const timer = useRef<number>(undefined);
+  useEffect(() => () => window.clearTimeout(timer.current), []);
+  const copy = () =>
+    navigator.clipboard.writeText(code).then(
+      () => {
+        setCopied(true);
+        window.clearTimeout(timer.current);
+        timer.current = window.setTimeout(() => setCopied(false), 1500);
+      },
+      (e) => useStore.getState().toast(`复制失败：${errMsg(e)}`, "error"),
+    );
+  return (
+    <div className="md-code-wrap">
+      <pre className="md-code"><code>{code}</code></pre>
+      <button className={`icon-btn md-code-copy${copied ? " done" : ""}`} title={copied ? "已复制" : "复制代码"} onClick={copy}>
+        <Icon name={copied ? "check" : "copy"} size={13} />
+      </button>
+    </div>
+  );
 }
 
 /** Small, dependency-free markdown renderer for agent replies. */
@@ -75,7 +100,7 @@ export const Markdown = memo(function Markdown({ text, doc = false }: { text: st
       const closed = i < lines.length;
       i++;
       if (fence[1].toLowerCase() === "mermaid") blocks.push(<MermaidBlock key={k++} code={buf.join("\n")} complete={closed} />);
-      else blocks.push(<pre key={k++} className="md-code"><code>{buf.join("\n")}</code></pre>);
+      else blocks.push(<CodeBlock key={k++} code={buf.join("\n")} />);
       continue;
     }
     const h = HEADING.exec(line);
