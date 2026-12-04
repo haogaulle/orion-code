@@ -1,7 +1,9 @@
-//! Browsing and editing the files of a repository or workspace folder.
+//! Browsing and editing the files of a repository, worktree or workspace.
 //!
-//! Every path from the front end is relative to a root (the repository / workspace
-//! folder) and must stay inside it.
+//! Every path from the front end is relative to a root (the repository / worktree
+//! folder) and must stay inside it. A workspace has no folder holding its members:
+//! its tree is a set of mounts, each member's folder showing as a top-level folder
+//! named after it, and `locate` turns such a path into a folder and a path in it.
 
 use crate::agent::attach::{encode_b64, mime_of};
 use crate::bail;
@@ -62,6 +64,40 @@ fn resolve(root: &str, rel: &str) -> Result<PathBuf> {
         }
     }
     Ok(out)
+}
+
+/// A workspace's members: (name, folder).
+pub type Mounts = [(String, String)];
+
+/// The member folder that `rel` (`<name>/<path>`) is in, the path inside it,
+/// and the prefix (`<name>/`) that turns paths inside it back into tree paths.
+pub fn locate(mounts: &Mounts, rel: &str) -> Result<(String, String, String)> {
+    let rel = rel.replace('\\', "/");
+    let rel = rel.trim_matches('/');
+    let (name, rest) = rel.split_once('/').unwrap_or((rel, ""));
+    if name.is_empty() {
+        bail!("请在工作区的某个仓库或工作树中操作");
+    }
+    let (_, dir) = mounts.iter().find(|(n, _)| n == name).ok_or_else(|| crate::error::AppError::Msg(format!("工作区中没有「{name}」，请在某个仓库或工作树中操作")))?;
+    Ok((dir.clone(), rest.to_string(), format!("{name}/")))
+}
+
+/// The top level of a workspace's tree: one folder per member.
+pub fn list_mounts(mounts: &Mounts) -> Vec<Entry> {
+    mounts.iter().map(|(name, _)| Entry { name: name.clone(), dir: true, size: 0, ignored: false, symlink: false }).collect()
+}
+
+/// `index` over every member of a workspace, as tree paths.
+pub fn index_mounts(mounts: &Mounts) -> Vec<String> {
+    let mut out = Vec::new();
+    for (name, dir) in mounts {
+        let p = Path::new(dir);
+        if p.is_dir() {
+            collect(p, &format!("{name}/"), &mut out, 0);
+        }
+    }
+    out.sort_by_cached_key(|s| s.to_lowercase());
+    out
 }
 
 fn mtime_ms(meta: &fs::Metadata) -> u64 {
@@ -385,6 +421,28 @@ mod tests {
         #[cfg(not(windows))]
         assert!(resolve(&r, "/etc/passwd").map(|p| p.starts_with(&d)).unwrap_or(true));
         fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn workspace_mounts() {
+        let (a, b) = (tmp(), tmp());
+        fs::write(a.join("x.txt"), "x").unwrap();
+        fs::create_dir_all(b.join("src")).unwrap();
+        fs::write(b.join("src/y.txt"), "y").unwrap();
+        let m = vec![("one".to_string(), a.to_string_lossy().into_owned()), ("two".to_string(), b.to_string_lossy().into_owned())];
+        let names: Vec<_> = list_mounts(&m).into_iter().map(|e| e.name).collect();
+        assert_eq!(names, vec!["one", "two"]);
+        let (root, rel, prefix) = locate(&m, "two/src/y.txt").unwrap();
+        assert_eq!((root.as_str(), rel.as_str(), prefix.as_str()), (m[1].1.as_str(), "src/y.txt", "two/"));
+        assert_eq!(read(&root, &rel).unwrap().text.as_deref(), Some("y"));
+        assert_eq!(locate(&m, "one").unwrap().1, "");
+        assert!(locate(&m, "").is_err() && locate(&m, "three/a").is_err() && locate(&m, "new.txt").is_err());
+        assert_eq!(index_mounts(&m), vec!["one/x.txt".to_string(), "two/src/y.txt".to_string()]);
+        // a member's own folder can't be removed through the tree
+        let (root, rel, _) = locate(&m, "one").unwrap();
+        assert!(delete(&root, &rel).is_err() && rename(&root, &rel, "z").is_err());
+        fs::remove_dir_all(a).unwrap();
+        fs::remove_dir_all(b).unwrap();
     }
 
     #[test]

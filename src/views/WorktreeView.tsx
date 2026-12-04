@@ -11,7 +11,7 @@ import { Icon } from "../components/Icon";
 import { Loading } from "../components/Loading";
 import { OpenWith } from "../components/OpenWith";
 import { RunButton, type RunTarget } from "../components/RunConfigs";
-import { AdoptDialog } from "../components/WorktreeDialogs";
+import { AddToWorkspaceDialog } from "../components/WorktreeDialogs";
 import { BranchesView } from "./BranchesView";
 import { ChangesView } from "./ChangesView";
 import { FilesView } from "./FilesView";
@@ -70,7 +70,7 @@ export function WorktreeView({ path }: { path: string }) {
   const remove = async () => {
     const r = await confirmDialog({
       title: w.exists ? "删除工作树" : "删除失效记录",
-      message: `删除工作树「${name}」？\n${w.path}\n\n该工作树下的 AI 会话记录也会一并删除。${w.workspace ? `\n它属于工作区「${w.workspace.name}」，删除后也会从该工作区移除。` : ""}`,
+      message: `删除工作树「${name}」？\n${w.path}\n\n该工作树下的 AI 会话记录也会一并删除。${w.workspaces.length ? `\n\n它属于工作区「${w.workspaces.map((x) => x.name).join("」「")}」，删除后也会从${w.workspaces.length > 1 ? "这些" : "该"}工作区移除。` : ""}`,
       danger: true,
       okText: "删除",
       checkboxes: [w.exists && `强制删除（丢弃未提交的改动${w.locked ? "，并忽略锁定" : ""}）`, w.branch ? `同时删除分支 ${w.branch}` : false],
@@ -81,7 +81,7 @@ export function WorktreeView({ path }: { path: string }) {
   const menu: MenuItem[] = [
     { label: "复制路径", onClick: () => navigator.clipboard.writeText(w.path) },
     { label: `打开源仓库「${repo.name}」`, onClick: () => select({ kind: "repo", id: repo.id }) },
-    ...(w.workspace ? [{ label: `前往工作区「${w.workspace.name}」`, onClick: () => select({ kind: "workspace", id: w.workspace!.id }) }] : []),
+    ...w.workspaces.map((x) => ({ label: `前往工作区「${x.name}」`, onClick: () => select({ kind: "workspace", id: x.id }) })),
     { separator: true },
     w.locked
       ? { label: "解锁", onClick: () => act({ op: "unlock", path: w.path }) }
@@ -95,13 +95,13 @@ export function WorktreeView({ path }: { path: string }) {
         },
     {
       label: "移动…",
-      disabled: w.isMain || !!w.workspace || !w.exists,
+      disabled: w.isMain || !w.exists,
       onClick: async () => {
         const to = await promptDialog({ title: "移动工作树", label: "新目录（绝对路径，必须不存在或为空）", initial: w.path, okText: "移动" });
         if (to && to.trim() !== w.path) act({ op: "move", path: w.path, newPath: to.trim() });
       },
     },
-    { label: "移入工作区…", disabled: w.isMain || !!w.workspace || !w.exists || w.locked, onClick: () => setAdopting(true) },
+    { label: "加入工作区…", disabled: !w.exists, onClick: () => setAdopting(true) },
     { separator: true },
     { label: w.exists ? "删除工作树…" : "删除失效记录", danger: true, disabled: w.isMain, onClick: remove },
   ];
@@ -119,7 +119,7 @@ export function WorktreeView({ path }: { path: string }) {
           </span>
           {o && o.changes > 0 && <span className="pill warn">{o.changes} 处改动</span>}
           {w.locked && <span className="pill warn" title={w.lockReason ?? undefined}>已锁定</span>}
-          {w.workspace && <span className="pill" title="所属工作区"><Icon name="workspace" size={12} /> {w.workspace.name}</span>}
+          {w.workspaces.map((x) => <span key={x.id} className="pill" title="所属工作区"><Icon name="workspace" size={12} /> {x.name}</span>)}
           {!w.exists && <span className="pill danger">目录不存在</span>}
         </div>
         <div className="view-sub mono ellipsis" title={w.path}>
@@ -160,7 +160,7 @@ export function WorktreeView({ path }: { path: string }) {
           }}
         />
       )}
-      {adopting && <AdoptDialog wt={w} onClose={() => setAdopting(false)} onSubmit={(wsId) => act({ op: "adoptToWorkspace", path: w.path, workspaceId: wsId })} />}
+      {adopting && <AddToWorkspaceDialog wt={w} onClose={() => setAdopting(false)} onSubmit={(wsId) => act({ op: "addToWorkspace", path: w.path, workspaceId: wsId })} />}
     </div>
   );
 }

@@ -1,9 +1,9 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../lib/api";
 import { run, scopeKey, useStore } from "../lib/store";
-import { getBuffer, joinPath, parentRel, useFiles, type OpenFile } from "../lib/files";
+import { getBuffer, isWsRoot, joinPath, parentRel, relOf, useFiles, type OpenFile } from "../lib/files";
 import type { ChangedFile, FsEntry, Scope } from "../lib/types";
-import { baseName, errMsg, relTo, STATUS_LETTER } from "../lib/util";
+import { baseName, errMsg, STATUS_LETTER } from "../lib/util";
 import { CodeEditor, languageFor } from "../components/CodeEditor";
 import { MenuItem, openMenu } from "../components/ContextMenu";
 import { confirmDialog, confirmOk, promptDialog } from "../components/Dialogs";
@@ -57,7 +57,7 @@ function useGitMarks(scope: Scope, root: string) {
     for (const repo of changes ?? [])
       for (const f of repo.files) {
         if (f.status === "deleted") continue;
-        const rel = relTo(root, f.abs);
+        const rel = relOf(root, f.abs);
         if (rel === null) continue;
         files.set(ck(rel), f.status);
         for (let d = parentRel(rel); d; d = parentRel(d)) dirs.add(ck(d));
@@ -70,7 +70,7 @@ export interface FilesViewProps {
   scope: Scope;
   root: string;
   rootName: string;
-  /** Top-level folders that are repositories of a workspace: folder name → branch. */
+  /** Top-level folders that are repositories / worktrees of a workspace: folder name → branch. */
   repoDirs?: Record<string, string>;
   onTerminal?: (absDir: string, label: string) => void;
 }
@@ -340,14 +340,19 @@ function FileTree({ scopeKey: key, root, rootName, marks, repoDirs, onTerminal, 
   const menu = (ev: React.MouseEvent, rel: string, e: FsEntry | null) => {
     const isDir = !e || e.dir;
     const dirRel = isDir ? rel : parentRel(rel);
+    // A workspace's top level lists its members, which live elsewhere: nothing can be made or renamed there.
+    const virt = isWsRoot(root);
+    const member = virt && !!rel && !rel.includes("/");
     setSel(rel || null);
     const items: MenuItem[] = [];
     if (e && !e.dir) items.push({ label: "打开", onClick: () => st().openFile(key, root, rel, { pin: true }) }, { separator: true });
-    items.push(
-      { label: "新建文件…", onClick: () => newEntry(dirRel, false) },
-      { label: "新建文件夹…", onClick: () => newEntry(dirRel, true) },
-    );
-    if (e) {
+    if (!virt || dirRel) {
+      items.push(
+        { label: "新建文件…", onClick: () => newEntry(dirRel, false) },
+        { label: "新建文件夹…", onClick: () => newEntry(dirRel, true) },
+      );
+    }
+    if (e && !member) {
       items.push(
         { separator: true },
         { label: "重命名…", onClick: () => rename(rel) },
@@ -420,19 +425,26 @@ function FileTree({ scopeKey: key, root, rootName, marks, repoDirs, onTerminal, 
     }
   };
 
+  // Folder the toolbar's new file / folder buttons create in: the selected folder, or the selected
+  // file's; in a workspace never its top level (a member row stands for its own folder there).
+  const newTarget = () => {
+    const d = sel && expanded.has(sel) ? sel : sel ? parentRel(sel) : "";
+    return !d && sel && isWsRoot(root) ? sel.split("/")[0] : d;
+  };
+
   const top = children[""];
   return (
     <div className="file-tree">
       <div className="panel-tabs">
-        <span className="grow ellipsis" title={root}>{rootName}</span>
+        <span className="grow ellipsis" title={joinPath(root, "")}>{rootName}</span>
         <button className="icon-btn" title="按文件名快速打开 (Ctrl+P)" onClick={onQuickOpen}><Icon name="search" size={13} /></button>
-        <button className="icon-btn" title="新建文件" onClick={() => newEntry(sel && expanded.has(sel) ? sel : sel ? parentRel(sel) : "", false)}><Icon name="file" size={13} /></button>
-        <button className="icon-btn" title="新建文件夹" onClick={() => newEntry(sel && expanded.has(sel) ? sel : sel ? parentRel(sel) : "", true)}><Icon name="folder" size={13} /></button>
+        <button className="icon-btn" title="新建文件" onClick={() => newEntry(newTarget(), false)}><Icon name="file" size={13} /></button>
+        <button className="icon-btn" title="新建文件夹" onClick={() => newEntry(newTarget(), true)}><Icon name="folder" size={13} /></button>
         <button className={`icon-btn ${loading ? "spinning" : ""}`} title="刷新" onClick={refresh}><Icon name="refresh" size={13} /></button>
         <button className="icon-btn" title="全部折叠" onClick={() => st().setExpanded(key, [])}><Icon name="collapse" size={13} /></button>
       </div>
       <div className="tree-body" ref={bodyRef} tabIndex={0} onKeyDown={onKeyDown} onContextMenu={(ev) => menu(ev, "", null)}>
-        {top === undefined ? <Loading /> : typeof top === "string" ? <div className="error-box small">{top}</div> : top.length === 0 ? <div className="muted small pad">空文件夹</div> : <TreeLevel ctx={ctx} dir="" depth={0} />}
+        {top === undefined ? <Loading /> : typeof top === "string" ? <div className="error-box small">{top}</div> : top.length === 0 ? <div className="muted small pad">{isWsRoot(root) ? "工作区中还没有仓库或工作树" : "空文件夹"}</div> : <TreeLevel ctx={ctx} dir="" depth={0} />}
       </div>
     </div>
   );

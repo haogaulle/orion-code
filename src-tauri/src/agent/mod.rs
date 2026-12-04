@@ -206,6 +206,9 @@ fn emit_meta(app: &AppHandle, meta: &SessionMeta) {
 struct TurnExtras {
     /// Folders outside the working directory the agent should be allowed to read.
     read_dirs: Vec<String>,
+    /// Members of a workspace outside its folder: the agent works across them
+    /// as if they were part of its working directory.
+    work_dirs: Vec<String>,
     /// Images passed natively (Codex `--image`).
     images: Vec<String>,
 }
@@ -224,8 +227,12 @@ fn build_command(meta: &SessionMeta, bin: &str, extras: &TurnExtras) -> (tokio::
             _ => "acceptEdits",
         };
         cmd.args(["-p", "--output-format", "stream-json", "--verbose", "--permission-mode", mode]);
-        for d in &extras.read_dirs {
+        for d in extras.work_dirs.iter().chain(&extras.read_dirs) {
             cmd.arg("--add-dir").arg(d);
+        }
+        if !extras.work_dirs.is_empty() {
+            // Load each member's own CLAUDE.md too, as if Claude Code were started there.
+            cmd.env("CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD", "1");
         }
         if let Some(m) = model {
             cmd.args(["--model", m]);
@@ -249,6 +256,12 @@ fn build_command(meta: &SessionMeta, bin: &str, extras: &TurnExtras) -> (tokio::
             // can't swallow the `resume` subcommand (attachment paths we
             // save never contain commas; picked files with one are skipped).
             cmd.arg(format!("--image={}", extras.images.join(",")));
+        }
+        if meta.access != "readonly" && meta.access != "full" {
+            // Writable alongside the working directory (read-only and full access reach them anyway).
+            for d in &extras.work_dirs {
+                cmd.arg(format!("--add-dir={d}"));
+            }
         }
         cmd.arg("--skip-git-repo-check");
         if let Some(id) = &meta.agent_session_id {
@@ -305,11 +318,7 @@ fn scope_skills(store: &Store, meta: &SessionMeta) -> Vec<skills::Skill> {
     skills::list(&bases, &extra)
 }
 
-fn inside(path: &str, dir: &str) -> bool {
-    let p = crate::proc::norm(path);
-    let d = crate::proc::norm(dir);
-    p == d || p.starts_with(&format!("{}/", d.trim_end_matches('/')))
-}
+use crate::proc::inside;
 
 pub async fn send(app: AppHandle, session_id: String, text: String, attachments: Vec<Attachment>) -> Result<()> {
     let store = app.state::<Store>();
@@ -349,6 +358,13 @@ pub async fn send(app: AppHandle, session_id: String, text: String, attachments:
 
     // A leading `/name` invokes a skill or prompt command.
     let mut extras = TurnExtras::default();
+    if matches!(meta.scope, Scope::Workspace(_)) {
+        for (_, dir) in scope_targets(&store, &meta.scope) {
+            if Path::new(&dir).is_dir() && !inside(&dir, &meta.cwd) && !extras.work_dirs.iter().any(|d| crate::proc::same_dir(d, &dir)) {
+                extras.work_dirs.push(dir);
+            }
+        }
+    }
     let mut prompt = text.trim().to_string();
     if prompt.starts_with('/') {
         let m = meta.clone();
@@ -356,7 +372,7 @@ pub async fn send(app: AppHandle, session_id: String, text: String, attachments:
         let found = tauri::async_runtime::spawn_blocking(move || scope_skills(&st.state::<Store>(), &m)).await.unwrap_or_default();
         if let Some((expanded, skill)) = skills::expand(&prompt, &found) {
             prompt = expanded;
-            if !inside(&skill.dir, &meta.cwd) {
+            if !inside(&skill.dir, &meta.cwd) && !extras.work_dirs.iter().any(|d| inside(&skill.dir, d)) {
                 extras.read_dirs.push(skill.dir.clone());
             }
         }
@@ -366,7 +382,7 @@ pub async fn send(app: AppHandle, session_id: String, text: String, attachments:
         prompt = if prompt.is_empty() { format!("Please look at the attached files.\n\n{block}") } else { format!("{prompt}\n\n{block}") };
         for a in &attachments {
             let dir = Path::new(&a.path).parent().map(crate::proc::norm).unwrap_or_default();
-            if !dir.is_empty() && !inside(&dir, &meta.cwd) && !extras.read_dirs.contains(&dir) {
+            if !dir.is_empty() && !inside(&dir, &meta.cwd) && !extras.read_dirs.contains(&dir) && !extras.work_dirs.iter().any(|d| inside(&dir, d)) {
                 extras.read_dirs.push(dir);
             }
             if a.is_image() && !a.path.contains(',') {
@@ -591,6 +607,51 @@ mod tests {
         assert_eq!(toml_top_level_string(t, "model").as_deref(), Some("gpt-5-codex"));
         assert_eq!(toml_top_level_string("[a]\nmodel = \"x\"", "model"), None);
         assert_eq!(toml_top_level_string("model_provider = 'x'", "model"), None);
+    }
+
+    fn args(cmd: &tokio::process::Command) -> Vec<String> {
+        cmd.as_std().get_args().map(|a| a.to_string_lossy().into_owned()).collect()
+    }
+
+    #[test]
+    fn workspace_members_are_added_dirs() {
+        let mut meta = SessionMeta {
+            id: "s".into(),
+            title: String::new(),
+            agent: "claude".into(),
+            scope: Scope::Workspace("w".into()),
+            cwd: "/ws".into(),
+            agent_session_id: Some("abc".into()),
+            model: None,
+            active_model: None,
+            effort: None,
+            fast: None,
+            fast_state: None,
+            access: "edit".into(),
+            created_at: 0,
+            updated_at: 0,
+            status: "idle".into(),
+            files: vec![],
+            turns: 0,
+            cost_usd: 0.0,
+            input_tokens: 0,
+            output_tokens: 0,
+            unread: false,
+        };
+        let extras = TurnExtras { work_dirs: vec!["/a".into(), "/b".into()], read_dirs: vec!["/skill".into()], images: vec![] };
+        let (cmd, _) = build_command(&meta, "claude", &extras);
+        let a = args(&cmd);
+        let dirs: Vec<_> = a.windows(2).filter(|w| w[0] == "--add-dir").map(|w| w[1].as_str()).collect();
+        assert_eq!(dirs, vec!["/a", "/b", "/skill"]);
+        assert!(cmd.as_std().get_envs().any(|(k, v)| k == "CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD" && v.is_some()));
+
+        meta.agent = "codex".into();
+        let a = args(&build_command(&meta, "codex", &extras).0);
+        let resume = a.iter().position(|x| x == "resume").unwrap();
+        assert_eq!(a.iter().position(|x| x == "--add-dir=/a").map(|i| i < resume), Some(true));
+        assert!(a.contains(&"--add-dir=/b".to_string()) && !a.iter().any(|x| x.contains("/skill")));
+        meta.access = "readonly".into();
+        assert!(!args(&build_command(&meta, "codex", &extras).0).iter().any(|x| x.starts_with("--add-dir")));
     }
 
     #[test]

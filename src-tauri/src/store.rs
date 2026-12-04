@@ -47,8 +47,11 @@ pub struct RunConfig {
 #[serde(rename_all = "camelCase")]
 pub struct WorkspaceItem {
     pub repo_id: String,
-    /// Folder name inside the workspace.
+    /// Name of the member within the workspace (unique there): the top-level
+    /// folder it shows as in the workspace's file tree.
     pub name: String,
+    /// Where the repository or worktree really is; it stays there; the
+    /// workspace only refers to it.
     pub path: String,
     pub branch: String,
     #[serde(default)]
@@ -56,6 +59,11 @@ pub struct WorkspaceItem {
     /// Whether the branch was created by us (so it can be cleaned up).
     #[serde(default)]
     pub created_branch: bool,
+    /// Whether the worktree was created for this workspace, so removing the
+    /// member may delete it too. Members added from existing worktrees or
+    /// repository folders are only ever detached.
+    #[serde(default)]
+    pub created_worktree: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -63,6 +71,10 @@ pub struct WorkspaceItem {
 pub struct Workspace {
     pub id: String,
     pub name: String,
+    /// The workspace's own folder: it holds only AGENTS.md / CLAUDE.md and a
+    /// .code-workspace file and is the working directory of its AI sessions
+    /// and default terminal. Members live wherever they are. (Workspaces made
+    /// by older versions also have their worktrees inside it.)
     pub path: String,
     pub created_at: i64,
     pub items: Vec<WorkspaceItem>,
@@ -287,6 +299,15 @@ impl Store {
         for s in &mut data.sessions {
             if s.status == "running" {
                 s.status = "idle".into();
+            }
+        }
+        // Workspaces used to hold their worktrees inside their folder, which
+        // were created or moved there for them: those may be deleted with it.
+        for w in &mut data.workspaces {
+            for i in &mut w.items {
+                if crate::proc::inside(&i.path, &w.path) && !crate::proc::same_dir(&i.path, &w.path) {
+                    i.created_worktree = true;
+                }
             }
         }
         // The built-in ChatGPT opener was removed; drop it from older settings.

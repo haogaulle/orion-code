@@ -3,7 +3,7 @@
 //! Claude Code stores a session's transcript under
 //! `<config>/projects/<sanitised cwd>/<session id>.jsonl` and `--resume` only
 //! looks in the folder of the current directory. When a worktree is moved (or
-//! moved into a workspace) its sessions get a new cwd, so before resuming we
+//! moved) its sessions get a new cwd, so before resuming we
 //! copy the transcript into the new project folder.
 
 use std::path::{Path, PathBuf};

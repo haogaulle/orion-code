@@ -2,13 +2,12 @@ import { useEffect, useState } from "react";
 import { api } from "../lib/api";
 import { run, scopeKey, useStore } from "../lib/store";
 import { paneCount, useTerms } from "../lib/terminal";
-import { dirtyCount, useFiles } from "../lib/files";
+import { dirtyCount, useFiles, wsRoot } from "../lib/files";
 import type { Workspace, WorkspaceItem } from "../lib/types";
 import { MenuItem, openMenu } from "../components/ContextMenu";
 import { CreateWorkspaceDialog } from "../components/CreateWorkspaceDialog";
 import { confirmDialog, promptDialog } from "../components/Dialogs";
 import { Icon } from "../components/Icon";
-import { relTo } from "../lib/util";
 import { OpenWith } from "../components/OpenWith";
 import { RunButton, type RunTarget } from "../components/RunConfigs";
 import { BranchesView } from "./BranchesView";
@@ -20,22 +19,24 @@ import { SessionsView } from "./SessionsView";
 import { TerminalPanel } from "./TerminalPanel";
 
 
-/** One repo of the workspace in the switcher bar: branch, change count, and actions on right-click. */
+/** One member of the workspace in the switcher bar: branch, change count, and actions on right-click. */
 function TreeTab({ ws, item, on, onClick, onTerminal }: { ws: Workspace; item: WorkspaceItem; on: boolean; onClick: () => void; onTerminal: () => void }) {
   const o = useOverview(item.path);
   const repo = useStore((s) => s.repos.find((r) => r.id === item.repoId));
   const openers = useStore((s) => s.settings?.openers ?? []);
   const { refresh, select } = useStore();
   const remove = async () => {
+    const own = !!item.createdWorktree;
     const r = await confirmDialog({
       title: "从工作区移除",
-      message: `移除工作树「${item.name}」？未提交的改动将丢失。`,
-      danger: true,
+      message: `从工作区移除「${item.name}」？\n${item.path}\n\n它会留在原位置，可以随时再加入。${own ? "\n它是为这个工作区创建的工作树，也可以一并删除（未提交的改动会丢失）。" : ""}`,
       okText: "移除",
-      checkbox: item.createdBranch ? `同时删除分支 ${item.branch}` : undefined,
+      checkboxes: [own && "同时删除这个工作树", own && item.createdBranch && `同时删除分支 ${item.branch}（仅在删除工作树时）`],
     });
     if (!r.ok) return;
-    if ((await run(() => api.workspaceRemoveItem(ws.id, item.path, r.checked), "已移除")) !== undefined) {
+    const delWt = own && r.checks[0];
+    if ((await run(() => api.workspaceRemoveItem(ws.id, item.path, delWt, delWt && !!r.checks[1]), delWt ? "已移除并删除工作树" : "已从工作区移除")) !== undefined) {
+      if (delWt) await useStore.getState().loadWorktrees();
       await refresh();
       useStore.getState().bumpGit();
     }
@@ -44,6 +45,7 @@ function TreeTab({ ws, item, on, onClick, onTerminal }: { ws: Workspace; item: W
     ...openers.map((op) => ({ label: `用 ${op.name} 打开`, onClick: () => run(() => api.openPath(item.path, op.id)) })),
     { label: "在文件管理器中打开", onClick: () => run(() => api.openPath(item.path, "explorer")) },
     { label: "在终端中打开", onClick: onTerminal },
+    { label: "复制路径", onClick: () => navigator.clipboard.writeText(item.path) },
     { label: "打开源仓库", disabled: !repo, onClick: () => repo && select({ kind: "repo", id: repo.id }) },
     { label: "作为独立工作单元打开", disabled: !repo || (o ? !o.exists : false), onClick: () => select({ kind: "worktree", id: item.path }) },
     { separator: true },
@@ -85,16 +87,18 @@ export function WorkspaceView({ ws }: { ws: Workspace }) {
   }, [ws, treePath]);
 
   const del = async () => {
+    const own = ws.items.filter((i) => i.createdWorktree);
     const r = await confirmDialog({
       title: "删除工作区",
-      message: `删除工作区「${ws.name}」？\n将移除其中所有 git worktree 并删除目录 ${ws.path}，未提交的改动会丢失。`,
+      message: `删除工作区「${ws.name}」？\n工作区的 AI 会话会一并删除；其中的仓库和工作树都留在原位置。${own.length ? `\n\n为该工作区创建的工作树：\n${own.map((i) => i.path).join("\n")}` : ""}`,
       danger: true,
       okText: "删除",
-      checkbox: "同时删除为该工作区新建的分支",
+      checkbox: own.length ? "同时删除为该工作区创建的工作树及分支（未提交的改动会丢失；仍被其他工作区使用的除外）" : undefined,
     });
     if (!r.ok) return;
-    if ((await run(() => api.workspaceDelete(ws.id, r.checked), "工作区已删除")) !== undefined) {
+    if ((await run(() => api.workspaceDelete(ws.id, own.length > 0 && r.checked), "工作区已删除")) !== undefined) {
       await refresh();
+      await useStore.getState().loadWorktrees();
       select(null);
     }
   };
@@ -114,11 +118,11 @@ export function WorkspaceView({ ws }: { ws: Workspace }) {
             <span key={i.path} className="pill" title={i.path}><Icon name="branch" size={12} /> {i.name}:{i.branch}</span>
           ))}
         </div>
-        <div className="view-sub mono ellipsis" title={ws.path}>{ws.path}</div>
+        <div className="view-sub mono ellipsis" title={`工作区目录：${ws.path}\n只存放 AGENTS.md / CLAUDE.md / .code-workspace；AI 会话在这里运行，并可访问所有成员（成员都留在原位置）`}>{ws.path}</div>
         <div className="view-actions">
           <RunButton termKey={termKey} targets={runs} />
           <OpenWith path={ws.path} workspaceId={ws.id} />
-          <button className="btn sm" onClick={() => setAddDialog(true)}><Icon name="plus" size={14} /> 添加仓库</button>
+          <button className="btn sm" onClick={() => setAddDialog(true)}><Icon name="plus" size={14} /> 添加仓库或工作树</button>
           <button className="icon-btn" onClick={(e) => openMenu(e, [
             { label: "重命名", onClick: rename },
             { separator: true },
@@ -144,17 +148,17 @@ export function WorkspaceView({ ws }: { ws: Workspace }) {
                     {ws.items.map((i) => (
                       <TreeTab key={i.path} ws={ws} item={i} on={treePath === i.path} onClick={() => setTreePath(i.path)} onTerminal={() => openTerminal(i.path, i.name)} />
                     ))}
-                    <button title="向工作区添加仓库" onClick={() => setAddDialog(true)}><Icon name="plus" size={13} /> 添加仓库</button>
+                    <button title="向工作区添加仓库或工作树（原地引用，不移动）" onClick={() => setAddDialog(true)}><Icon name="plus" size={13} /> 添加</button>
                   </div>
-                  {treePath ? <BranchesView key={treePath} path={treePath} /> : <div className="empty">工作区中还没有仓库</div>}
+                  {treePath ? <BranchesView key={treePath} path={treePath} /> : <div className="empty">工作区中还没有仓库或工作树</div>}
                 </div>
               )}
               {tab === "files" && (
                 <FilesView
                   scope={{ kind: "workspace", id: ws.id }}
-                  root={ws.path}
+                  root={wsRoot(ws.id)}
                   rootName={ws.name}
-                  repoDirs={Object.fromEntries(ws.items.flatMap((i) => { const r = relTo(ws.path, i.path); return r && !r.includes("/") ? [[r, i.branch]] : []; }))}
+                  repoDirs={Object.fromEntries(ws.items.map((i) => [i.name, i.branch]))}
                   onTerminal={openTerminal}
                 />
               )}
