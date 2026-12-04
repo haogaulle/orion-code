@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useStore } from "../lib/store";
 import { useFiles } from "../lib/files";
-import { isMac, useTerms } from "../lib/terminal";
-import { isSideToggleKey, SIDE_TOGGLE_HINT } from "../lib/keys";
+import { useTerms } from "../lib/terminal";
+import { isMac, isSideToggleKey, SIDE_TOGGLE_HINT } from "../lib/keys";
 import { Icon } from "../components/Icon";
 import { TabBar, useFilesShow, useTerminalToggle } from "./RepoView";
 

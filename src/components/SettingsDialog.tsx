@@ -6,8 +6,49 @@ import { commitAgentOf } from "./CommitDialog";
 import { defaultEffortOf, effortName, useEffortList } from "../lib/effort";
 import { uid } from "../lib/util";
 import { DEFAULT_FONT_SIZE, fontInstalled, fontNames } from "../lib/terminal";
+import { keysOf, SHORTCUT_GROUPS } from "../lib/keys";
 import { Icon } from "./Icon";
 import { Modal } from "./Modal";
+
+/** Every shortcut of the app, grouped, with a filter over keys and descriptions. */
+function ShortcutTable() {
+  const [q, setQ] = useState("");
+  const needle = q.trim().toLowerCase();
+  const groups = SHORTCUT_GROUPS.map((g) => ({
+    ...g,
+    items: needle
+      ? g.items.filter((it) => `${g.title} ${keysOf(it).join(" ")} ${it[2]}`.toLowerCase().includes(needle))
+      : g.items,
+  })).filter((g) => g.items.length > 0);
+  return (
+    <>
+      <input className="input sm shortcut-filter" placeholder="搜索快捷键或功能" value={q} onChange={(e) => setQ(e.target.value)} />
+      <div className="shortcut-groups">
+        {groups.map((g) => (
+          <table className="shortcut-table" key={g.id}>
+            <caption>{g.title}</caption>
+            <tbody>
+              {g.items.map((it, i) => (
+                <tr key={i}>
+                  <td className="shortcut-keys">
+                    {keysOf(it).map((k, j) => (
+                      <span key={j}>
+                        {j > 0 && <span className="muted">或</span>}
+                        <kbd>{k}</kbd>
+                      </span>
+                    ))}
+                  </td>
+                  <td>{it[2]}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        ))}
+        {groups.length === 0 && <div className="hint">没有匹配的快捷键</div>}
+      </div>
+    </>
+  );
+}
 
 /** Popular terminal fonts (Nerd Font builds first); only installed ones are suggested. */
 const FONT_CANDIDATES = [
@@ -388,6 +429,9 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
           </div>
         ))}
       </div>
+
+      <h4 className="section-title">快捷键</h4>
+      <ShortcutTable />
     </Modal>
   );
 }
