@@ -1,9 +1,9 @@
 import { useEffect, useState } from "react";
 import { api } from "../lib/api";
 import { scopeKey, useStore } from "../lib/store";
-import { scopeRoot, useFiles } from "../lib/files";
+import { relOf, scopeRoot, useFiles } from "../lib/files";
 import type { Scope } from "../lib/types";
-import { errMsg, STATUS_LETTER, baseName, relTo } from "../lib/util";
+import { errMsg, STATUS_LETTER, baseName } from "../lib/util";
 import { DiffView } from "../components/DiffView";
 import { openMenu } from "../components/ContextMenu";
 import { Icon } from "../components/Icon";
@@ -28,7 +28,7 @@ export function ChangesView({ scope }: { scope: Scope }) {
   /** Open a changed file in the Files tab of this repository / workspace. */
   const openFile = (abs: string) => {
     const root = scopeRoot(scope);
-    const rel = root ? relTo(root, abs) : null;
+    const rel = root ? relOf(root, abs) : null;
     if (root && rel) useFiles.getState().openFile(scopeKey(scope), root, rel, { pin: true, show: true });
   };
 

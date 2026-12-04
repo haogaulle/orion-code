@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Text } from "@codemirror/state";
 import { api } from "../lib/api";
-import { scopeRoot, useFiles, type Buffer } from "../lib/files";
+import { relOf, scopeRoot, useFiles, type Buffer } from "../lib/files";
 import { resolvePath, type LinkTarget } from "../lib/links";
 import { dirOf, isMarkdown, usePreview, type PreviewTarget } from "../lib/preview";
 import { scopeKey } from "../lib/store";
 import type { FileContent, Scope } from "../lib/types";
-import { baseName, errMsg, relTo, uid } from "../lib/util";
+import { baseName, errMsg, uid } from "../lib/util";
 import { CodeEditor } from "../components/CodeEditor";
 import { FileLinkContext, Markdown } from "../components/Markdown";
 import { Icon } from "../components/Icon";
@@ -55,7 +55,7 @@ export function FilePreview({ scope, target }: { scope: Scope; target: PreviewTa
   }, [target.n]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const root = scopeRoot(scope);
-  const rel = root ? relTo(root, target.path) : null;
+  const rel = root ? relOf(root, target.path) : null;
   const close = () => usePreview.getState().close(key);
 
   // Links inside a markdown file are relative to that file.

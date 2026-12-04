@@ -3,7 +3,7 @@ import { Text, type EditorState } from "@codemirror/state";
 import { api } from "./api";
 import { useStore } from "./store";
 import type { FileContent, Scope } from "./types";
-import { errMsg, uid } from "./util";
+import { errMsg, relTo, uid } from "./util";
 import { confirmDialog } from "../components/Dialogs";
 
 /** One file open in the editor of a repository / workspace. */
@@ -366,18 +366,50 @@ useFiles.subscribe((st) => {
 
 export const dirtyCount = (s?: ScopeFiles) => s?.open.filter((f) => f.dirty).length ?? 0;
 
-/** Folder of a repository / workspace / worktree scope. */
+/**
+ * Root of a workspace's file tree. A workspace's members stay wherever they are on disk, so
+ * its tree is virtual: each member shows as a top-level folder named after it.
+ */
+export const wsRoot = (id: string) => `orion-ws:${id}`;
+const wsOf = (root: string) => (root.startsWith("orion-ws:") ? useStore.getState().workspaces.find((w) => w.id === root.slice(9)) : undefined);
+export const isWsRoot = (root: string) => root.startsWith("orion-ws:");
+
+/** Root of the file tree of a repository / workspace / worktree scope. */
 export function scopeRoot(scope: Scope): string | undefined {
   const st = useStore.getState();
   if (scope.kind === "worktree") return scope.id;
-  return scope.kind === "repo" ? st.repos.find((r) => r.id === scope.id)?.path : st.workspaces.find((w) => w.id === scope.id)?.path;
+  if (scope.kind === "workspace") return st.workspaces.some((w) => w.id === scope.id) ? wsRoot(scope.id) : undefined;
+  return st.repos.find((r) => r.id === scope.id)?.path;
 }
 
-/** `root` + `rel` with the separator style of `root`. */
+function joinDir(dir: string, rel: string): string {
+  if (!rel) return dir;
+  const sep = dir.includes("\\") ? "\\" : "/";
+  return dir.replace(/[\\/]+$/, "") + sep + (sep === "\\" ? rel.replace(/\//g, "\\") : rel);
+}
+
+/** Absolute path of `rel` in the tree at `root`, with the separator style of the folder it is in. */
 export function joinPath(root: string, rel: string): string {
-  if (!rel) return root;
-  const sep = root.includes("\\") ? "\\" : "/";
-  return root.replace(/[\\/]+$/, "") + sep + (sep === "\\" ? rel.replace(/\//g, "\\") : rel);
+  const ws = wsOf(root);
+  if (!ws) return joinDir(root, rel);
+  const i = rel.indexOf("/");
+  const [name, rest] = i < 0 ? [rel, ""] : [rel.slice(0, i), rel.slice(i + 1)];
+  const m = ws.items.find((x) => x.name === name);
+  // The tree's own root (and anything that is no member) stands for the workspace folder.
+  return m ? joinDir(m.path, rest) : ws.path;
+}
+
+/** Path in the tree at `root` of the absolute path `abs`, or null if it is not in the tree. */
+export function relOf(root: string, abs: string): string | null {
+  const ws = wsOf(root);
+  if (!ws) return relTo(root, abs);
+  // The deepest member wins (a worktree may sit inside another member's folder).
+  let best: { name: string; rel: string; len: number } | null = null;
+  for (const m of ws.items) {
+    const r = relTo(m.path, abs);
+    if (r !== null && (!best || m.path.length > best.len)) best = { name: m.name, rel: r, len: m.path.length };
+  }
+  return best ? (best.rel ? `${best.name}/${best.rel}` : best.name) : null;
 }
 
 export function parentRel(rel: string): string {

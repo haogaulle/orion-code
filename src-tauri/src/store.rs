@@ -47,8 +47,11 @@ pub struct RunConfig {
 #[serde(rename_all = "camelCase")]
 pub struct WorkspaceItem {
     pub repo_id: String,
-    /// Folder name inside the workspace.
+    /// Name of the member within the workspace (unique there): the top-level
+    /// folder it shows as in the workspace's file tree.
     pub name: String,
+    /// Where the repository or worktree really is; it stays there; the
+    /// workspace only refers to it.
     pub path: String,
     pub branch: String,
     #[serde(default)]
@@ -56,6 +59,11 @@ pub struct WorkspaceItem {
     /// Whether the branch was created by us (so it can be cleaned up).
     #[serde(default)]
     pub created_branch: bool,
+    /// Whether the worktree was created for this workspace, so removing the
+    /// member may delete it too. Members added from existing worktrees or
+    /// repository folders are only ever detached.
+    #[serde(default)]
+    pub created_worktree: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -63,6 +71,10 @@ pub struct WorkspaceItem {
 pub struct Workspace {
     pub id: String,
     pub name: String,
+    /// The workspace's own folder, `<app data>/workspaces/<id>`, managed by the
+    /// app: it holds only AGENTS.md / CLAUDE.md and a .code-workspace file and
+    /// is the working directory of its AI sessions and default terminal.
+    /// Members live wherever they are.
     pub path: String,
     pub created_at: i64,
     pub items: Vec<WorkspaceItem>,
@@ -146,7 +158,6 @@ pub struct Opener {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
-    pub workspace_root: String,
     pub clone_root: String,
     pub claude_bin: String,
     pub codex_bin: String,
@@ -221,7 +232,6 @@ impl Default for Settings {
         let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
         let base = home.join("OrionCode");
         Settings {
-            workspace_root: base.join("workspaces").to_string_lossy().into(),
             clone_root: base.join("repos").to_string_lossy().into(),
             claude_bin: "claude".into(),
             codex_bin: "codex".into(),
@@ -315,6 +325,11 @@ impl Store {
         fs::write(&tmp, serde_json::to_vec_pretty(data)?)?;
         fs::rename(&tmp, self.dir.join("state.json"))?;
         Ok(())
+    }
+
+    /// The app-managed folder of a workspace.
+    pub fn workspace_dir(&self, ws_id: &str) -> PathBuf {
+        self.dir.join("workspaces").join(ws_id)
     }
 
     pub fn transcript_path(&self, session_id: &str) -> PathBuf {

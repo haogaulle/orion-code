@@ -138,25 +138,21 @@ pub async fn workspace_add_item(app: AppHandle, id: String, item: workspace::Ite
     blocking(move || workspace::add_item(&store(&app), &id, item)).await
 }
 
+/// Take a member out of a workspace; `delete_worktree` also deletes a worktree that was created for it.
 #[tauri::command]
-pub async fn workspace_remove_item(app: AppHandle, id: String, path: String, delete_branch: bool) -> Result<Workspace> {
-    blocking(move || workspace::remove_item(&store(&app), &id, &path, delete_branch)).await
+pub async fn workspace_remove_item(app: AppHandle, id: String, path: String, delete_worktree: bool, delete_branch: bool) -> Result<Workspace> {
+    blocking(move || workspace::remove_item(&store(&app), &id, &path, delete_worktree, delete_branch)).await
+}
+
+/// `delete_worktrees`: also delete the worktrees (and branches) created for the workspace.
+#[tauri::command]
+pub async fn workspace_delete(app: AppHandle, id: String, delete_worktrees: bool) -> Result<()> {
+    blocking(move || workspace::delete(&store(&app), &id, delete_worktrees)).await
 }
 
 #[tauri::command]
-pub async fn workspace_delete(app: AppHandle, id: String, delete_branches: bool) -> Result<()> {
-    blocking(move || workspace::delete(&store(&app), &id, delete_branches)).await
-}
-
-#[tauri::command]
-pub fn workspace_rename(store: S<'_>, id: String, name: String) -> Result<Workspace> {
-    store.write(|d| {
-        let w = d.workspaces.iter_mut().find(|w| w.id == id).ok_or("工作区不存在")?;
-        if !name.trim().is_empty() {
-            w.name = name.trim().to_string();
-        }
-        Ok(w.clone())
-    })
+pub async fn workspace_rename(app: AppHandle, id: String, name: String) -> Result<Workspace> {
+    blocking(move || workspace::rename(&store(&app), &id, &name)).await
 }
 
 // ---------- worktrees of a repo (`path`: any worktree of it) ----------
@@ -460,43 +456,95 @@ pub fn term_close(terms: State<'_, Arc<terminal::Terminals>>, id: String) {
 }
 
 // ---------- files ----------
+//
+// `root` is a folder, or `orion-ws:<id>` for a workspace: its tree shows each
+// member as a top-level folder, wherever the member really is.
 
-#[tauri::command]
-pub async fn fs_list_dir(root: String, rel: String) -> Result<Vec<files::Entry>> {
-    blocking(move || files::list_dir(&root, &rel)).await
+/// (folder, path in it, prefix turning paths in it back into tree paths).
+fn locate(app: &AppHandle, root: &str, rel: &str) -> Result<(String, String, String)> {
+    match workspace::mounts(&store(app), root) {
+        Some(m) => files::locate(&m, rel),
+        None => Ok((root.to_string(), rel.to_string(), String::new())),
+    }
 }
 
 #[tauri::command]
-pub async fn fs_read_file(root: String, rel: String) -> Result<files::FileContent> {
-    blocking(move || files::read(&root, &rel)).await
+pub async fn fs_list_dir(app: AppHandle, root: String, rel: String) -> Result<Vec<files::Entry>> {
+    blocking(move || {
+        if let Some(m) = workspace::mounts(&store(&app), &root).filter(|_| rel.trim_matches(['/', '\\']).is_empty()) {
+            return Ok(files::list_mounts(&m));
+        }
+        let (root, rel, _) = locate(&app, &root, &rel)?;
+        files::list_dir(&root, &rel)
+    })
+    .await
 }
 
 #[tauri::command]
-pub async fn fs_write_file(root: String, rel: String, text: String, encoding: String, expected_mtime: Option<u64>, force: bool) -> Result<u64> {
-    blocking(move || files::write(&root, &rel, &text, &encoding, expected_mtime, force)).await
+pub async fn fs_read_file(app: AppHandle, root: String, rel: String) -> Result<files::FileContent> {
+    blocking(move || {
+        let (root, rel, _) = locate(&app, &root, &rel)?;
+        files::read(&root, &rel)
+    })
+    .await
 }
 
 #[tauri::command]
-pub async fn fs_stat(root: String, rels: Vec<String>) -> Result<Vec<Option<u64>>> {
-    blocking(move || Ok(files::stat(&root, &rels))).await
+pub async fn fs_write_file(app: AppHandle, root: String, rel: String, text: String, encoding: String, expected_mtime: Option<u64>, force: bool) -> Result<u64> {
+    blocking(move || {
+        let (root, rel, _) = locate(&app, &root, &rel)?;
+        files::write(&root, &rel, &text, &encoding, expected_mtime, force)
+    })
+    .await
 }
 
 #[tauri::command]
-pub async fn fs_create(root: String, rel: String, dir: bool) -> Result<String> {
-    blocking(move || files::create(&root, &rel, dir)).await
+pub async fn fs_stat(app: AppHandle, root: String, rels: Vec<String>) -> Result<Vec<Option<u64>>> {
+    blocking(move || {
+        Ok(rels
+            .iter()
+            .map(|r| locate(&app, &root, r).ok().and_then(|(root, rel, _)| files::stat(&root, &[rel]).pop().flatten()))
+            .collect())
+    })
+    .await
 }
 
 #[tauri::command]
-pub async fn fs_rename(root: String, from: String, to: String) -> Result<String> {
-    blocking(move || files::rename(&root, &from, &to)).await
+pub async fn fs_create(app: AppHandle, root: String, rel: String, dir: bool) -> Result<String> {
+    blocking(move || {
+        let (root, rel, prefix) = locate(&app, &root, &rel)?;
+        Ok(format!("{prefix}{}", files::create(&root, &rel, dir)?))
+    })
+    .await
 }
 
 #[tauri::command]
-pub async fn fs_delete(root: String, rel: String) -> Result<()> {
-    blocking(move || files::delete(&root, &rel)).await
+pub async fn fs_rename(app: AppHandle, root: String, from: String, to: String) -> Result<String> {
+    blocking(move || {
+        let (src_root, from, prefix) = locate(&app, &root, &from)?;
+        let (dst_root, to, _) = locate(&app, &root, &to)?;
+        if src_root != dst_root {
+            crate::bail!("不能在工作区的不同仓库或工作树之间移动文件");
+        }
+        Ok(format!("{prefix}{}", files::rename(&src_root, &from, &to)?))
+    })
+    .await
 }
 
 #[tauri::command]
-pub async fn fs_index(root: String) -> Result<Vec<String>> {
-    blocking(move || files::index(&root)).await
+pub async fn fs_delete(app: AppHandle, root: String, rel: String) -> Result<()> {
+    blocking(move || {
+        let (root, rel, _) = locate(&app, &root, &rel)?;
+        files::delete(&root, &rel)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn fs_index(app: AppHandle, root: String) -> Result<Vec<String>> {
+    blocking(move || match workspace::mounts(&store(&app), &root) {
+        Some(m) => Ok(files::index_mounts(&m)),
+        None => files::index(&root),
+    })
+    .await
 }

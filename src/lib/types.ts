@@ -20,18 +20,24 @@ export interface RunConfig {
   cwd: string;
 }
 
+/** A repository folder or worktree that belongs to a workspace; it stays where it is on disk. */
 export interface WorkspaceItem {
   repoId: string;
+  /** Unique in the workspace: the top-level folder it shows as in the workspace's file tree. */
   name: string;
+  /** Where it really is. */
   path: string;
   branch: string;
   base?: string | null;
   createdBranch: boolean;
+  /** The worktree was created for this workspace (so it may be deleted with it). */
+  createdWorktree?: boolean;
 }
 
 export interface Workspace {
   id: string;
   name: string;
+  /** The workspace's own folder: AGENTS.md / CLAUDE.md / .code-workspace; where its AI sessions run. */
   path: string;
   createdAt: number;
   items: WorkspaceItem[];
@@ -83,7 +89,6 @@ export interface Opener {
 }
 
 export interface Settings {
-  workspaceRoot: string;
   cloneRoot: string;
   claudeBin: string;
   codexBin: string;
@@ -201,7 +206,8 @@ export interface WorktreeEntry extends WorktreeInfo {
   exists: boolean;
   /** The directory the repo itself was imported from. */
   isRepoRoot: boolean;
-  workspace?: { id: string; name: string } | null;
+  /** Workspaces this worktree is a member of. */
+  workspaces: { id: string; name: string }[];
   repoId?: string | null;
 }
 
@@ -212,7 +218,7 @@ export type WorktreeAction =
   | { op: "move"; path: string; newPath: string }
   | { op: "prune" }
   | { op: "repair" }
-  | { op: "adoptToWorkspace"; path: string; workspaceId: string };
+  | { op: "addToWorkspace"; path: string; workspaceId: string };
 
 export interface RepoOverview {
   path: string;
@@ -418,8 +424,10 @@ export interface ItemSpec {
   branch: string;
   createBranch: boolean;
   base?: string | null;
-  /** Use this existing linked worktree instead (moved into the workspace folder). */
+  /** Use this existing worktree (or the repository folder) in place instead. */
   existing?: string | null;
+  /** Where to create the new worktree; empty picks `<repo>.worktrees/<branch>` next to the repository. */
+  path?: string | null;
 }
 
 export type TermEvent = { type: "data"; data: string } | { type: "exit"; code: number | null };

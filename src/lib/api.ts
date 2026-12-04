@@ -21,12 +21,14 @@ export const api = {
     invoke<T.RunConfig[]>("run_config_generate", { taskId, path, agent: agent ?? null }),
   runConfigCancel: (taskId: string) => invoke<boolean>("run_config_cancel", { taskId }),
 
-  workspaceCreate: (input: { name: string; parentDir?: string | null; items: T.ItemSpec[] }) =>
+  workspaceCreate: (input: { name: string; items: T.ItemSpec[] }) =>
     invoke<T.Workspace>("workspace_create", { input }),
   workspaceAddItem: (id: string, item: T.ItemSpec) => invoke<T.Workspace>("workspace_add_item", { id, item }),
-  workspaceRemoveItem: (id: string, path: string, deleteBranch: boolean) =>
-    invoke<T.Workspace>("workspace_remove_item", { id, path, deleteBranch }),
-  workspaceDelete: (id: string, deleteBranches: boolean) => invoke<void>("workspace_delete", { id, deleteBranches }),
+  /** Take a member out of a workspace; `deleteWorktree` also deletes a worktree created for it. */
+  workspaceRemoveItem: (id: string, path: string, deleteWorktree: boolean, deleteBranch: boolean) =>
+    invoke<T.Workspace>("workspace_remove_item", { id, path, deleteWorktree, deleteBranch }),
+  /** `deleteWorktrees`: also delete the worktrees (and branches) created for it. */
+  workspaceDelete: (id: string, deleteWorktrees: boolean) => invoke<void>("workspace_delete", { id, deleteWorktrees }),
   workspaceRename: (id: string, name: string) => invoke<T.Workspace>("workspace_rename", { id, name }),
 
   /** `path`: any worktree of the repository. */
@@ -90,7 +92,10 @@ export const api = {
   termResize: (id: string, cols: number, rows: number) => invoke<void>("term_resize", { id, cols, rows }),
   termClose: (id: string) => invoke<void>("term_close", { id }),
 
-  /** File browsing/editing; `rel` paths are relative to `root` (a repo or workspace folder). */
+  /**
+   * File browsing/editing; `rel` paths are relative to `root`: a repository / worktree folder, or
+   * `wsRoot(id)` for a workspace, whose top-level folders are its members (see lib/files).
+   */
   fsListDir: (root: string, rel: string) => invoke<T.FsEntry[]>("fs_list_dir", { root, rel }),
   fsRead: (root: string, rel: string) => invoke<T.FileContent>("fs_read_file", { root, rel }),
   /** Fails with a message starting "CONFLICT" when the file changed since `expectedMtime` (unless `force`). */

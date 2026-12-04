@@ -211,10 +211,6 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
       <h4 className="section-title">目录</h4>
       <div className="grid2">
         <div className="field">
-          <div className="field-label">工作区默认位置</div>
-          <input className="input" value={s.workspaceRoot} onChange={(e) => setS({ ...s, workspaceRoot: e.target.value })} />
-        </div>
-        <div className="field">
           <div className="field-label">克隆仓库默认位置</div>
           <input className="input" value={s.cloneRoot} onChange={(e) => setS({ ...s, cloneRoot: e.target.value })} />
         </div>

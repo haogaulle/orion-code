@@ -8,7 +8,7 @@ import { confirmDialog, confirmOk, promptDialog } from "../components/Dialogs";
 import { showDiff } from "../components/DiffModal";
 import { Icon } from "../components/Icon";
 import { Loading, ProgressBar, SkeletonRows } from "../components/Loading";
-import { AddWorktreeDialog, AdoptDialog, WorktreePreset } from "../components/WorktreeDialogs";
+import { AddToWorkspaceDialog, AddWorktreeDialog, WorktreePreset } from "../components/WorktreeDialogs";
 import { CommitGraph, CommitGraphHandle } from "./CommitGraph";
 import { abortOp, continueOp, OP_NAME, skipOp, useRepoOp } from "../components/OpBar";
 
@@ -204,7 +204,7 @@ export function BranchesView({ path: initialPath }: { path: string }) {
         if (r.path) view(r.path);
         else if (action.op === "remove") view(mainPath);
       }
-      if (action.op === "remove" || action.op === "adoptToWorkspace" || action.op === "move") await useStore.getState().refresh();
+      if (action.op === "remove" || action.op === "addToWorkspace" || action.op === "move") await useStore.getState().refresh();
       // Keep the sidebar's worktree selection on the worktree that moved, or leave it when deleted.
       const sel = useStore.getState().selection;
       if (target && sel?.kind === "worktree" && samePath(sel.id, target)) {
@@ -220,7 +220,7 @@ export function BranchesView({ path: initialPath }: { path: string }) {
   const removeWorktree = async (w: WorktreeEntry) => {
     const r = await confirmDialog({
       title: w.exists ? "删除工作树" : "删除失效记录",
-      message: `删除工作树「${wtName(w)}」？\n${w.path}\n\n以该工作树为单元的 AI 会话记录也会一并删除。${w.workspace ? `\n\n它属于工作区「${w.workspace.name}」，删除后也会从该工作区移除。` : ""}`,
+      message: `删除工作树「${wtName(w)}」？\n${w.path}\n\n以该工作树为单元的 AI 会话记录也会一并删除。${w.workspaces.length ? `\n\n它属于工作区「${w.workspaces.map((x) => x.name).join("」「")}」，删除后也会从${w.workspaces.length > 1 ? "这些" : "该"}工作区移除。` : ""}`,
       danger: true,
       okText: "删除",
       checkboxes: [
@@ -243,7 +243,9 @@ export function BranchesView({ path: initialPath }: { path: string }) {
       ...openers.map((o) => ({ label: `用 ${o.name} 打开`, disabled: !w.exists, onClick: () => run(() => api.openPath(w.path, o.id)) })),
       { label: "在文件管理器中打开", disabled: !w.exists, onClick: () => run(() => api.openPath(w.path, "explorer")) },
       { label: "复制路径", onClick: () => navigator.clipboard.writeText(w.path) },
-      ...(w.workspace && !(selection?.kind === "workspace" && selection.id === w.workspace.id) ? [{ label: `前往工作区「${w.workspace.name}」`, onClick: () => useStore.getState().select({ kind: "workspace", id: w.workspace!.id }) }] : []),
+      ...w.workspaces
+        .filter((x) => !(selection?.kind === "workspace" && selection.id === x.id))
+        .map((x) => ({ label: `前往工作区「${x.name}」`, onClick: () => useStore.getState().select({ kind: "workspace", id: x.id }) })),
       { separator: true },
       w.locked
         ? { label: "解锁", onClick: () => wtAct({ op: "unlock", path: w.path }, "解锁中") }
@@ -257,13 +259,13 @@ export function BranchesView({ path: initialPath }: { path: string }) {
           },
       {
         label: "移动…",
-        disabled: fixed || !!w.workspace || !w.exists,
+        disabled: fixed || !w.exists,
         onClick: async () => {
           const to = await promptDialog({ title: "移动工作树", label: "新目录（绝对路径，必须不存在或为空）", initial: w.path, okText: "移动" });
           if (to && !samePath(to, w.path)) wtAct({ op: "move", path: w.path, newPath: to.trim() }, "移动中");
         },
       },
-      { label: "移入工作区…", disabled: fixed || !!w.workspace || !w.exists || w.locked, onClick: () => setAdopting(w) },
+      { label: "加入工作区…", disabled: !w.exists || !w.repoId, onClick: () => setAdopting(w) },
       { separator: true },
       { label: w.exists ? "删除工作树…" : "删除失效记录", danger: true, disabled: fixed, onClick: () => removeWorktree(w) },
     ];
@@ -412,14 +414,14 @@ export function BranchesView({ path: initialPath }: { path: string }) {
         className={`branch-row wt-row ${on ? "current" : ""} ${w.exists ? "" : "missing"}`}
         onClick={() => w.exists && !on && view(w.path)}
         onContextMenu={(e) => openMenu(e, wtMenu(w))}
-        title={`${w.path}\n${w.branch ?? `detached ${w.shortHead ?? ""}`}${w.lockReason ? `\n锁定：${w.lockReason}` : ""}${w.prunableReason ? `\n失效：${w.prunableReason}` : ""}${w.workspace ? `\n工作区：${w.workspace.name}` : ""}`}
+        title={`${w.path}\n${w.branch ?? `detached ${w.shortHead ?? ""}`}${w.lockReason ? `\n锁定：${w.lockReason}` : ""}${w.prunableReason ? `\n失效：${w.prunableReason}` : ""}${w.workspaces.length ? `\n工作区：${w.workspaces.map((x) => x.name).join("、")}` : ""}`}
       >
         {on && switching ? <span className="spinner" title="加载中" /> : <Icon name={w.isMain ? "repo" : "folder"} size={13} />}
         <span className="ellipsis wt-name">{wtName(w)}</span>
         <span className="ellipsis grow wt-branch">{w.branch ?? `@${w.shortHead ?? ""}`}</span>
         {w.locked && <span className="badge warn">锁定</span>}
         {!w.exists && <span className="badge warn">失效</span>}
-        {w.workspace && <span className="wt-mark">WS</span>}
+        {w.workspaces.length > 0 && <span className="wt-mark">WS</span>}
       </div>
     );
   };
@@ -585,7 +587,7 @@ export function BranchesView({ path: initialPath }: { path: string }) {
         />
       )}
       {adopting && (
-        <AdoptDialog wt={adopting} onClose={() => setAdopting(null)} onSubmit={(wsId) => wtAct({ op: "adoptToWorkspace", path: adopting.path, workspaceId: wsId }, "移动中")} />
+        <AddToWorkspaceDialog wt={adopting} onClose={() => setAdopting(null)} onSubmit={(wsId) => wtAct({ op: "addToWorkspace", path: adopting.path, workspaceId: wsId }, "加入中")} />
       )}
     </div>
   );

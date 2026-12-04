@@ -13,7 +13,7 @@ export function parentDir(p: string) {
   return i > 0 ? n.slice(0, i) : n;
 }
 
-const slugify = (s: string) => s.replace(/[^\w.\-一-龥]+/g, "-").replace(/^-+|-+$/g, "") || "worktree";
+export const slugify = (s: string) => s.replace(/[^\w.\-一-龥]+/g, "-").replace(/^-+|-+$/g, "") || "worktree";
 
 export type WorktreePreset = Pick<ItemSpec, "branch" | "createBranch" | "base">;
 
@@ -82,35 +82,35 @@ export function AddWorktreeDialog({ repoPath, mainPath, preset, onClose, onDone 
             if (typeof p === "string") { setTouched(true); setPath(normPath(p)); }
           }}>浏览…</button>
         </div>
-        <div className="muted small" style={{ marginTop: 4 }}>目录必须不存在或为空；该工作树不属于任何工作区，可稍后「移入工作区」。</div>
+        <div className="muted small" style={{ marginTop: 4 }}>目录必须不存在或为空；之后可以把它「加入工作区」（原地引用，不移动）。</div>
       </div>
       {error && <div className="error-box pre-wrap">{error}</div>}
     </Modal>
   );
 }
 
-/** Pick a workspace to move a worktree into. */
-export function AdoptDialog({ wt, onClose, onSubmit }: { wt: WorktreeEntry; onClose: () => void; onSubmit: (wsId: string) => Promise<void> }) {
-  const workspaces = useStore((s) => s.workspaces);
+/** Pick a workspace to add a worktree to; it stays where it is. */
+export function AddToWorkspaceDialog({ wt, onClose, onSubmit }: { wt: WorktreeEntry; onClose: () => void; onSubmit: (wsId: string) => Promise<void> }) {
+  const workspaces = useStore((s) => s.workspaces).filter((w) => !wt.workspaces.some((x) => x.id === w.id));
   const [wsId, setWsId] = useState(workspaces[0]?.id ?? "");
   const [busy, setBusy] = useState(false);
   const ws = workspaces.find((w) => w.id === wsId);
   return (
     <Modal
-      title="移入工作区"
+      title="加入工作区"
       width={520}
       onClose={() => !busy && onClose()}
       footer={
         <>
           <button className="btn" disabled={busy} onClick={onClose}>取消</button>
           <button className="btn primary" disabled={busy || !ws} onClick={async () => { setBusy(true); await onSubmit(wsId); setBusy(false); onClose(); }}>
-            {busy ? "移动中…" : "移入"}
+            {busy ? "加入中…" : "加入"}
           </button>
         </>
       }
     >
       {workspaces.length === 0 ? (
-        <div className="empty">还没有工作区，请先新建一个工作区</div>
+        <div className="empty">{wt.workspaces.length ? "它已在所有工作区中" : "还没有工作区，请先新建一个工作区"}</div>
       ) : (
         <>
           <div className="field">
@@ -120,9 +120,8 @@ export function AdoptDialog({ wt, onClose, onSubmit }: { wt: WorktreeEntry; onCl
             </select>
           </div>
           <p className="muted small pre-wrap">
-            将通过 git worktree move 把
-            {"\n"}{wt.path}
-            {"\n"}移动到工作区目录 {ws?.path ?? ""} 下，分支与未提交的改动保持不变。
+            {wt.path}
+            {"\n"}会原地加入工作区，不会移动；分支、未提交的改动和它自己的 AI 会话保持不变。{wt.workspaces.length ? `\n它已属于：${wt.workspaces.map((w) => w.name).join("、")}` : ""}
           </p>
         </>
       )}

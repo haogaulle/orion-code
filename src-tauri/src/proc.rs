@@ -120,6 +120,24 @@ pub fn norm(p: impl AsRef<Path>) -> String {
     if s.is_empty() { "/".into() } else { s }
 }
 
+/// `norm` for comparisons: also case-insensitive on Windows.
+fn cmp_key(p: &str) -> String {
+    let n = norm(p);
+    if cfg!(windows) { n.to_lowercase() } else { n }
+}
+
+/// Whether `a` and `b` name the same path (spelling only; links are not resolved).
+pub fn same_dir(a: &str, b: &str) -> bool {
+    cmp_key(a) == cmp_key(b)
+}
+
+/// Whether `path` is `dir` or lies inside it (spelling only).
+pub fn inside(path: &str, dir: &str) -> bool {
+    let p = cmp_key(path);
+    let d = cmp_key(dir);
+    p == d || p.starts_with(&format!("{}/", d.trim_end_matches('/')))
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use std::time::{Duration, Instant};

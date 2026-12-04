@@ -11,7 +11,7 @@ import { CreateWorkspaceDialog } from "./CreateWorkspaceDialog";
 import { Icon } from "./Icon";
 import { ImportRepoDialog } from "./ImportRepoDialog";
 import { SettingsDialog } from "./SettingsDialog";
-import { AddWorktreeDialog, AdoptDialog } from "./WorktreeDialogs";
+import { AddToWorkspaceDialog, AddWorktreeDialog } from "./WorktreeDialogs";
 
 /** Marks finished sessions of a scope that have not been looked at yet. */
 function UnreadBadge({ n }: { n: number }) {
@@ -199,7 +199,7 @@ export function Sidebar() {
             {running("workspace", w.id) && <span className="pulse" title="有会话正在运行" />}
           </div>
         ))}
-        {workspaces.length === 0 && <div className="side-empty">从一个或多个仓库拉出工作树，组成工作区</div>}
+        {workspaces.length === 0 && <div className="side-empty">把任意仓库和工作树组合成工作区（原地引用，不移动）</div>}
       </div>
 
       <WorktreeSection filter={f} onAdd={setAddingWt} />
@@ -259,12 +259,10 @@ function WorktreeSection({ filter, onAdd }: { filter: string; onAdd: (r: Repo) =
   const { repos, worktrees, sessions, selection, select, loadWorktrees, refresh, bumpGit } = useStore();
   const [adopting, setAdopting] = useState<{ repo: Repo; w: WorktreeEntry } | null>(null);
   const adopt = async (repo: Repo, w: WorktreeEntry, workspaceId: string) => {
-    const r = await run(() => api.worktreeAction(repo.path, { op: "adoptToWorkspace", path: w.path, workspaceId }));
+    const r = await run(() => api.worktreeAction(repo.path, { op: "addToWorkspace", path: w.path, workspaceId }));
     if (!r) return;
     useStore.getState().toast(r.message, "success");
     await Promise.all([refresh(), loadWorktrees(repo.id)]);
-    const sel = useStore.getState().selection;
-    if (r.path && sel?.kind === "worktree" && samePath(sel.id, w.path)) select({ kind: "worktree", id: r.path });
     bumpGit();
   };
   const [repoFilter, setRepoFilterState] = useState<string>(() => {
@@ -339,15 +337,14 @@ function WorktreeSection({ filter, onAdd }: { filter: string; onAdd: (r: Repo) =
               { label: `只看 ${repo.name} 的工作树`, disabled: filterRepo?.id === repo.id, onClick: () => setRepoFilter(repo.id) },
               { label: `在 ${repo.name} 中新建工作树…`, onClick: () => onAdd(repo) },
               { separator: true },
-              w.workspace
-                ? { label: `前往工作区「${w.workspace.name}」`, onClick: () => select({ kind: "workspace", id: w.workspace!.id }) }
-                : { label: "移入工作区…", disabled: w.isMain || !w.exists || w.locked, onClick: () => setAdopting({ repo, w }) },
+              ...w.workspaces.map((x) => ({ label: `前往工作区「${x.name}」`, onClick: () => select({ kind: "workspace", id: x.id }) })),
+              { label: "加入工作区…", disabled: !w.exists, onClick: () => setAdopting({ repo, w }) },
               { label: "复制路径", onClick: () => navigator.clipboard.writeText(w.path) },
               { separator: true },
               closeTermsItem({ kind: "worktree", id: w.path }, w.branch ?? baseName(w.path)),
             ])
           }
-          title={`${w.path}\n仓库：${repo.name}\n${w.branch ?? `detached ${w.shortHead ?? ""}`}${w.lockReason ? `\n锁定：${w.lockReason}` : ""}${w.workspace ? `\n工作区：${w.workspace.name}` : ""}`}
+          title={`${w.path}\n仓库：${repo.name}\n${w.branch ?? `detached ${w.shortHead ?? ""}`}${w.lockReason ? `\n锁定：${w.lockReason}` : ""}${w.workspaces.length ? `\n工作区：${w.workspaces.map((x) => x.name).join("、")}` : ""}`}
         >
           <Icon name="branch" size={14} />
           <div className="side-text">
@@ -356,7 +353,7 @@ function WorktreeSection({ filter, onAdd }: { filter: string; onAdd: (r: Repo) =
           </div>
           {w.locked && <span className="badge warn">锁定</span>}
           {!w.exists && <span className="badge warn">失效</span>}
-          {w.workspace && <span className="wt-mark" title={`属于工作区「${w.workspace.name}」`}>WS</span>}
+          {w.workspaces.length > 0 && <span className="wt-mark" title={`属于工作区「${w.workspaces.map((x) => x.name).join("」「")}」`}>WS</span>}
           <TermBadge scope={{ kind: "worktree", id: w.path }} />
           <UnreadBadge n={unreadIn(sessions, "worktree", w.path)} />
           {isRunning(w.path) && <span className="pulse" title="有会话正在运行" />}
@@ -368,7 +365,7 @@ function WorktreeSection({ filter, onAdd }: { filter: string; onAdd: (r: Repo) =
         </div>
       )}
       {all.length > 0 && shown.length === 0 && <div className="side-empty">没有匹配的工作树</div>}
-      {adopting && <AdoptDialog wt={adopting.w} onClose={() => setAdopting(null)} onSubmit={(wsId) => adopt(adopting.repo, adopting.w, wsId)} />}
+      {adopting && <AddToWorkspaceDialog wt={adopting.w} onClose={() => setAdopting(null)} onSubmit={(wsId) => adopt(adopting.repo, adopting.w, wsId)} />}
     </div>
   );
 }

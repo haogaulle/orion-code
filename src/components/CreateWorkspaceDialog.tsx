@@ -2,22 +2,33 @@ import { useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { api } from "../lib/api";
 import { linkedWorktrees, useStore } from "../lib/store";
-import type { ItemSpec, Workspace, WorktreeEntry } from "../lib/types";
-import { baseName, errMsg } from "../lib/util";
+import type { ItemSpec, Repo, Workspace } from "../lib/types";
+import { baseName, errMsg, normPath, samePath } from "../lib/util";
 import { BranchPicker } from "./BranchPicker";
 import { Icon } from "./Icon";
 import { Modal } from "./Modal";
+import { parentDir, slugify } from "./WorktreeDialogs";
 
-/** Create a workspace, or (with `workspace`) add more repos to an existing one. */
+/** Where a new worktree goes when no folder is given (the backend makes it unique if taken). */
+const defaultWorktreePath = (repo: Repo, branch: string) => `${parentDir(repo.path)}/${baseName(repo.path)}.worktrees/${slugify(branch)}`;
+
+/**
+ * Create a workspace, or (with `workspace`) add members to an existing one. A workspace only refers
+ * to its members: a new worktree is created wherever chosen, and existing worktrees or the
+ * repository folder itself are used where they are.
+ */
 export function CreateWorkspaceDialog({ onClose, preselect, workspace }: { onClose: () => void; preselect?: string[]; workspace?: Workspace }) {
-  const { repos, settings, refresh, select, toast, worktrees, loadWorktrees, bumpGit } = useStore();
-  /** Existing worktrees of a repo that can be moved into a workspace. */
-  const adoptable = (repoId: string): WorktreeEntry[] => {
-    const r = repos.find((x) => x.id === repoId);
-    return r ? linkedWorktrees(r, worktrees[r.id]).filter((w) => !w.isMain && !w.workspace && w.exists && !w.locked) : [];
-  };
+  const { repos, refresh, select, toast, worktrees, loadWorktrees, bumpGit } = useStore();
+  const members = workspace?.items ?? [];
+  /** Working trees of a repo that can be used in place: the repository folder, then its linked worktrees. */
+  const usable = (r: Repo): { path: string; label: string }[] =>
+    [
+      { path: r.path, label: `仓库目录 — ${r.path}` },
+      ...linkedWorktrees(r, worktrees[r.id])
+        .filter((w) => w.exists && !w.prunable)
+        .map((w) => ({ path: w.path, label: `${w.branch ?? `@${w.shortHead ?? ""}`} — ${w.path}` })),
+    ].filter((o) => !members.some((m) => samePath(m.path, o.path)));
   const [name, setName] = useState(workspace?.name ?? "");
-  const [parent, setParent] = useState(settings?.workspaceRoot ?? "");
   const [specs, setSpecs] = useState<Record<string, ItemSpec>>(() =>
     Object.fromEntries((preselect ?? []).map((id) => [id, { repoId: id, branch: "ws/workspace", createBranch: true, base: null }])),
   );
@@ -25,8 +36,8 @@ export function CreateWorkspaceDialog({ onClose, preselect, workspace }: { onClo
   const [error, setError] = useState("");
   const [filter, setFilter] = useState("");
 
-  const slug = (name.trim() || "workspace").replace(/[^\w.\-一-龥]+/g, "-");
-  const defaultBranch = `ws/${slug}`;
+  const wsSlug = (workspace?.name ?? name).trim() || "workspace";
+  const defaultBranch = `ws/${wsSlug.replace(/[^\w.\-一-龥]+/g, "-")}`;
 
   const toggle = (id: string) => {
     const next = { ...specs };
@@ -43,7 +54,7 @@ export function CreateWorkspaceDialog({ onClose, preselect, workspace }: { onClo
   };
 
   const chosen = Object.values(specs);
-  const used = new Set(workspace?.items.map((i) => i.repoId));
+  const creates = chosen.filter((c) => !c.existing).length;
   const list = repos.filter((r) => r.name.toLowerCase().includes(filter.toLowerCase()));
 
   const submit = async () => {
@@ -53,9 +64,9 @@ export function CreateWorkspaceDialog({ onClose, preselect, workspace }: { onClo
       if (workspace) {
         for (const s of chosen) await api.workspaceAddItem(workspace.id, s);
         await refresh();
-        toast(`已添加 ${chosen.length} 个仓库`, "success");
+        toast(`已添加 ${chosen.length} 个成员`, "success");
       } else {
-        const ws = await api.workspaceCreate({ name, parentDir: parent, items: chosen });
+        const ws = await api.workspaceCreate({ name, items: chosen });
         await refresh();
         select({ kind: "workspace", id: ws.id });
         toast(`工作区「${ws.name}」已创建`, "success");
@@ -65,45 +76,34 @@ export function CreateWorkspaceDialog({ onClose, preselect, workspace }: { onClo
       setError(errMsg(e));
       await refresh();
     } finally {
-      // Adopted worktrees moved: refresh the 工作树 list and views.
-      if (chosen.some((c) => c.existing)) {
-        await loadWorktrees();
-        bumpGit();
-      }
+      // New worktrees appear in the 工作树 lists; members show a WS mark there.
+      await loadWorktrees();
+      bumpGit();
       setBusy(false);
     }
   };
 
   return (
     <Modal
-      title={workspace ? `向「${workspace.name}」添加仓库` : "新建工作区"}
+      title={workspace ? `向「${workspace.name}」添加仓库或工作树` : "新建工作区"}
       width={760}
       onClose={() => !busy && onClose()}
       footer={
         <>
           <span className="muted grow">
-            已选择 {chosen.length} 个仓库，每个仓库会在工作区目录下{chosen.some((c) => c.existing) ? "创建或移入" : "创建"}一个 git worktree
+            已选择 {chosen.length} 个{creates ? `，将新建 ${creates} 个工作树` : ""}；仓库和工作树都留在原位置，工作区只引用它们
           </span>
           <button className="btn" disabled={busy} onClick={onClose}>取消</button>
           <button className="btn primary" disabled={busy || !chosen.length || (!workspace && !name.trim()) || chosen.some((c) => (c.existing ? false : !c.branch.trim()))} onClick={submit}>
-            {busy ? "创建中…" : workspace ? "添加" : "创建"}
+            {busy ? (workspace ? "添加中…" : "创建中…") : workspace ? "添加" : "创建"}
           </button>
         </>
       }
     >
       {!workspace && (
-        <div className="grid2">
-          <div className="field">
-            <div className="field-label">工作区名称</div>
-            <input className="input" autoFocus value={name} placeholder="例如 feature-login" onChange={(e) => setName2(e.target.value)} />
-          </div>
-          <div className="field">
-            <div className="field-label">存放位置</div>
-            <div className="row">
-              <input className="input" value={parent} onChange={(e) => setParent(e.target.value)} />
-              <button className="btn" onClick={async () => { const p = await open({ directory: true }); if (typeof p === "string") setParent(p); }}>浏览…</button>
-            </div>
-          </div>
+        <div className="field">
+          <div className="field-label">工作区名称</div>
+          <input className="input" autoFocus value={name} placeholder="例如 feature-login" onChange={(e) => setName2(e.target.value)} />
         </div>
       )}
       <div className="field">
@@ -115,38 +115,50 @@ export function CreateWorkspaceDialog({ onClose, preselect, workspace }: { onClo
         <div className="ws-repo-list">
           {list.map((r) => {
             const on = !!specs[r.id];
-            const disabled = used.has(r.id);
+            const inWs = members.filter((m) => m.repoId === r.id).length;
             return (
-              <div key={r.id} className={`ws-repo ${on ? "on" : ""} ${disabled ? "disabled" : ""}`}>
+              <div key={r.id} className={`ws-repo ${on ? "on" : ""}`}>
                 <label className="ws-repo-head">
-                  <input type="checkbox" checked={on} disabled={disabled} onChange={() => toggle(r.id)} />
+                  <input type="checkbox" checked={on} onChange={() => toggle(r.id)} />
                   <Icon name="repo" size={14} />
                   <b>{r.name}</b>
-                  <span className="muted ellipsis">{disabled ? "已在工作区中" : r.path}</span>
+                  <span className="muted ellipsis">{inWs ? `工作区中已有 ${inWs} 个 · ` : ""}{r.path}</span>
                 </label>
                 {on && (() => {
                   const spec = specs[r.id];
-                  const own = adoptable(r.id);
-                  const setSpec = (v: ItemSpec) => setSpecs({ ...specs, [r.id]: v });
+                  const own = usable(r);
+                  const setSpec = (v: ItemSpec) => setSpecs((s) => ({ ...s, [r.id]: v }));
                   return (
                     <>
                       {own.length > 0 && (
                         <div className="seg-tabs sm ws-source">
                           <button className={spec.existing ? "" : "on"} onClick={() => setSpec({ ...spec, existing: null })}>新建工作树</button>
-                          <button className={spec.existing ? "on" : ""} onClick={() => setSpec({ ...spec, existing: spec.existing ?? own[0].path })}>使用已有工作树（{own.length}）</button>
+                          <button className={spec.existing ? "on" : ""} onClick={() => setSpec({ ...spec, existing: spec.existing ?? own[0].path })}>使用已有（{own.length}）</button>
                         </div>
                       )}
                       {spec.existing ? (
                         <div className="ws-existing">
                           <select className="input" value={spec.existing} onChange={(e) => setSpec({ ...spec, existing: e.target.value })}>
-                            {own.map((w) => (
-                              <option key={w.path} value={w.path}>{`${w.branch ?? `@${w.shortHead ?? ""}`}  —  ${baseName(w.path)}`}</option>
-                            ))}
+                            {own.map((w) => <option key={w.path} value={w.path}>{w.label}</option>)}
                           </select>
-                          <div className="muted small">将通过 git worktree move 移入工作区目录，分支、未提交的改动和该工作树的 AI 会话都会保留。</div>
+                          <div className="muted small">原地使用，不移动；分支、未提交的改动和它自己的 AI 会话都保持不变，也可以同时属于其他工作区。</div>
                         </div>
                       ) : (
-                        <BranchPicker path={r.path} value={spec} defaultNew={defaultBranch} onChange={setSpec} />
+                        <>
+                          <BranchPicker path={r.path} value={spec} defaultNew={defaultBranch} onChange={setSpec} />
+                          <div className="row ws-existing">
+                            <input
+                              className="input mono"
+                              value={spec.path ?? ""}
+                              placeholder={`${defaultWorktreePath(r, spec.branch || "worktree")}（默认）`}
+                              onChange={(e) => setSpec({ ...spec, path: e.target.value || null })}
+                            />
+                            <button className="btn" onClick={async () => {
+                              const p = await open({ directory: true, defaultPath: parentDir(spec.path || defaultWorktreePath(r, spec.branch || "worktree")) });
+                              if (typeof p === "string") setSpec({ ...spec, path: normPath(p) });
+                            }}>浏览…</button>
+                          </div>
+                        </>
                       )}
                     </>
                   );
