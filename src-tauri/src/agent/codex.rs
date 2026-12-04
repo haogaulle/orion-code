@@ -29,6 +29,8 @@ pub struct CodexTurn {
 const INIT: i64 = 0;
 const THREAD: i64 = 1;
 const TURN: i64 = 2;
+/// Ids from here on are steering requests.
+const STEER: i64 = 10;
 
 pub struct CodexParser {
     cfg: CodexTurn,
@@ -38,6 +40,11 @@ pub struct CodexParser {
     open: HashMap<String, Item>,
     /// Questions waiting for an answer, by JSON-RPC request id: (raw id, item).
     pending: HashMap<String, (Value, Item)>,
+    /// Async questions of this turn, by item id: answered by steering the turn.
+    async_asks: HashMap<String, Item>,
+    /// The running turn, for `turn/steer`.
+    turn_id: Option<String>,
+    next_id: i64,
     /// Thread token totals before this turn's first model call.
     usage_base: Option<(u64, u64)>,
     usage: (u64, u64),
@@ -88,6 +95,9 @@ impl CodexParser {
             thread_id: None,
             open: HashMap::new(),
             pending: HashMap::new(),
+            async_asks: HashMap::new(),
+            turn_id: None,
+            next_id: STEER,
             usage_base: None,
             usage: (0, 0),
             done: false,
@@ -156,6 +166,10 @@ impl CodexParser {
         let id = v.get("id").and_then(Value::as_i64).unwrap_or(-1);
         if let Some(e) = v.get("error") {
             let msg = error_text(e);
+            if id >= STEER {
+                out.push(Out::Item(Item::notice("error", format!("回答没能送达 Codex: {msg}"))));
+                return;
+            }
             if id == THREAD && self.cfg.thread_id.is_some() && is_missing_thread(&msg) {
                 out.push(Out::ResumeMissing);
             }
@@ -189,6 +203,11 @@ impl CodexParser {
                 out.push(request(TURN, "turn/start", self.turn_params(&tid, model)));
                 self.thread_id = Some(tid);
             }
+            TURN => {
+                if let Some(t) = result.pointer("/turn/id").and_then(Value::as_str) {
+                    self.turn_id = Some(t.to_string());
+                }
+            }
             _ => {}
         }
     }
@@ -213,6 +232,32 @@ impl CodexParser {
         };
         let built = match ty {
             "userMessage" | "hookPrompt" | "contextCompaction" | "enteredReviewMode" | "exitedReviewMode" | "sleep" => return,
+            "agentMessage" if item.get("questions").and_then(Value::as_array).is_some_and(|q| !q.is_empty()) => {
+                // request_user_input_async: the turn goes on; the answer comes back as a message.
+                if !completed {
+                    return;
+                }
+                let questions = item["questions"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .enumerate()
+                    .map(|(i, q)| {
+                        let options: Vec<AskOption> = q
+                            .get("options")
+                            .and_then(Value::as_array)
+                            .map(|o| o.iter().filter_map(Value::as_str).map(|l| AskOption { label: l.to_string(), description: String::new() }).collect())
+                            .unwrap_or_default();
+                        Ask { id: i.to_string(), header: String::new(), question: s(q, "title").to_string(), multi_select: false, other: true, secret: false, options }
+                    })
+                    .collect();
+                let built = Item {
+                    question: Some(Question { request_id: id.clone(), questions, status: "pending".into(), answers: None, asynchronous: true }),
+                    ..Item::new(id.clone(), "question")
+                };
+                self.async_asks.insert(id.clone(), built.clone());
+                built
+            }
             "agentMessage" | "plan" => {
                 let t = s(item, "text");
                 if t.trim().is_empty() {
@@ -344,6 +389,11 @@ impl CodexParser {
                     out.push(Out::Waiting(!self.pending.is_empty()));
                 }
             }
+            "turn/started" => {
+                if let Some(t) = p.pointer("/turn/id").and_then(Value::as_str) {
+                    self.turn_id = Some(t.to_string());
+                }
+            }
             "turn/completed" => {
                 self.done = true;
                 let turn = p.get("turn").cloned().unwrap_or(Value::Null);
@@ -400,7 +450,7 @@ impl CodexParser {
                 let key = id.as_str().map(String::from).unwrap_or_else(|| id.to_string());
                 let item_id = s(p, "itemId");
                 let item = Item {
-                    question: Some(Question { request_id: key.clone(), questions, status: "pending".into(), answers: None }),
+                    question: Some(Question { request_id: key.clone(), questions, status: "pending".into(), answers: None, asynchronous: false }),
                     ..Item::new(format!("{}-q-{}", self.turn, if item_id.is_empty() { key.as_str() } else { item_id }), "question")
                 };
                 out.push(Out::Item(item.clone()));
@@ -457,6 +507,22 @@ impl Parser for CodexParser {
     }
 
     fn answer(&mut self, request_id: &str, answers: Answers) -> Vec<Out> {
+        if let Some(mut item) = self.async_asks.remove(request_id) {
+            let (Some(thread), Some(turn)) = (self.thread_id.clone(), self.turn_id.clone()) else {
+                return vec![Out::Item(Item::notice("error", "回答没能送达 Codex：这一轮还没有开始"))];
+            };
+            if self.done {
+                return vec![Out::Item(Item::notice("error", "这一轮已经结束，请把回答作为新消息发送"))];
+            }
+            let q = item.question.as_mut().unwrap();
+            let text = async_answer_text(&q.questions, &answers);
+            q.status = "answered".into();
+            q.answers = Some(answers);
+            let id = self.next_id;
+            self.next_id += 1;
+            let params = json!({"threadId": thread, "expectedTurnId": turn, "input": [{"type": "text", "text": text, "text_elements": []}]});
+            return vec![request(id, "turn/steer", params), Out::Item(item)];
+        }
         let Some((raw, _)) = self.pending.get(request_id) else {
             return vec![];
         };
@@ -576,6 +642,31 @@ mod tests {
         assert!(p.completed());
         // The running command never completed.
         assert_eq!(p.finish(true).len(), 1);
+    }
+
+    #[test]
+    fn async_questions_become_cards_answered_by_steering() {
+        let mut p = CodexParser::new(cfg());
+        p.start();
+        p.feed(r#"{"id":0,"result":{}}"#);
+        p.feed(r#"{"id":1,"result":{"thread":{"id":"th1"}}}"#);
+        p.feed(r#"{"id":2,"result":{"turn":{"id":"tu1"}}}"#);
+        assert!(p.feed(r#"{"method":"item/started","params":{"item":{"type":"agentMessage","id":"m1","text":"","delivery":"async","questions":[{"title":"Looks right?","options":["Yes","No"]}]}}}"#).is_empty());
+        let o = p.feed(r#"{"method":"item/completed","params":{"item":{"type":"agentMessage","id":"m1","text":"Looks right?\n- Yes\n- No","delivery":"async","questions":[{"title":"Looks right?","options":["Yes","No"]}]}}}"#);
+        let q = o.iter().find_map(|x| if let Out::Item(i) = x { i.question.clone() } else { None }).unwrap();
+        assert!(q.asynchronous && q.questions[0].question == "Looks right?" && q.questions[0].options.len() == 2);
+        assert!(!o.iter().any(|x| matches!(x, Out::Waiting(_))));
+        let mut a = Answers::new();
+        a.insert("0".into(), vec!["No".into()]);
+        let o = p.answer(&q.request_id, a);
+        let s0 = sent(&o);
+        assert_eq!(s0[0]["method"], "turn/steer");
+        assert_eq!(s0[0]["params"]["expectedTurnId"], "tu1");
+        assert_eq!(s0[0]["params"]["input"][0]["text"], "Looks right?\n→ No");
+        assert!(o.iter().any(|x| matches!(x, Out::Item(i) if i.question.as_ref().unwrap().status == "answered")));
+        // A failed steer is reported, not a failed turn.
+        let o = p.feed(r#"{"id":10,"error":{"message":"turn mismatch"}}"#);
+        assert!(matches!(&o[0], Out::Item(i) if i.kind == "notice") && !p.completed());
     }
 
     #[test]

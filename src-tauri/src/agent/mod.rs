@@ -732,15 +732,40 @@ pub fn stop(agents: &Agents, session_id: &str) -> bool {
     }
 }
 
-/// Hands the running turn the user's answers to a question the agent asked.
-pub fn answer(agents: &Agents, session_id: &str, request_id: String, answers: Answers) -> Result<()> {
-    let running = agents.running.lock();
-    let Some(r) = running.get(session_id) else {
-        bail!("这一轮已经结束，无法再回答");
+/// Hands the user's answers to a question the agent asked: to the running
+/// turn, or, for an async question whose turn is over, as the next message.
+pub async fn answer(app: AppHandle, session_id: String, request_id: String, answers: Answers) -> Result<()> {
+    {
+        let agents = app.state::<Arc<Agents>>();
+        let running = agents.running.lock();
+        if let Some(r) = running.get(&session_id) {
+            if r.answers.send((request_id, answers)).is_err() {
+                bail!("这一轮已经结束，无法再回答");
+            }
+            return Ok(());
+        }
+    }
+    let store = app.state::<Store>();
+    let found = store
+        .read_transcript(&session_id)
+        .into_iter()
+        .filter_map(|v| serde_json::from_value::<Item>(v).ok())
+        .find(|i| i.question.as_ref().is_some_and(|q| q.request_id == request_id));
+    let Some(mut item) = found else {
+        bail!("找不到这个问题");
     };
-    if r.answers.send((request_id, answers)).is_err() {
+    let q = item.question.as_mut().unwrap();
+    if !q.asynchronous || q.status != "pending" {
         bail!("这一轮已经结束，无法再回答");
     }
+    let text = item::async_answer_text(&q.questions, &answers);
+    if text.trim().is_empty() {
+        bail!("回答不能为空");
+    }
+    q.status = "answered".into();
+    q.answers = Some(answers);
+    send(app.clone(), session_id.clone(), text, vec![]).await?;
+    emit_item(&app, &store, &session_id, &item);
     Ok(())
 }
 

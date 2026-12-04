@@ -122,12 +122,12 @@ export interface ChatItemProps {
   streaming?: boolean;
   motion?: MotionSettings;
   summary?: TurnSummary;
-  /** For question items: the session, and whether its turn still runs (so they can be answered). */
+  /** For question items: the session, and whether the question can still be answered. */
   sessionId?: string;
-  running?: boolean;
+  canAnswer?: boolean;
 }
 
-export const ChatItemView = memo(function ChatItemView({ item, fresh = false, streaming = false, motion, summary, sessionId, running = false }: ChatItemProps) {
+export const ChatItemView = memo(function ChatItemView({ item, fresh = false, streaming = false, motion, summary, sessionId, canAnswer = false }: ChatItemProps) {
   const [open, setOpen] = useState(false);
   const enter = fresh && motion?.shimmer ? " enter" : "";
   switch (item.kind) {
@@ -161,7 +161,7 @@ export const ChatItemView = memo(function ChatItemView({ item, fresh = false, st
       );
     }
     case "question":
-      return item.question ? <QuestionCard q={item.question} sessionId={sessionId} answerable={running} /> : null;
+      return item.question ? <QuestionCard q={item.question} sessionId={sessionId} answerable={canAnswer} /> : null;
     case "notice":
       return <div className={`notice ${item.level}`}><span className="pre-wrap">{item.text}</span></div>;
     case "turn": {

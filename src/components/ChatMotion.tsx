@@ -20,7 +20,7 @@ export function liveStatus(items: ChatItem[]): string {
   for (let i = items.length - 1; i >= 0; i--) {
     const it = items[i];
     if (it.kind === "user" || it.kind === "turn") break;
-    if (it.kind === "question" && it.question?.status === "pending") return "等待你的回答";
+    if (it.kind === "question" && it.question?.status === "pending" && !it.question.async) return "等待你的回答";
     if (it.kind === "tool" && it.tool) {
       const t = it.tool;
       if (t.status !== "running") return "正在思考";
