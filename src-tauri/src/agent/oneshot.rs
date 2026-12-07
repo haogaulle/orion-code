@@ -27,7 +27,7 @@ pub struct OneShot<'a> {
     pub task_id: &'a str,
     /// Working directory of the CLI.
     pub cwd: &'a str,
-    /// "claude" | "codex"
+    /// "claude" | "codex" | "antigravity"
     pub agent: &'a str,
     pub bin: &'a str,
     /// Empty or `None` uses the CLI's default.
@@ -43,28 +43,44 @@ pub async fn run(input: OneShot<'_>) -> Result<String> {
     let mut cmd = crate::proc::tokio_command(input.bin);
     cmd.current_dir(input.cwd);
     cmd.env_remove("CLAUDECODE").env_remove("CLAUDE_CODE_ENTRYPOINT");
-    let mut parser: Box<dyn Parser> = if input.agent == "claude" {
-        cmd.args(["-p", "--output-format", "stream-json", "--verbose", "--permission-mode", "plan"]);
-        if let Some(m) = &model {
-            cmd.args(["--model", m]);
+    let (mut parser, stdin_payload): (Box<dyn Parser>, String) = match input.agent {
+        "claude" => {
+            cmd.args(["-p", "--output-format", "stream-json", "--verbose", "--permission-mode", "plan"]);
+            if let Some(m) = &model {
+                cmd.args(["--model", m]);
+            }
+            // Plain `-p`: the prompt goes in as text, so the parser's start() is not used.
+            (Box::new(claude::ClaudeParser::new(input.cwd.to_string(), String::new())), input.prompt)
         }
-        // Plain `-p`: the prompt goes in as text, so the parser's start() is not used.
-        Box::new(claude::ClaudeParser::new(input.cwd.to_string(), String::new()))
-    } else {
-        cmd.args(["exec", "--skip-git-repo-check", "--json", "-c", "sandbox_mode=\"read-only\"", "-c", "approval_policy=\"never\""]);
-        if let Some(m) = &model {
-            cmd.args(["-m", m]);
+        "antigravity" => {
+            // Stream-json stdin avoids Windows 32KB command-line length limits on 60KB diffs.
+            cmd.args(["--input-format", "stream-json", "--output-format", "stream-json", "--mode", "plan", "--disable-slash-commands"]);
+            cmd.env(super::antigravity::DISABLE_AUTO_UPDATE_ENV.0, super::antigravity::DISABLE_AUTO_UPDATE_ENV.1);
+            if let Some(m) = &model {
+                cmd.args(["--model", m]);
+            }
+            let payload = format!("{}\n", serde_json::json!({"event": "user", "message": {"content": input.prompt}}));
+            (Box::new(AgyExecText::default()), payload)
         }
-        cmd.arg("-");
-        Box::new(ExecText)
+        _ => {
+            cmd.args(["exec", "--skip-git-repo-check", "--json", "-c", "sandbox_mode=\"read-only\"", "-c", "approval_policy=\"never\""]);
+            if let Some(m) = &model {
+                cmd.args(["-m", m]);
+            }
+            cmd.arg("-");
+            (Box::new(ExecText), input.prompt)
+        }
     };
     cmd.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).kill_on_drop(true);
-    let name = if input.agent == "claude" { "Claude Code" } else { "Codex" };
+    let name = match input.agent {
+        "claude" => "Claude Code",
+        "antigravity" => "Antigravity",
+        _ => "Codex",
+    };
     let mut child = cmd.spawn().map_err(|e| format!("启动 {name} 失败（{}）: {e}", input.bin))?;
     if let Some(mut stdin) = child.stdin.take() {
-        let prompt = input.prompt;
         tokio::spawn(async move {
-            let _ = stdin.write_all(prompt.as_bytes()).await;
+            let _ = stdin.write_all(stdin_payload.as_bytes()).await;
             let _ = stdin.shutdown().await;
         });
     }
@@ -182,5 +198,77 @@ impl Parser for ExecText {
 
     fn completed(&self) -> bool {
         false
+    }
+}
+
+/// Reads what a one-shot run needs from `agy --output-format stream-json`.
+#[derive(Default)]
+struct AgyExecText {
+    buf: String,
+    done: bool,
+}
+
+impl Parser for AgyExecText {
+    fn feed(&mut self, line: &str) -> Vec<Out> {
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
+            return vec![];
+        };
+        let str_at = |p: &str| v.pointer(p).and_then(serde_json::Value::as_str).unwrap_or("").to_string();
+        match str_at("/event").as_str() {
+            "step_update" if str_at("/step_update/step_type") == "agent_response" => {
+                let delta = str_at("/step_update/text_delta");
+                if !delta.is_empty() {
+                    self.buf.push_str(&delta);
+                    return vec![Out::Item(Item::text("agy-stream", "assistant", self.buf.clone()))];
+                }
+                vec![]
+            }
+            "result" => {
+                self.done = true;
+                let status = str_at("/result/status");
+                let err = str_at("/result/error");
+                if status != "SUCCESS" && !err.is_empty() {
+                    return vec![Out::Item(Item::notice("error", err))];
+                }
+                let resp = str_at("/result/response");
+                if !resp.trim().is_empty() {
+                    return vec![Out::Item(Item::text("agy-result", "assistant", resp))];
+                }
+                if status != "SUCCESS" {
+                    return vec![Out::Item(Item::notice("error", format!("Antigravity 返回状态 {status}")))];
+                }
+                vec![]
+            }
+            _ => vec![],
+        }
+    }
+
+    fn finish(&mut self, _cancelled: bool) -> Vec<Out> {
+        vec![]
+    }
+
+    fn completed(&self) -> bool {
+        self.done
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_agy_oneshot_stream_json() {
+        let mut p = AgyExecText::default();
+        let o1 = p.feed(r#"{"event":"step_update","step_update":{"step_type":"agent_response","text_delta":"feat: "}}"#);
+        let o2 = p.feed(r#"{"event":"step_update","step_update":{"step_type":"agent_response","text_delta":"add agy"}}"#);
+        assert!(matches!(&o1[0], Out::Item(i) if i.text.as_deref() == Some("feat: ")));
+        assert!(matches!(&o2[0], Out::Item(i) if i.text.as_deref() == Some("feat: add agy")));
+        let o3 = p.feed(r#"{"event":"result","result":{"status":"SUCCESS","response":"feat: add agy\n"}}"#);
+        assert!(p.completed());
+        assert!(matches!(&o3[0], Out::Item(i) if i.text.as_deref() == Some("feat: add agy\n")));
+
+        let mut p2 = AgyExecText::default();
+        let o = p2.feed(r#"{"event":"result","result":{"status":"ERROR","error":"unknown model"}}"#);
+        assert!(matches!(&o[0], Out::Item(i) if i.kind == "notice" && i.text.as_deref() == Some("unknown model")));
     }
 }

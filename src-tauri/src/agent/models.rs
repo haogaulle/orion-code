@@ -64,7 +64,11 @@ pub fn list(agent: &str, bin: &str, refresh: bool) -> ModelList {
             }
         }
     }
-    let l = if agent == "claude" { claude_list() } else { codex_list(bin) };
+    let l = match agent {
+        "claude" => claude_list(),
+        "antigravity" => antigravity_list(bin),
+        _ => codex_list(bin),
+    };
     if l.error.is_none() || !l.models.is_empty() {
         cache().lock().insert(agent.to_string(), (Instant::now(), l.clone()));
     }
@@ -722,6 +726,128 @@ fn openai_chat_model(id: &str) -> bool {
     family && !other.iter().any(|o| id.contains(o))
 }
 
+// ---------------------------------------------------------------- Antigravity
+
+const AGY_EFFORT_ORDER: &[&str] = &["low", "medium", "high", "xhigh", "max"];
+
+/// Strips trailing `(XHigh)` / `(High)` / `(Medium)` / `(Low)` / `(Max)` from a label.
+fn strip_effort_label(label: &str) -> String {
+    let t = label.trim();
+    for suffix in ["(XHigh)", "(High)", "(Medium)", "(Low)", "(Max)", "(xhigh)", "(high)", "(medium)", "(low)", "(max)"] {
+        if let Some(base) = t.strip_suffix(suffix) {
+            let base = base.trim();
+            if !base.is_empty() {
+                return base.to_string();
+            }
+        }
+    }
+    t.to_string()
+}
+
+/// Parses `agy models` stdout (lines of `<slug>  <Display Name>`) into base models,
+/// grouping effort-suffixed variants (e.g. `gemini-4-neon-xhigh`, `...-low`) under one
+/// model with its exact `efforts` list.
+fn parse_agy_models(text: &str) -> Vec<ModelOption> {
+    let mut order: Vec<String> = Vec::new();
+    let mut labels: HashMap<String, String> = HashMap::new();
+    let mut efforts_by_base: HashMap<String, Vec<String>> = HashMap::new();
+
+    for raw in text.lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') || line.starts_with('-') {
+            continue;
+        }
+        let mut parts = line.splitn(2, char::is_whitespace);
+        let Some(slug) = parts.next().map(str::trim).filter(|s| !s.is_empty()) else { continue };
+        // Skip header rows like "SLUG  NAME" or informational lines.
+        if slug.eq_ignore_ascii_case("slug") || slug.eq_ignore_ascii_case("model") || slug.eq_ignore_ascii_case("available") || !slug.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/' | ':')) {
+            continue;
+        }
+        let raw_label = parts.next().map(str::trim).unwrap_or("");
+        let (base, eff) = super::antigravity::strip_effort_suffix(slug);
+        let base_s = base.to_string();
+        if !order.contains(&base_s) {
+            order.push(base_s.clone());
+        }
+        if !raw_label.is_empty() {
+            let clean = if eff.is_some() { strip_effort_label(raw_label) } else { raw_label.to_string() };
+            labels.entry(base_s.clone()).or_insert(clean);
+        }
+        if let Some(e) = eff {
+            let list = efforts_by_base.entry(base_s).or_default();
+            if !list.iter().any(|x| x == e) {
+                list.push(e.to_string());
+            }
+        }
+    }
+
+    order
+        .into_iter()
+        .map(|id| {
+            let label = labels.remove(&id).unwrap_or_else(|| id.clone());
+            let mut effs = efforts_by_base.remove(&id).unwrap_or_default();
+            effs.sort_by_key(|e| AGY_EFFORT_ORDER.iter().position(|x| x == e).unwrap_or(usize::MAX));
+            let efforts = Some(effs.into_iter().map(|e| super::effort::EffortOption { id: e, desc: None }).collect());
+            ModelOption {
+                efforts,
+                fast: Some(false),
+                ..opt(&id, Some(&label), None)
+            }
+        })
+        .collect()
+}
+
+fn antigravity_list(bin: &str) -> ModelList {
+    let Some(path) = crate::proc::resolve(bin) else {
+        return ModelList {
+            models: Vec::new(),
+            source: "Antigravity CLI".into(),
+            error: Some(format!("找不到 Antigravity CLI（{bin}），请先安装或在设置中指定路径")),
+        };
+    };
+    let cli_err = match crate::proc::command(&path.to_string_lossy())
+        .arg("models")
+        .env(super::antigravity::DISABLE_AUTO_UPDATE_ENV.0, super::antigravity::DISABLE_AUTO_UPDATE_ENV.1)
+        .stdin(std::process::Stdio::null())
+        .output()
+    {
+        Ok(o) if o.status.success() => {
+            let text = String::from_utf8_lossy(&o.stdout);
+            let ms = parse_agy_models(&text);
+            if !ms.is_empty() {
+                return ModelList { models: ms, source: "Antigravity CLI (agy models)".into(), error: None };
+            }
+            Some("agy models 未返回模型列表".to_string())
+        }
+        Ok(o) => {
+            let err = String::from_utf8_lossy(&o.stderr).trim().to_string();
+            Some(if err.is_empty() { format!("agy models 退出码 {:?}", o.status.code()) } else { err })
+        }
+        Err(e) => Some(format!("运行 agy models 失败: {e}")),
+    };
+
+    // Fallback: ask `agy acp` directly for live configOptions.
+    match super::antigravity::probe_acp(bin) {
+        Ok(probe) if !probe.models.is_empty() => {
+            let fast = Some(probe.has_speed);
+            let models = probe
+                .models
+                .into_iter()
+                .map(|mut m| {
+                    if probe.default_model.as_deref() == Some(m.id.as_str()) {
+                        m.efforts = probe.efforts_for_default.clone();
+                    }
+                    m.fast = fast;
+                    m
+                })
+                .collect();
+            ModelList { models, source: "Antigravity ACP".into(), error: None }
+        }
+        Ok(_) => ModelList { models: Vec::new(), source: "Antigravity CLI".into(), error: cli_err.or_else(|| Some("未能获取 Antigravity 模型列表".into())) },
+        Err(e) => ModelList { models: Vec::new(), source: "Antigravity CLI".into(), error: Some(e) },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -813,5 +939,23 @@ mod tests {
         assert!(!openai_chat_model("gpt-4o-realtime-preview"));
         assert!(!openai_chat_model("text-embedding-3-large"));
         assert!(!openai_chat_model("omni-moderation-latest"));
+    }
+
+    #[test]
+    fn parses_and_groups_agy_models() {
+        let out = "\
+gemini-4-neon-xhigh   Gemini 4 Neon (XHigh)\n\
+gemini-4-neon-high    Gemini 4 Neon (High)\n\
+gemini-4-neon-medium  Gemini 4 Neon (Medium)\n\
+gemini-4-neon-low     Gemini 4 Neon (Low)\n\
+gemini-pro-orchestrator  Orchestrator (Carbon)\n";
+        let ms = parse_agy_models(out);
+        assert_eq!(ms.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["gemini-4-neon", "gemini-pro-orchestrator"]);
+        assert_eq!(ms[0].label, "Gemini 4 Neon");
+        let neon_effs: Vec<&str> = ms[0].efforts.as_ref().unwrap().iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(neon_effs, ["low", "medium", "high", "xhigh"]);
+        assert_eq!(ms[1].label, "Orchestrator (Carbon)");
+        assert!(ms[1].efforts.as_ref().unwrap().is_empty());
+        assert_eq!(ms[0].fast, Some(false));
     }
 }

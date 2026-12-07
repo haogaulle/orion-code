@@ -1,6 +1,7 @@
 import { useEffect, useState, type MouseEvent } from "react";
 import { api } from "../lib/api";
 import { run, scopeKey, useStore } from "../lib/store";
+import { AGENT_KINDS, AGENT_LABEL, AGENT_SHORT, defaultAgentOf } from "../lib/agents";
 import type { AgentKind, Scope } from "../lib/types";
 import { errMsg, timeAgo } from "../lib/util";
 import { openMenu } from "../components/ContextMenu";
@@ -192,17 +193,17 @@ export function SessionsView({ scope }: { scope: Scope }) {
     <div className={`sessions ${showPanel ? (preview ? "previewing" : "") : "no-panel"}`}>
       <div className="session-list">
         <div className="session-new">
-          <button className="btn primary grow" onClick={() => create(settings?.defaultAgent ?? "claude")}>
+          <button className="btn primary grow" onClick={() => create(defaultAgentOf(settings))}>
             <Icon name="plus" size={14} /> 新会话
           </button>
           <button
             className="btn"
             title="选择 Agent"
             onClick={(e) =>
-              openMenu(e, [
-                { label: "新建 Claude Code 会话", onClick: () => create("claude") },
-                { label: "新建 Codex 会话", onClick: () => create("codex") },
-              ])
+              openMenu(
+                e,
+                AGENT_KINDS.map((a) => ({ label: `新建 ${AGENT_LABEL[a]} 会话`, onClick: () => create(a) })),
+              )
             }
           >
             ▾
@@ -272,7 +273,7 @@ export function SessionsView({ scope }: { scope: Scope }) {
                 <span className="ellipsis grow">{s.title}</span>
               </div>
               <div className="session-sub">
-                <span className={`agent-tag ${s.agent}`}>{s.agent === "claude" ? "Claude" : "Codex"}</span>
+                <span className={`agent-tag ${s.agent}`}>{AGENT_SHORT[s.agent] ?? s.agent}</span>
                 {s.files.length > 0 && <span>{s.files.length} 个文件</span>}
                 <span className="grow" />
                 <span>{timeAgo(s.updatedAt)}</span>
@@ -291,8 +292,11 @@ export function SessionsView({ scope }: { scope: Scope }) {
             <Icon name="chat" size={36} />
             <div>在此仓库/工作区下与本地 AI 工具协作</div>
             <div className="row gap">
-              <button className="btn primary" onClick={() => create("claude")}>新建 Claude Code 会话</button>
-              <button className="btn" onClick={() => create("codex")}>新建 Codex 会话</button>
+              {AGENT_KINDS.map((a, idx) => (
+                <button key={a} className={idx === 0 ? "btn primary" : "btn"} onClick={() => create(a)}>
+                  新建 {AGENT_LABEL[a]} 会话
+                </button>
+              ))}
             </div>
           </div>
         )}

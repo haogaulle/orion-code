@@ -51,8 +51,8 @@ pub fn settings_update(store: S<'_>, settings: Settings) -> Result<Settings> {
 
 #[tauri::command]
 pub async fn agents_check(app: AppHandle) -> Result<Vec<agent::AgentStatus>> {
-    let (c, x) = store(&app).read(|d| (d.settings.claude_bin.clone(), d.settings.codex_bin.clone()));
-    blocking(move || Ok(vec![agent::check(&c, "claude"), agent::check(&x, "codex")])).await
+    let (c, x, a) = store(&app).read(|d| (d.settings.claude_bin.clone(), d.settings.codex_bin.clone(), d.settings.antigravity_bin.clone()));
+    blocking(move || Ok(vec![agent::check(&c, "claude"), agent::check(&x, "codex"), agent::check(&a, "antigravity")])).await
 }
 
 // ---------- repos ----------
@@ -113,9 +113,9 @@ pub async fn run_config_generate(app: AppHandle, task_id: String, path: String, 
     let (agent, bin, shell) = store(&app).read(|d| {
         let s = &d.settings;
         let agent = agent
-            .filter(|a| a == "claude" || a == "codex")
-            .unwrap_or_else(|| if s.default_agent == "codex" { "codex".into() } else { "claude".into() });
-        let bin = if agent == "claude" { s.claude_bin.clone() } else { s.codex_bin.clone() };
+            .filter(|a| agent::is_valid_agent(a))
+            .unwrap_or_else(|| if agent::is_valid_agent(&s.default_agent) { s.default_agent.clone() } else { "claude".into() });
+        let bin = s.bin_of(&agent);
         (agent, bin, s.terminal_shell.clone())
     });
     agent::runcmd::generate(agent::runcmd::GenerateInput { task_id, repo: path, agent: &agent, bin: &bin, shell: &shell }).await
@@ -348,7 +348,7 @@ pub fn session_patch(store: S<'_>, id: String, title: Option<String>, model: Opt
 
 #[tauri::command]
 pub async fn agent_efforts(app: AppHandle, agent: String, model: Option<String>, refresh: Option<bool>) -> agent::effort::EffortList {
-    let bin = store(&app).read(|d| if agent == "claude" { d.settings.claude_bin.clone() } else { d.settings.codex_bin.clone() });
+    let bin = store(&app).read(|d| d.settings.bin_of(&agent));
     tauri::async_runtime::spawn_blocking(move || agent::effort::levels(&agent, &bin, model.as_deref().unwrap_or(""), refresh.unwrap_or(false)))
         .await
         .unwrap_or_default()
@@ -361,7 +361,7 @@ pub async fn agent_default_model(agent: String) -> Option<String> {
 
 #[tauri::command]
 pub async fn agent_models(app: AppHandle, agent: String, refresh: Option<bool>) -> agent::models::ModelList {
-    let bin = store(&app).read(|d| if agent == "claude" { d.settings.claude_bin.clone() } else { d.settings.codex_bin.clone() });
+    let bin = store(&app).read(|d| d.settings.bin_of(&agent));
     tauri::async_runtime::spawn_blocking(move || agent::models::list(&agent, &bin, refresh.unwrap_or(false)))
         .await
         .unwrap_or_default()
@@ -393,10 +393,10 @@ pub async fn commit_message_generate(
     let (agent, bin, model, prompt) = store(&app).read(|d| {
         let s = &d.settings;
         let agent = agent
-            .filter(|a| a == "claude" || a == "codex")
-            .or_else(|| Some(s.commit_agent.clone()).filter(|a| a == "claude" || a == "codex"))
-            .unwrap_or_else(|| if s.default_agent == "codex" { "codex".into() } else { "claude".into() });
-        let bin = if agent == "claude" { s.claude_bin.clone() } else { s.codex_bin.clone() };
+            .filter(|a| agent::is_valid_agent(a))
+            .or_else(|| Some(s.commit_agent.clone()).filter(|a| agent::is_valid_agent(a)))
+            .unwrap_or_else(|| if agent::is_valid_agent(&s.default_agent) { s.default_agent.clone() } else { "claude".into() });
+        let bin = s.bin_of(&agent);
         (agent, bin, model.unwrap_or_else(|| s.commit_model.clone()), s.commit_prompt.clone())
     });
     agent::commitmsg::generate(agent::commitmsg::GenerateInput {

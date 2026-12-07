@@ -96,7 +96,9 @@ fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
 /// Whether CLI output says the session to resume doesn't exist.
 pub fn is_missing_session_error(text: &str) -> bool {
     let t = text.to_lowercase();
-    t.contains("no conversation found") || (t.contains("session") && t.contains("not found") && t.contains("resume"))
+    t.contains("no conversation found")
+        || (t.contains("conversation") && t.contains("not found"))
+        || (t.contains("session") && (t.contains("not found") || t.contains("unknown session")))
 }
 
 #[cfg(test)]

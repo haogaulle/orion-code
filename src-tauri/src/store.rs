@@ -102,7 +102,7 @@ pub struct TouchedFile {
 pub struct SessionMeta {
     pub id: String,
     pub title: String,
-    /// "claude" | "codex"
+    /// "claude" | "codex" | "antigravity"
     pub agent: String,
     pub scope: Scope,
     pub cwd: String,
@@ -164,6 +164,7 @@ pub struct Settings {
     pub clone_root: String,
     pub claude_bin: String,
     pub codex_bin: String,
+    pub antigravity_bin: String,
     pub default_agent: String,
     pub default_access: String,
     /// Model new Claude Code sessions start with; empty uses the CLI's default.
@@ -174,15 +175,21 @@ pub struct Settings {
     pub codex_model: String,
     /// Reasoning effort new Codex sessions start with.
     pub codex_effort: String,
+    /// Model new Antigravity sessions start with; empty uses the CLI's default.
+    pub antigravity_model: String,
+    /// Reasoning effort new Antigravity sessions start with.
+    pub antigravity_effort: String,
     /// Whether new Claude Code sessions start in fast mode.
     pub claude_fast: bool,
     /// Whether new Codex sessions start in fast mode.
     pub codex_fast: bool,
+    /// Whether new Antigravity sessions start in fast mode (used if the CLI exposes a speed option).
+    pub antigravity_fast: bool,
     pub openers: Vec<Opener>,
     pub motion: MotionSettings,
     /// Extra folders scanned for skills / prompt commands.
     pub skill_dirs: Vec<String>,
-    /// Agent that writes AI commit messages: "" (follow `default_agent`) | "claude" | "codex".
+    /// Agent that writes AI commit messages: "" (follow `default_agent`) | "claude" | "codex" | "antigravity".
     pub commit_agent: String,
     /// Model for commit messages; empty uses the CLI's default.
     pub commit_model: String,
@@ -200,15 +207,32 @@ pub struct Settings {
 }
 
 impl Settings {
+    /// Configured CLI binary name/path for `agent`.
+    pub fn bin_of(&self, agent: &str) -> String {
+        match agent {
+            "codex" => self.codex_bin.clone(),
+            "antigravity" => self.antigravity_bin.clone(),
+            _ => self.claude_bin.clone(),
+        }
+    }
+
     /// (model, effort) a new session of `agent` starts with.
     pub fn session_defaults(&self, agent: &str) -> (String, String) {
-        let (m, e) = if agent == "codex" { (&self.codex_model, &self.codex_effort) } else { (&self.claude_model, &self.claude_effort) };
+        let (m, e) = match agent {
+            "codex" => (&self.codex_model, &self.codex_effort),
+            "antigravity" => (&self.antigravity_model, &self.antigravity_effort),
+            _ => (&self.claude_model, &self.claude_effort),
+        };
         (m.trim().to_string(), crate::agent::valid_effort(e).unwrap_or_else(|| crate::agent::DEFAULT_EFFORT.into()))
     }
 
     /// Whether a new session of `agent` starts in fast mode.
     pub fn default_fast(&self, agent: &str) -> bool {
-        if agent == "codex" { self.codex_fast } else { self.claude_fast }
+        match agent {
+            "codex" => self.codex_fast,
+            "antigravity" => self.antigravity_fast,
+            _ => self.claude_fast,
+        }
     }
 }
 
@@ -238,14 +262,18 @@ impl Default for Settings {
             clone_root: base.join("repos").to_string_lossy().into(),
             claude_bin: "claude".into(),
             codex_bin: "codex".into(),
+            antigravity_bin: "agy".into(),
             default_agent: "claude".into(),
             default_access: "edit".into(),
             claude_model: String::new(),
             claude_effort: crate::agent::DEFAULT_EFFORT.into(),
             codex_model: String::new(),
             codex_effort: crate::agent::DEFAULT_EFFORT.into(),
+            antigravity_model: String::new(),
+            antigravity_effort: crate::agent::DEFAULT_EFFORT.into(),
             claude_fast: false,
             codex_fast: false,
+            antigravity_fast: false,
             openers: default_openers(),
             motion: MotionSettings::default(),
             skill_dirs: vec![],

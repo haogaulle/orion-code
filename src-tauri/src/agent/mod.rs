@@ -1,8 +1,9 @@
-//! AI agent sessions backed by local CLIs (Claude Code, Codex). Each user turn
-//! spawns one CLI process that resumes the agent's own session and talks to
-//! it over stdin/stdout until the turn ends, so the agent can stop mid-turn to
-//! ask the user a question and carry on with the answer.
+//! AI agent sessions backed by local CLIs (Claude Code, Codex, Antigravity).
+//! Each user turn spawns one CLI process that resumes the agent's own session
+//! and talks to it over stdin/stdout until the turn ends, so the agent can stop
+//! mid-turn to ask the user a question and carry on with the answer.
 
+pub mod antigravity;
 pub mod attach;
 pub mod claude;
 pub mod codex;
@@ -14,6 +15,10 @@ pub mod oneshot;
 pub mod resume;
 pub mod runcmd;
 pub mod skills;
+
+pub fn is_valid_agent(agent: &str) -> bool {
+    matches!(agent, "claude" | "codex" | "antigravity")
+}
 
 use crate::bail;
 use crate::error::Result;
@@ -144,7 +149,7 @@ fn snapshot_diff(before: &Fingerprint, after: &Fingerprint) -> Vec<(String, Stri
 }
 
 pub fn create(store: &Store, input: CreateSession) -> Result<SessionMeta> {
-    if input.agent != "claude" && input.agent != "codex" {
+    if !is_valid_agent(&input.agent) {
         bail!("不支持的 Agent: {}", input.agent);
     }
     let cwd = scope_cwd(store, &input.scope)?;
@@ -218,7 +223,7 @@ struct TurnExtras {
     /// Members of a workspace: the agent works across them as if they were
     /// part of its working directory.
     work_dirs: Vec<String>,
-    /// Images passed natively (Codex `--image`).
+    /// Images passed natively (Codex `localImage`, Antigravity ACP `image`).
     images: Vec<String>,
 }
 
@@ -229,43 +234,74 @@ fn build_command(meta: &SessionMeta, bin: &str, extras: &TurnExtras) -> tokio::p
     cmd.env_remove("CLAUDECODE").env_remove("CLAUDE_CODE_ENTRYPOINT");
     let model = meta.model.as_deref().filter(|m| !m.is_empty());
     let effort = meta.effort.as_deref().and_then(valid_effort);
-    if meta.agent == "claude" {
-        let mode = match meta.access.as_str() {
-            "readonly" => "plan",
-            "full" => "bypassPermissions",
-            _ => "acceptEdits",
-        };
-        cmd.args(["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--permission-mode", mode]);
-        // Permission checks (AskUserQuestion among them) come to us as control requests.
-        cmd.args(["--permission-prompt-tool", "stdio"]);
-        for d in extras.work_dirs.iter().chain(&extras.read_dirs) {
-            cmd.arg("--add-dir").arg(d);
+    match meta.agent.as_str() {
+        "claude" => {
+            let mode = match meta.access.as_str() {
+                "readonly" => "plan",
+                "full" => "bypassPermissions",
+                _ => "acceptEdits",
+            };
+            cmd.args(["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--permission-mode", mode]);
+            // Permission checks (AskUserQuestion among them) come to us as control requests.
+            cmd.args(["--permission-prompt-tool", "stdio"]);
+            for d in extras.work_dirs.iter().chain(&extras.read_dirs) {
+                cmd.arg("--add-dir").arg(d);
+            }
+            if !extras.work_dirs.is_empty() {
+                // Load each member's own CLAUDE.md too, as if Claude Code were started there.
+                cmd.env("CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD", "1");
+            }
+            if let Some(m) = model {
+                cmd.args(["--model", m]);
+            }
+            if let Some(e) = &effort {
+                cmd.args(["--effort", e]);
+            }
+            if let Some(f) = meta.fast {
+                // What `--fast-mode on|off` does on CLIs new enough to have it: a
+                // flag-level `fastMode` setting, above the one in settings.json.
+                cmd.arg("--settings").arg(format!("{{\"fastMode\":{f}}}"));
+            }
+            if let Some(id) = &meta.agent_session_id {
+                cmd.args(["--resume", id]);
+            }
         }
-        if !extras.work_dirs.is_empty() {
-            // Load each member's own CLAUDE.md too, as if Claude Code were started there.
-            cmd.env("CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD", "1");
+        "antigravity" => {
+            cmd.arg("acp");
+            cmd.env(antigravity::DISABLE_AUTO_UPDATE_ENV.0, antigravity::DISABLE_AUTO_UPDATE_ENV.1);
+            for d in extras.work_dirs.iter().chain(&extras.read_dirs) {
+                cmd.arg("--add-dir").arg(d);
+            }
+            if meta.access == "full" {
+                cmd.arg("--dangerously-skip-permissions");
+            } else {
+                cmd.arg("--sandbox");
+            }
         }
-        if let Some(m) = model {
-            cmd.args(["--model", m]);
+        _ => {
+            for f in codex::FEATURES {
+                cmd.arg("-c").arg(format!("features.{f}=true"));
+            }
+            cmd.arg("app-server");
         }
-        if let Some(e) = &effort {
-            cmd.args(["--effort", e]);
-        }
-        if let Some(f) = meta.fast {
-            // What `--fast-mode on|off` does on CLIs new enough to have it: a
-            // flag-level `fastMode` setting, above the one in settings.json.
-            cmd.arg("--settings").arg(format!("{{\"fastMode\":{f}}}"));
-        }
-        if let Some(id) = &meta.agent_session_id {
-            cmd.args(["--resume", id]);
-        }
-    } else {
-        for f in codex::FEATURES {
-            cmd.arg("-c").arg(format!("features.{f}=true"));
-        }
-        cmd.arg("app-server");
     }
     cmd
+}
+
+/// What an Antigravity turn tells its ACP server.
+fn antigravity_turn(meta: &SessionMeta, prompt: String, extras: &TurnExtras) -> antigravity::AntigravityTurn {
+    antigravity::AntigravityTurn {
+        cwd: meta.cwd.clone(),
+        prompt,
+        images: extras.images.clone(),
+        session_id: meta.agent_session_id.clone(),
+        model: meta.model.clone().filter(|m| !m.is_empty()),
+        effort: meta.effort.as_deref().and_then(valid_effort),
+        fast: meta.fast,
+        access: meta.access.clone(),
+        work_dirs: extras.work_dirs.clone(),
+        read_dirs: extras.read_dirs.clone(),
+    }
 }
 
 /// What a Codex turn tells its app-server.
@@ -348,7 +384,7 @@ pub async fn send(app: AppHandle, session_id: String, text: String, attachments:
     if !Path::new(&meta.cwd).is_dir() {
         bail!("工作目录不存在: {}", meta.cwd);
     }
-    let bin = store.read(|d| if meta.agent == "claude" { d.settings.claude_bin.clone() } else { d.settings.codex_bin.clone() });
+    let bin = store.read(|d| d.settings.bin_of(&meta.agent));
     if crate::proc::resolve(&bin).is_none() {
         bail!("找不到 {} 命令行（{}），请先安装或在设置中指定路径", meta.agent, bin);
     }
@@ -440,10 +476,10 @@ pub async fn send(app: AppHandle, session_id: String, text: String, attachments:
     let (cancel, rx) = tokio::sync::oneshot::channel();
     let (answers, answers_rx) = tokio::sync::mpsc::unbounded_channel();
     agents.running.lock().insert(session_id.clone(), Running { cancel, answers });
-    let parser: Box<dyn Parser> = if meta.agent == "claude" {
-        Box::new(claude::ClaudeParser::new(meta.cwd.clone(), prompt))
-    } else {
-        Box::new(codex::CodexParser::new(codex_turn(&meta, prompt, &extras)))
+    let parser: Box<dyn Parser> = match meta.agent.as_str() {
+        "claude" => Box::new(claude::ClaudeParser::new(meta.cwd.clone(), prompt)),
+        "antigravity" => Box::new(antigravity::AntigravityParser::new(antigravity_turn(&meta, prompt, &extras))),
+        _ => Box::new(codex::CodexParser::new(codex_turn(&meta, prompt, &extras))),
     };
     let app2 = app.clone();
     tauri::async_runtime::spawn(async move {
@@ -583,6 +619,14 @@ async fn run_turn(
             }
             _ = &mut cancel => {
                 cancelled = true;
+                handle(parser.cancel(), &mut to_send, &mut close_input);
+                if let Some(mut w) = stdin.take() {
+                    for line in to_send.drain(..) {
+                        let _ = w.write_all(format!("{line}\n").as_bytes()).await;
+                    }
+                    let _ = w.flush().await;
+                    let _ = w.shutdown().await;
+                }
                 // The CLI is often a wrapper (claude.cmd -> cmd.exe -> node on
                 // Windows, an npm shim around codex): killing only the direct
                 // child leaves the real agent running and holding the pipes.
@@ -696,6 +740,20 @@ mod tests {
         meta.access = "readonly".into();
         let t = codex_turn(&meta, "p".into(), &extras);
         assert_eq!((t.sandbox.as_str(), t.writable_roots.len()), ("read-only", 0));
+
+        meta.agent = "antigravity".into();
+        meta.access = "edit".into();
+        let cmd = build_command(&meta, "agy", &extras);
+        let a = args(&cmd);
+        assert_eq!(a.first().map(String::as_str), Some("acp"));
+        let dirs: Vec<_> = a.windows(2).filter(|w| w[0] == "--add-dir").map(|w| w[1].as_str()).collect();
+        assert_eq!(dirs, vec!["/a", "/b", "/skill"]);
+        assert!(a.iter().any(|x| x == "--sandbox"));
+        assert!(!a.iter().any(|x| x == "--dangerously-skip-permissions"));
+        meta.access = "full".into();
+        let a = args(&build_command(&meta, "agy", &extras));
+        assert!(a.iter().any(|x| x == "--dangerously-skip-permissions"));
+        assert!(!a.iter().any(|x| x == "--sandbox"));
     }
 
     #[test]
@@ -826,15 +884,25 @@ pub fn patch(store: &Store, id: &str, title: Option<String>, model: Option<Strin
 /// The model each CLI uses when none is passed, read from its own config.
 pub fn default_model(agent: &str) -> Option<String> {
     let home = dirs::home_dir()?;
-    if agent == "claude" {
-        if let Some(m) = std::env::var("ANTHROPIC_MODEL").ok().filter(|m| !m.trim().is_empty()) {
-            return Some(m.trim().to_string());
+    match agent {
+        "claude" => {
+            if let Some(m) = std::env::var("ANTHROPIC_MODEL").ok().filter(|m| !m.trim().is_empty()) {
+                return Some(m.trim().to_string());
+            }
+            let text = std::fs::read_to_string(home.join(".claude").join("settings.json")).ok()?;
+            let v: serde_json::Value = serde_json::from_str(&text).ok()?;
+            v.get("model").and_then(|m| m.as_str()).map(str::trim).filter(|m| !m.is_empty()).map(String::from)
         }
-        let text = std::fs::read_to_string(home.join(".claude").join("settings.json")).ok()?;
-        let v: serde_json::Value = serde_json::from_str(&text).ok()?;
-        v.get("model").and_then(|m| m.as_str()).map(str::trim).filter(|m| !m.is_empty()).map(String::from)
-    } else {
-        codex_config_value("model")
+        "antigravity" => {
+            let text = std::fs::read_to_string(home.join(".gemini").join("antigravity-cli").join("settings.json")).ok()?;
+            let v: serde_json::Value = serde_json::from_str(&text).ok()?;
+            v.get("model")
+                .and_then(|m| m.as_str())
+                .map(str::trim)
+                .filter(|m| !m.is_empty())
+                .map(|m| antigravity::strip_effort_suffix(m).0.to_string())
+        }
+        _ => codex_config_value("model"),
     }
 }
 
@@ -877,8 +945,11 @@ pub fn mark_read(store: &Store, id: &str) -> Result<SessionMeta> {
 pub fn check(bin: &str, agent: &str) -> AgentStatus {
     let path = crate::proc::resolve(bin);
     let version = path.as_ref().and_then(|p| {
-        crate::proc::command(&p.to_string_lossy())
-            .arg("--version")
+        let mut cmd = crate::proc::command(&p.to_string_lossy());
+        if agent == "antigravity" {
+            cmd.env(antigravity::DISABLE_AUTO_UPDATE_ENV.0, antigravity::DISABLE_AUTO_UPDATE_ENV.1);
+        }
+        cmd.arg("--version")
             .stdin(std::process::Stdio::null())
             .output()
             .ok()

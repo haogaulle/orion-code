@@ -68,6 +68,8 @@ fn user_dirs(home: &Path) -> Vec<(PathBuf, String, Kind)> {
         (home.join(".config/opencode/command"), "~/.config/opencode/command".into(), Kind::Command),
         (home.join(".gemini/skills"), "~/.gemini/skills".into(), Kind::Skill),
         (home.join(".gemini/commands"), "~/.gemini/commands".into(), Kind::Command),
+        (home.join(".gemini/config/skills"), "~/.gemini/config/skills".into(), Kind::Skill),
+        (home.join(".gemini/antigravity/skills"), "~/.gemini/antigravity/skills".into(), Kind::Skill),
     ];
     if cfg!(unix) {
         out.push((PathBuf::from("/etc/codex/skills"), "/etc/codex/skills".into(), Kind::Skill));
@@ -119,6 +121,7 @@ pub fn list(bases: &[String], extra: &[String]) -> Vec<Skill> {
         }
     }
     add(claude_plugins(&home));
+    add(antigravity_plugins(&home));
     out
 }
 
@@ -418,6 +421,23 @@ fn find_plugin_roots(dir: &Path, depth: usize, out: &mut Vec<(String, PathBuf)>)
             find_plugin_roots(&p, depth + 1, out);
         }
     }
+}
+
+/// Antigravity plugins installed under `~/.gemini/config/plugins/<plugin>/skills`.
+fn antigravity_plugins(home: &Path) -> Vec<Skill> {
+    let root = home.join(".gemini/config/plugins");
+    if !root.is_dir() {
+        return vec![];
+    }
+    let mut out = Vec::new();
+    for p in sorted_entries(&root).into_iter().filter(|p| p.is_dir() && !is_hidden(p)) {
+        let name = p.file_name().and_then(|n| n.to_str()).unwrap_or_default().to_string();
+        if name.is_empty() {
+            continue;
+        }
+        out.extend(scan(&p.join("skills"), Kind::Skill, "plugin", &format!("plugin {name}"), Some(&name)));
+    }
+    out
 }
 
 /// The prompt for a message whose first word is `/name` of a known skill or

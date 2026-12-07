@@ -55,7 +55,7 @@ export function SkillMenu({
         {skills !== null && shown.length === 0 && (
           <div className="skill-empty muted small">
             {skills.length === 0
-              ? "未找到技能。支持 .claude/skills、.agents/skills、.codex/skills、.github/skills、.cursor/skills 等目录（项目内与用户目录），以及 Claude 插件和设置中的自定义目录。"
+              ? "未找到技能。支持 .claude/skills、.agents/skills、.codex/skills、.github/skills、.cursor/skills、.gemini/skills 等目录（项目内与用户目录），以及 Claude / Antigravity 插件和设置中的自定义目录。"
               : "没有匹配的技能"}
           </div>
         )}

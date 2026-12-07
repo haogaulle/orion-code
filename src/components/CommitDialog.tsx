@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { create } from "zustand";
+import { AGENT_KINDS, AGENT_LABEL, defaultAgentOf, isAgentKind } from "../lib/agents";
 import { api } from "../lib/api";
 import { useStore } from "../lib/store";
 import type { AgentKind, ChangedFile, RepoChanges } from "../lib/types";
@@ -33,13 +34,11 @@ export function CommitDialogHost() {
   return <CommitDialog key={current.repo.path} p={current} done={() => set(null)} />;
 }
 
-const AGENT_NAME: Record<AgentKind, string> = { claude: "Claude Code", codex: "Codex" };
-
 /** The agent Settings picks for commit messages. */
 export function commitAgentOf(s: { commitAgent?: string; defaultAgent: AgentKind } | null): AgentKind {
   const a = s?.commitAgent;
-  if (a === "claude" || a === "codex") return a;
-  return s?.defaultAgent === "codex" ? "codex" : "claude";
+  if (isAgentKind(a)) return a;
+  return defaultAgentOf(s);
 }
 
 function CommitDialog({ p, done }: { p: Pending; done: () => void }) {
@@ -148,7 +147,7 @@ function CommitDialog({ p, done }: { p: Pending; done: () => void }) {
         autoFocus
         style={{ width: "100%", resize: "vertical" }}
         value={msg}
-        placeholder={busy ? `${AGENT_NAME[agent]} 正在阅读改动并撰写提交信息…` : "提交信息（可点下方「AI 生成」）"}
+        placeholder={busy ? `${AGENT_LABEL[agent]} 正在阅读改动并撰写提交信息…` : "提交信息（可点下方「AI 生成」）"}
         onChange={(e) => setMsg(e.target.value)}
         onKeyDown={(e) => e.key === "Enter" && (e.ctrlKey || e.metaKey) && submit()}
       />
@@ -156,7 +155,7 @@ function CommitDialog({ p, done }: { p: Pending; done: () => void }) {
         {busy ? (
           <>
             <span className="spinner" />
-            <span className="muted small">正在用 {AGENT_NAME[agent]} 生成…</span>
+            <span className="muted small">正在用 {AGENT_LABEL[agent]} 生成…</span>
             <div className="grow" />
             <button className="btn sm" onClick={stop}><Icon name="stop" size={12} /> 停止</button>
           </>
@@ -166,8 +165,7 @@ function CommitDialog({ p, done }: { p: Pending; done: () => void }) {
               <Icon name="spark" size={13} /> AI 生成
             </button>
             <select className="input sm" style={{ width: "auto" }} value={agent} onChange={(e) => setAgent(e.target.value as AgentKind)} title="生成提交信息使用的 Agent">
-              <option value="claude">Claude Code</option>
-              <option value="codex">Codex</option>
+              {AGENT_KINDS.map((a) => <option key={a} value={a}>{AGENT_LABEL[a]}</option>)}
             </select>
             <div className="grow" />
             <span className="muted small">Ctrl+Enter 提交</span>

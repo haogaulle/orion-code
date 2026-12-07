@@ -46,6 +46,7 @@ pub struct EffortList {
 const FALLBACK: &[(&str, &[&str])] = &[
     ("claude", &["low", "medium", "high", "xhigh", "max"]),
     ("codex", &["minimal", "low", "medium", "high", "xhigh"]),
+    ("antigravity", &["low", "medium", "high", "xhigh", "max"]),
 ];
 
 /// Level used for new sessions until one is set in Settings.
@@ -72,6 +73,9 @@ pub fn levels(agent: &str, bin: &str, model: &str, refresh: bool) -> EffortList 
             Err(e) => fallback(agent, None, "内置列表", e),
         };
     }
+    if agent == "antigravity" {
+        return antigravity_levels(bin, model, refresh);
+    }
     let model = if model.is_empty() { super::default_model("codex") } else { Some(model.to_string()) };
     let list = super::models::list("codex", bin, refresh);
     let Some(m) = model.clone() else {
@@ -82,6 +86,32 @@ pub fn levels(agent: &str, bin: &str, model: &str, refresh: bool) -> EffortList 
     match entry.and_then(|o| o.efforts.clone()) {
         Some(levels) => EffortList { levels, model, fast, source: list.source, error: None },
         None => EffortList { fast, ..fallback(agent, model, "内置列表", format!("Codex 模型目录（{}）没有列出 {m} 的思考强度", list.source)) },
+    }
+}
+
+fn antigravity_levels(bin: &str, model: &str, refresh: bool) -> EffortList {
+    let list = super::models::list("antigravity", bin, refresh);
+    let resolved = if model.is_empty() {
+        super::default_model("antigravity")
+            .or_else(|| list.models.first().map(|m| m.id.clone()))
+    } else {
+        Some(super::antigravity::strip_effort_suffix(model).0.to_string())
+    };
+    let Some(m) = resolved.clone() else {
+        return EffortList {
+            fast: Some(false),
+            ..fallback("antigravity", None, "内置列表", list.error.unwrap_or_else(|| "未能获取 Antigravity 模型列表".into()))
+        };
+    };
+    let (base, _) = super::antigravity::strip_effort_suffix(&m);
+    let entry = list.models.iter().find(|o| o.id == m || o.id == base);
+    let fast = entry.and_then(|o| o.fast).or(Some(false));
+    match entry.and_then(|o| o.efforts.clone()) {
+        Some(levels) => EffortList { levels, model: Some(base.to_string()), fast, source: list.source, error: None },
+        None => EffortList {
+            fast,
+            ..fallback("antigravity", Some(base.to_string()), "内置列表", format!("Antigravity 模型列表（{}）没有列出 {base} 的思考强度", list.source))
+        },
     }
 }
 

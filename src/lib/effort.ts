@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
+import { AGENT_EFFORT_KEY, AGENT_FAST_KEY } from "./agents";
 import { api } from "./api";
-import type { AgentKind, EffortList } from "./types";
+import type { AgentKind, EffortList, Settings } from "./types";
 
 const NAMES: Record<string, string> = { minimal: "最少", low: "低", medium: "中", high: "高", xhigh: "超高", max: "最大" };
 
@@ -10,13 +11,13 @@ export function effortName(id: string | null | undefined): string {
 }
 
 /** The effort new sessions of `agent` start with, from Settings. */
-export function defaultEffortOf(settings: { claudeEffort?: string; codexEffort?: string } | null | undefined, agent: AgentKind): string {
-  return (agent === "codex" ? settings?.codexEffort : settings?.claudeEffort) || "medium";
+export function defaultEffortOf(settings: Partial<Pick<Settings, "claudeEffort" | "codexEffort" | "antigravityEffort">> | null | undefined, agent: AgentKind): string {
+  return settings?.[AGENT_EFFORT_KEY[agent]] || "medium";
 }
 
 /** Whether new sessions of `agent` start in fast mode, from Settings. */
-export function defaultFastOf(settings: { claudeFast?: boolean; codexFast?: boolean } | null | undefined, agent: AgentKind): boolean {
-  return !!(agent === "codex" ? settings?.codexFast : settings?.claudeFast);
+export function defaultFastOf(settings: Partial<Pick<Settings, "claudeFast" | "codexFast" | "antigravityFast">> | null | undefined, agent: AgentKind): boolean {
+  return !!settings?.[AGENT_FAST_KEY[agent]];
 }
 
 /** Levels `model` offers ("" = the CLI's default model), asked once per app run (or on refresh). */

@@ -1,6 +1,6 @@
 //! Files attached to a chat message: pasted/dropped data is saved under the
 //! app's data folder, picked files are referenced where they are. The agent
-//! gets their absolute paths (and Codex the images as `--image`).
+//! gets their absolute paths (and Codex / Antigravity receive images natively).
 
 use crate::bail;
 use crate::error::Result;

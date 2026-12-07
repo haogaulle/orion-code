@@ -310,6 +310,7 @@ textarea.input { height: auto; padding: 8px 10px; resize: vertical; }
 .agent-tag { font-size: 10px; padding: 0 5px; border-radius: 4px; background: var(--bg4); }
 .agent-tag.claude, .agent-badge.claude { color: #e8a87c; }
 .agent-tag.codex, .agent-badge.codex { color: #8bd5ca; }
+.agent-tag.antigravity, .agent-badge.antigravity { color: var(--accent); }
 .session-main { position: relative; min-width: 0; min-height: 0; display: flex; }
 .session-main > .chat, .session-main > .placeholder { flex: 1; min-width: 0; }
 .panel-toggle { position: absolute; right: 0; top: 50%; width: 14px; height: 40px; border: 1px solid var(--line); border-right: none; border-radius: 6px 0 0 6px; background: var(--bg2); color: var(--fg3); cursor: pointer; display: grid; place-items: center; padding: 0; z-index: 2; }

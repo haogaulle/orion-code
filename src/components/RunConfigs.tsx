@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { AGENT_KINDS, AGENT_LABEL, defaultAgentOf } from "../lib/agents";
 import { api } from "../lib/api";
 import { run, useStore } from "../lib/store";
 import { runningPane, useTerms, type PaneMeta } from "../lib/terminal";
@@ -20,8 +21,6 @@ export interface RunTarget {
   /** Shown next to the configuration name when a view has several targets (workspace). */
   label?: string;
 }
-
-const AGENT_NAME: Record<AgentKind, string> = { claude: "Claude Code", codex: "Codex" };
 
 export function runCwd(base: string, cfg: RunConfig): string {
   return cfg.cwd ? `${normPath(base)}/${cfg.cwd}` : base;
@@ -138,7 +137,7 @@ export function RunConfigDialog({ repoId, genPath, onClose }: { repoId: string; 
   const repo = useStore((s) => s.repos.find((r) => r.id === repoId));
   const settings = useStore((s) => s.settings);
   const [rows, setRows] = useState<Row[]>(() => (repo?.runConfigs ?? []).map((c) => ({ ...c })));
-  const [agent, setAgent] = useState<AgentKind>(settings?.defaultAgent === "codex" ? "codex" : "claude");
+  const [agent, setAgent] = useState<AgentKind>(defaultAgentOf(settings));
   const [task, setTask] = useState<string | null>(null);
   const [err, setErr] = useState("");
   const [note, setNote] = useState("");
@@ -248,7 +247,7 @@ export function RunConfigDialog({ repoId, genPath, onClose }: { repoId: string; 
         {busy ? (
           <>
             <span className="spinner" />
-            <span className="muted small">{AGENT_NAME[agent]} 正在阅读项目…</span>
+            <span className="muted small">{AGENT_LABEL[agent]} 正在阅读项目…</span>
             <div className="grow" />
             <button className="btn sm" onClick={stop}><Icon name="stop" size={12} /> 停止</button>
           </>
@@ -258,8 +257,7 @@ export function RunConfigDialog({ repoId, genPath, onClose }: { repoId: string; 
               <Icon name="spark" size={13} /> AI 生成
             </button>
             <select className="input sm" style={{ width: "auto" }} value={agent} onChange={(e) => setAgent(e.target.value as AgentKind)} title="生成命令使用的 Agent">
-              <option value="claude">Claude Code</option>
-              <option value="codex">Codex</option>
+              {AGENT_KINDS.map((a) => <option key={a} value={a}>{AGENT_LABEL[a]}</option>)}
             </select>
           </>
         )}

@@ -7,6 +7,7 @@ import { errMsg, uid } from "../lib/util";
 import { usePreview } from "../lib/preview";
 import { resolvePath, type LinkTarget } from "../lib/links";
 import { FileLinkContext } from "../components/Markdown";
+import { AGENT_LABEL, AGENT_SHORT } from "../lib/agents";
 import type { Access, AgentKind, Attachment, ModelList, SessionMeta, Skill } from "../lib/types";
 import { AttachmentChip } from "../components/Attachments";
 import { SCOPE_LABEL, SkillMenu, filterSkills } from "../components/SkillMenu";
@@ -36,6 +37,7 @@ const FALLBACK_MODELS: Record<AgentKind, PickerOption[]> = {
     { value: "haiku", label: "Haiku", desc: "最快，简单任务" },
   ],
   codex: [],
+  antigravity: [],
 };
 
 /** The models the agent's configured provider offers, asked once per app run (or on refresh). */
@@ -399,12 +401,17 @@ export function ChatView({ session }: { session: SessionMeta }) {
     `来源：${effortList?.source}${effortModel}`
   );
 
-  // Fast mode: Claude Code's `fastMode`, Codex's Fast service tier.
+  // Fast mode: Claude Code's `fastMode`, Codex's Fast service tier, or ACP `speed` option if exposed.
   const fast = session.fast ?? defaultFastOf(settings, session.agent);
   const fastUnsupported = effortList?.fast === false;
+  const showFastBtn = session.agent !== "antigravity" || effortList?.fast === true;
   const fastTitle = [
     `快速模式：${fast ? "开" : "关"}`,
-    session.agent === "claude" ? "Claude Code 快速模式：输出更快，按更高单价计费" : "Codex Fast 服务层级：约 2 倍速度，消耗更多用量",
+    session.agent === "claude"
+      ? "Claude Code 快速模式：输出更快，按更高单价计费"
+      : session.agent === "antigravity"
+        ? "Antigravity 快速模式：使用更快的响应速度选项"
+        : "Codex Fast 服务层级：约 2 倍速度，消耗更多用量",
     fastUnsupported ? `当前模型${effortList?.model ? `（${effortList.model}）` : ""}不支持快速模式，开启后 CLI 会按普通速度运行` : null,
     fast && session.fastState === "cooldown" ? "快速模式冷却中：额度用尽，暂以普通速度运行" : null,
     fast && session.fastState === "off" ? "上一轮 Claude Code 未启用快速模式（账户、模型或组织设置不支持）" : null,
@@ -415,7 +422,7 @@ export function ChatView({ session }: { session: SessionMeta }) {
   return (
     <div className="chat">
       <div className="chat-head">
-        <span className={`agent-badge ${session.agent}`}>{session.agent === "claude" ? "Claude" : "Codex"}</span>
+        <span className={`agent-badge ${session.agent}`}>{AGENT_SHORT[session.agent] ?? session.agent}</span>
         <span
           className="chat-title ellipsis"
           title="点击重命名"
@@ -439,7 +446,7 @@ export function ChatView({ session }: { session: SessionMeta }) {
         {!loaded && <Loading text="加载会话记录" />}
         {items.length === 0 && loaded && (
           <div className="chat-empty">
-            <div className="chat-empty-title">在 <b>{session.cwd}</b> 中与 {session.agent === "claude" ? "Claude Code" : "Codex"} 协作</div>
+            <div className="chat-empty-title">在 <b>{session.cwd}</b> 中与 {AGENT_LABEL[session.agent] ?? session.agent} 协作</div>
             <div className="muted">会话会通过本地 CLI 运行，修改的文件会显示在右侧。</div>
           </div>
         )}
@@ -585,16 +592,18 @@ export function ChatView({ session }: { session: SessionMeta }) {
             onSelect={(v) => patch({ effort: v })}
             footer={[{ label: effortsLoading ? "正在刷新…" : "刷新可用等级", onClick: refreshEfforts }]}
           />
-          <button
-            type="button"
-            className={`icon-btn fast-btn${fast ? " on" : ""}${fast && (fastUnsupported || (session.fastState && session.fastState !== "on")) ? " degraded" : ""}`}
-            title={fastTitle}
-            aria-pressed={fast}
-            disabled={running}
-            onClick={() => patch({ fast: !fast })}
-          >
-            <Icon name="fast" size={14} />
-          </button>
+          {showFastBtn && (
+            <button
+              type="button"
+              className={`icon-btn fast-btn${fast ? " on" : ""}${fast && (fastUnsupported || (session.fastState && session.fastState !== "on")) ? " degraded" : ""}`}
+              title={fastTitle}
+              aria-pressed={fast}
+              disabled={running}
+              onClick={() => patch({ fast: !fast })}
+            >
+              <Icon name="fast" size={14} />
+            </button>
+          )}
           <Picker
             label={ACCESS_LABEL[session.access]}
             title="操作权限"

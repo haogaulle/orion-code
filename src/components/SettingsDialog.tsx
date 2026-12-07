@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { AGENT_BIN_KEY, AGENT_EFFORT_KEY, AGENT_FAST_KEY, AGENT_KINDS, AGENT_LABEL, AGENT_MODEL_KEY } from "../lib/agents";
 import { api } from "../lib/api";
 import { run, useStore } from "../lib/store";
 import type { AgentKind, AgentStatus, ModelOption, MotionSettings, Opener, Settings } from "../lib/types";
@@ -125,9 +126,10 @@ const LAYOUT_OPTIONS: [key: Settings["layout"], label: string, desc: string][] =
 
 /** Model and reasoning effort new sessions of `agent` start with. */
 function SessionDefaults({ agent, s, setS }: { agent: AgentKind; s: Settings; setS: (s: Settings) => void }) {
-  const modelKey = agent === "claude" ? "claudeModel" : "codexModel";
-  const effortKey = agent === "claude" ? "claudeEffort" : "codexEffort";
-  const fastKey = agent === "claude" ? "claudeFast" : "codexFast";
+  const modelKey = AGENT_MODEL_KEY[agent];
+  const effortKey = AGENT_EFFORT_KEY[agent];
+  const fastKey = AGENT_FAST_KEY[agent];
+  const label = AGENT_LABEL[agent];
   const model = (s[modelKey] ?? "").trim();
   const effort = defaultEffortOf(s, agent);
   const [models, setModels] = useState<ModelOption[]>([]);
@@ -143,10 +145,11 @@ function SessionDefaults({ agent, s, setS }: { agent: AgentKind; s: Settings; se
       : !levels.length
         ? `该模型不支持思考强度${list?.model ? `（${list.model}）` : ""}`
         : `可用等级来自 ${list?.source}${list?.model ? ` · ${list.model}` : ""}`;
+  const showFast = agent !== "antigravity" || list?.fast === true;
   return (
     <div className="grid2">
       <div className="field">
-        <div className="field-label">{agent === "claude" ? "Claude Code" : "Codex"} 默认模型</div>
+        <div className="field-label">{label} 默认模型</div>
         <input
           className="input mono"
           list={`session-models-${agent}`}
@@ -159,7 +162,7 @@ function SessionDefaults({ agent, s, setS }: { agent: AgentKind; s: Settings; se
         </datalist>
       </div>
       <div className="field">
-        <div className="field-label">{agent === "claude" ? "Claude Code" : "Codex"} 默认思考强度</div>
+        <div className="field-label">{label} 默认思考强度</div>
         <select className="input" value={effort} onChange={(e) => setS({ ...s, [effortKey]: e.target.value })}>
           {levels.map((l) => (
             <option key={l.id} value={l.id}>{effortName(l.id)}（{l.id}）{l.desc ? ` — ${l.desc}` : ""}</option>
@@ -168,18 +171,22 @@ function SessionDefaults({ agent, s, setS }: { agent: AgentKind; s: Settings; se
         </select>
         <div className="hint">{hint}</div>
       </div>
-      <label className="check-row">
-        <input type="checkbox" checked={!!s[fastKey]} onChange={(e) => setS({ ...s, [fastKey]: e.target.checked })} />
-        <span>
-          {agent === "claude" ? "Claude Code" : "Codex"} 新会话默认开启快速模式
-          <span className="hint">
-            {agent === "claude"
-              ? "传入 fastMode 设置（同 CLI 的 /fast）：输出更快，按更高单价计费；需模型与账户支持"
-              : "传入 service_tier=\"fast\"（同 CLI 的 /fast）：约 2 倍速度，消耗更多用量；需模型支持"}
-            {list?.fast === false ? `。当前默认模型${list.model ? `（${list.model}）` : ""}不支持` : ""}
+      {showFast && (
+        <label className="check-row">
+          <input type="checkbox" checked={!!s[fastKey]} onChange={(e) => setS({ ...s, [fastKey]: e.target.checked })} />
+          <span>
+            {label} 新会话默认开启快速模式
+            <span className="hint">
+              {agent === "claude"
+                ? "传入 fastMode 设置（同 CLI 的 /fast）：输出更快，按更高单价计费；需模型与账户支持"
+                : agent === "antigravity"
+                  ? "开启 Antigravity 快速响应模式；需模型与 CLI 支持"
+                  : "传入 service_tier=\"fast\"（同 CLI 的 /fast）：约 2 倍速度，消耗更多用量；需模型支持"}
+              {list?.fast === false ? `。当前默认模型${list.model ? `（${list.model}）` : ""}不支持` : ""}
+            </span>
           </span>
-        </span>
-      </label>
+        </label>
+      )}
     </div>
   );
 }
@@ -224,6 +231,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
       commitModel: (s.commitModel ?? "").trim(),
       claudeModel: (s.claudeModel ?? "").trim(),
       codexModel: (s.codexModel ?? "").trim(),
+      antigravityModel: (s.antigravityModel ?? "").trim(),
       terminalShell: (s.terminalShell ?? "").trim(),
       terminalFontFamily: (s.terminalFontFamily ?? "").trim(),
       terminalFontSize: s.terminalFontSize && s.terminalFontSize !== DEFAULT_FONT_SIZE ? Math.min(36, Math.max(8, s.terminalFontSize)) : 0,
@@ -279,13 +287,13 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
         <button className="btn sm" onClick={check}><Icon name="refresh" size={13} /> 检测</button>
       </h4>
       <div className="grid2">
-        {(["claude", "codex"] as const).map((a) => {
+        {AGENT_KINDS.map((a) => {
           const st = agents?.find((x) => x.agent === a);
-          const key = a === "claude" ? "claudeBin" : "codexBin";
+          const key = AGENT_BIN_KEY[a];
           return (
             <div className="field" key={a}>
-              <div className="field-label">{a === "claude" ? "Claude Code 命令" : "Codex 命令"}</div>
-              <input className="input mono" value={s[key]} onChange={(e) => setS({ ...s, [key]: e.target.value })} />
+              <div className="field-label">{AGENT_LABEL[a]} 命令</div>
+              <input className="input mono" value={s[key] ?? ""} onChange={(e) => setS({ ...s, [key]: e.target.value })} />
               <div className={`hint ${st?.path ? "ok" : "bad"}`}>
                 {agents === null ? "检测中…" : st?.path ? `✓ ${st.version ?? ""} — ${st.path}` : "✗ 未找到，请安装或填写完整路径"}
               </div>
@@ -296,9 +304,8 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
       <div className="grid2">
         <div className="field">
           <div className="field-label">默认 Agent</div>
-          <select className="input" value={s.defaultAgent} onChange={(e) => setS({ ...s, defaultAgent: e.target.value as any })}>
-            <option value="claude">Claude Code</option>
-            <option value="codex">Codex</option>
+          <select className="input" value={s.defaultAgent} onChange={(e) => setS({ ...s, defaultAgent: e.target.value as AgentKind })}>
+            {AGENT_KINDS.map((a) => <option key={a} value={a}>{AGENT_LABEL[a]}</option>)}
           </select>
         </div>
         <div className="field">
@@ -313,8 +320,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
 
       <h4 className="section-title">新会话默认值</h4>
       <div className="hint">新建 AI 会话时使用的模型和思考强度，会话中可随时修改。每个会话都会明确传入思考强度，可选等级取自各 CLI 的官方模型信息。</div>
-      <SessionDefaults agent="claude" s={s} setS={setS} />
-      <SessionDefaults agent="codex" s={s} setS={setS} />
+      {AGENT_KINDS.map((a) => <SessionDefaults key={a} agent={a} s={s} setS={setS} />)}
 
       <h4 className="section-title">终端</h4>
       <div className="field">
@@ -338,9 +344,8 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
         <div className="field">
           <div className="field-label">使用的 Agent</div>
           <select className="input" value={s.commitAgent ?? ""} onChange={(e) => setS({ ...s, commitAgent: e.target.value as Settings["commitAgent"], commitModel: "" })}>
-            <option value="">跟随默认 Agent（{s.defaultAgent === "codex" ? "Codex" : "Claude Code"}）</option>
-            <option value="claude">Claude Code</option>
-            <option value="codex">Codex</option>
+            <option value="">跟随默认 Agent（{AGENT_LABEL[s.defaultAgent] ?? "Claude Code"}）</option>
+            {AGENT_KINDS.map((a) => <option key={a} value={a}>{AGENT_LABEL[a]}</option>)}
           </select>
         </div>
         <div className="field">
@@ -394,7 +399,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
       <div className="hint">
         会话中输入 <code>/</code> 可调用技能（<code>&lt;目录&gt;/&lt;名称&gt;/SKILL.md</code>）和提示词命令（<code>&lt;目录&gt;/&lt;名称&gt;.md</code>）。已自动扫描：项目及其上级目录中的
         <code>.claude/skills</code>、<code>.claude/commands</code>、<code>.agents/skills</code>、<code>.codex/skills</code>、<code>.github/skills</code>、<code>.github/prompts</code>、<code>.cursor/skills</code>、<code>.opencode/skill</code>、<code>.gemini/commands</code>；用户目录下的
-        <code>~/.claude/skills</code>、<code>~/.claude/commands</code>、<code>~/.agents/skills</code>、<code>~/.codex/skills</code>、<code>~/.codex/prompts</code>、<code>~/.copilot/skills</code>、<code>~/.cursor/skills</code>、<code>~/.config/opencode/skill</code>、<code>~/.gemini/commands</code> 及已安装的 Claude 插件。下方可补充其他目录（每行一个，支持 <code>~</code>）。
+        <code>~/.claude/skills</code>、<code>~/.claude/commands</code>、<code>~/.agents/skills</code>、<code>~/.codex/skills</code>、<code>~/.codex/prompts</code>、<code>~/.copilot/skills</code>、<code>~/.cursor/skills</code>、<code>~/.config/opencode/skill</code>、<code>~/.gemini/commands</code>、<code>~/.gemini/config/skills</code> 及已安装的 Claude / Antigravity 插件。下方可补充其他目录（每行一个，支持 <code>~</code>）。
       </div>
       <textarea
         className="input mono"

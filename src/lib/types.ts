@@ -49,7 +49,7 @@ export interface TouchedFile {
   updatedAt: number;
 }
 
-export type AgentKind = "claude" | "codex";
+export type AgentKind = "claude" | "codex" | "antigravity";
 export type Access = "readonly" | "edit" | "full";
 
 export interface SessionMeta {
@@ -94,6 +94,7 @@ export interface Settings {
   cloneRoot: string;
   claudeBin: string;
   codexBin: string;
+  antigravityBin: string;
   defaultAgent: AgentKind;
   defaultAccess: Access;
   /** Model new Claude Code sessions start with; "" uses the CLI default. */
@@ -104,10 +105,16 @@ export interface Settings {
   codexModel: string;
   /** Reasoning effort new Codex sessions start with. */
   codexEffort: string;
+  /** Model new Antigravity sessions start with; "" uses the CLI default. */
+  antigravityModel: string;
+  /** Reasoning effort new Antigravity sessions start with. */
+  antigravityEffort: string;
   /** Whether new Claude Code sessions start in fast mode. */
   claudeFast: boolean;
   /** Whether new Codex sessions start in fast mode. */
   codexFast: boolean;
+  /** Whether new Antigravity sessions start in fast mode (used if CLI exposes a speed option). */
+  antigravityFast: boolean;
   openers: Opener[];
   motion: MotionSettings;
   /** Extra folders scanned for skills / prompt commands. */

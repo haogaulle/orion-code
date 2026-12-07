@@ -154,6 +154,10 @@ pub trait Parser: Send {
     fn answer(&mut self, _request_id: &str, _answers: Answers) -> Vec<Out> {
         vec![]
     }
+    /// The user asked to stop the running turn (graceful protocol cancellation before kill).
+    fn cancel(&mut self) -> Vec<Out> {
+        vec![]
+    }
     /// Called when the process exits: close anything still open.
     fn finish(&mut self, cancelled: bool) -> Vec<Out>;
     /// Whether a terminal result/turn event was seen.
