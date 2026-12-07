@@ -1,6 +1,6 @@
-import { useEffect, useState, type MouseEvent } from "react";
+import { Fragment, useEffect, useState, type MouseEvent } from "react";
 import { api } from "../lib/api";
-import { linkedWorktrees, run, scopeKey, unreadIn, useStore } from "../lib/store";
+import { linkedWorktrees, pinKey, run, scopeKey, sortPinned, unreadIn, useStore } from "../lib/store";
 import { isMac, paneCount, paneLive, scopePanes, useTerms } from "../lib/terminal";
 import type { Scope } from "../lib/types";
 import type { Repo, WorktreeEntry } from "../lib/types";
@@ -71,6 +71,29 @@ function closeTermsItem(scope: Scope, name: string): MenuItem {
   return { label: `关闭全部终端${n ? `（${n}）` : ""}`, danger: n > 0, disabled: n === 0, onClick: () => closeScopeTerminals(scope, name) };
 }
 
+/** Context-menu entry that pins or unpins a scope within its sidebar category. */
+function pinMenuItem(scope: Scope, pinned: boolean, togglePin: (s: Scope) => void): MenuItem {
+  return { label: pinned ? "取消置顶" : "置顶", onClick: () => togglePin(scope) };
+}
+
+/** Pin toggle button on a sidebar item: shown on hover when unpinned, always visible when pinned. */
+function PinButton({ pinned, onToggle }: { pinned: boolean; onToggle: () => void }) {
+  return (
+    <button
+      className={`icon-btn side-pin${pinned ? " on" : ""}`}
+      title={pinned ? "取消置顶" : "置顶"}
+      aria-label={pinned ? "取消置顶" : "置顶"}
+      aria-pressed={pinned}
+      onClick={(e) => {
+        e.stopPropagation();
+        onToggle();
+      }}
+    >
+      <Icon name="pin" size={12} />
+    </button>
+  );
+}
+
 const COLLAPSED_KEY = "orion.sidebarCollapsed";
 const TOGGLE_HINT = isMac ? "⌘B" : "Ctrl+B";
 
@@ -108,24 +131,43 @@ function useCollapsed(): [boolean, () => void] {
 }
 
 export function Sidebar() {
-  const { repos, workspaces, sessions, selection, select } = useStore();
+  const { repos, workspaces, sessions, selection, select, pinned, togglePin } = useStore();
   const [dialog, setDialog] = useState<"import" | "workspace" | "settings" | null>(null);
   const [addingWt, setAddingWt] = useState<Repo | null>(null);
   const [filter, setFilter] = useState("");
   const [collapsed, toggleCollapsed] = useCollapsed();
 
+  const pinnedSet = new Set(pinned);
+  const isPinned = (s: Scope) => pinnedSet.has(pinKey(s));
+
   const running = (kind: "repo" | "workspace", id: string) =>
     sessions.some((s) => s.scope.kind === kind && s.scope.id === id && s.status === "running");
   const f = filter.toLowerCase();
 
-  const repoMenu = (r: Repo): MenuItem[] => [
-    { label: "新建工作树…", onClick: () => setAddingWt(r) },
-    { separator: true },
-    ...(useStore.getState().settings?.openers ?? []).map((o) => ({ label: `用 ${o.name} 打开`, onClick: () => run(() => api.openPath(r.path, o.id)) })),
-    { label: "在文件管理器中打开", onClick: () => run(() => api.openPath(r.path, "explorer")) },
-    { separator: true },
-    closeTermsItem({ kind: "repo", id: r.id }, r.name),
-  ];
+  const wsSorted = sortPinned(
+    workspaces.filter((w) => w.name.toLowerCase().includes(f)),
+    pinned,
+    (w) => ({ kind: "workspace", id: w.id }),
+  );
+  const repoSorted = sortPinned(
+    repos.filter((r) => r.name.toLowerCase().includes(f)),
+    pinned,
+    (r) => ({ kind: "repo", id: r.id }),
+  );
+
+  const repoMenu = (r: Repo): MenuItem[] => {
+    const scope: Scope = { kind: "repo", id: r.id };
+    return [
+      pinMenuItem(scope, isPinned(scope), togglePin),
+      { separator: true },
+      { label: "新建工作树…", onClick: () => setAddingWt(r) },
+      { separator: true },
+      ...(useStore.getState().settings?.openers ?? []).map((o) => ({ label: `用 ${o.name} 打开`, onClick: () => run(() => api.openPath(r.path, o.id)) })),
+      { label: "在文件管理器中打开", onClick: () => run(() => api.openPath(r.path, "explorer")) },
+      { separator: true },
+      closeTermsItem(scope, r.name),
+    ];
+  };
 
   const dialogs = (
     <>
@@ -182,23 +224,36 @@ export function Sidebar() {
           <span>工作区</span>
           <button className="icon-btn" title="新建工作区" onClick={() => setDialog("workspace")}><Icon name="plus" size={14} /></button>
         </div>
-        {workspaces.filter((w) => w.name.toLowerCase().includes(f)).map((w) => (
-          <div
-            key={w.id}
-            className={`side-item ${selection?.kind === "workspace" && selection.id === w.id ? "active" : ""}`}
-            onClick={() => select({ kind: "workspace", id: w.id })}
-            onContextMenu={(e) => openMenu(e, [closeTermsItem({ kind: "workspace", id: w.id }, w.name)])}
-          >
-            <Icon name="workspace" size={15} />
-            <div className="side-text">
-              <div className="ellipsis">{w.name}</div>
-              <div className="side-sub ellipsis">{w.items.map((i) => i.name).join(" · ") || "空"}</div>
-            </div>
-            <TermBadge scope={{ kind: "workspace", id: w.id }} />
-            <UnreadBadge n={unreadIn(sessions, "workspace", w.id)} />
-            {running("workspace", w.id) && <span className="pulse" title="有会话正在运行" />}
-          </div>
-        ))}
+        {wsSorted.items.map((w, idx) => {
+          const scope: Scope = { kind: "workspace", id: w.id };
+          const p = isPinned(scope);
+          return (
+            <Fragment key={w.id}>
+              {idx === wsSorted.pinnedCount && wsSorted.pinnedCount > 0 && <div className="side-pin-sep" />}
+              <div
+                className={`side-item ${selection?.kind === "workspace" && selection.id === w.id ? "active" : ""} ${p ? "pinned" : ""}`}
+                onClick={() => select(scope)}
+                onContextMenu={(e) =>
+                  openMenu(e, [
+                    pinMenuItem(scope, p, togglePin),
+                    { separator: true },
+                    closeTermsItem(scope, w.name),
+                  ])
+                }
+              >
+                <Icon name="workspace" size={15} />
+                <div className="side-text">
+                  <div className="ellipsis">{w.name}</div>
+                  <div className="side-sub ellipsis">{w.items.map((i) => i.name).join(" · ") || "空"}</div>
+                </div>
+                <TermBadge scope={scope} />
+                <UnreadBadge n={unreadIn(sessions, "workspace", w.id)} />
+                {running("workspace", w.id) && <span className="pulse" title="有会话正在运行" />}
+                <PinButton pinned={p} onToggle={() => togglePin(scope)} />
+              </div>
+            </Fragment>
+          );
+        })}
         {workspaces.length === 0 && <div className="side-empty">把任意仓库和工作树组合成工作区（原地引用，不移动）</div>}
       </div>
 
@@ -209,33 +264,40 @@ export function Sidebar() {
           <span>仓库</span>
           <button className="icon-btn" title="导入仓库" onClick={() => setDialog("import")}><Icon name="plus" size={14} /></button>
         </div>
-        {repos.filter((r) => r.name.toLowerCase().includes(f)).map((r) => (
-          <div
-            key={r.id}
-            className={`side-item ${selection?.kind === "repo" && selection.id === r.id ? "active" : ""}`}
-            onClick={() => select({ kind: "repo", id: r.id })}
-            onContextMenu={(e) => openMenu(e, repoMenu(r))}
-            title={`${r.path}\n右键可新建工作树、关闭全部终端`}
-          >
-            <Icon name="repo" size={15} />
-            <div className="side-text">
-              <div className="ellipsis">{r.name}</div>
-            </div>
-            <TermBadge scope={{ kind: "repo", id: r.id }} />
-            <UnreadBadge n={unreadIn(sessions, "repo", r.id)} />
-            {running("repo", r.id) && <span className="pulse" title="有会话正在运行" />}
-            <button
-              className="icon-btn side-add"
-              title="新建工作树"
-              onClick={(e) => {
-                e.stopPropagation();
-                setAddingWt(r);
-              }}
-            >
-              <Icon name="plus" size={13} />
-            </button>
-          </div>
-        ))}
+        {repoSorted.items.map((r, idx) => {
+          const scope: Scope = { kind: "repo", id: r.id };
+          const p = isPinned(scope);
+          return (
+            <Fragment key={r.id}>
+              {idx === repoSorted.pinnedCount && repoSorted.pinnedCount > 0 && <div className="side-pin-sep" />}
+              <div
+                className={`side-item ${selection?.kind === "repo" && selection.id === r.id ? "active" : ""} ${p ? "pinned" : ""}`}
+                onClick={() => select(scope)}
+                onContextMenu={(e) => openMenu(e, repoMenu(r))}
+                title={`${r.path}\n右键可置顶、新建工作树、关闭全部终端`}
+              >
+                <Icon name="repo" size={15} />
+                <div className="side-text">
+                  <div className="ellipsis">{r.name}</div>
+                </div>
+                <TermBadge scope={scope} />
+                <UnreadBadge n={unreadIn(sessions, "repo", r.id)} />
+                {running("repo", r.id) && <span className="pulse" title="有会话正在运行" />}
+                <PinButton pinned={p} onToggle={() => togglePin(scope)} />
+                <button
+                  className="icon-btn side-add"
+                  title="新建工作树"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setAddingWt(r);
+                  }}
+                >
+                  <Icon name="plus" size={13} />
+                </button>
+              </div>
+            </Fragment>
+          );
+        })}
         {repos.length === 0 && <div className="side-empty">通过本地目录或 Git 链接导入仓库</div>}
       </div>
 
@@ -256,7 +318,7 @@ const REPO_FILTER_KEY = "orion.wtRepoFilter";
  * work of its own (sessions, files, terminal…).
  */
 function WorktreeSection({ filter, onAdd }: { filter: string; onAdd: (r: Repo) => void }) {
-  const { repos, worktrees, sessions, selection, select, loadWorktrees, refresh, bumpGit } = useStore();
+  const { repos, worktrees, sessions, selection, select, loadWorktrees, refresh, bumpGit, pinned, togglePin } = useStore();
   const [adopting, setAdopting] = useState<{ repo: Repo; w: WorktreeEntry } | null>(null);
   const adopt = async (repo: Repo, w: WorktreeEntry, workspaceId: string) => {
     const r = await run(() => api.worktreeAction(repo.path, { op: "addToWorkspace", path: w.path, workspaceId }));
@@ -292,8 +354,10 @@ function WorktreeSection({ filter, onAdd }: { filter: string; onAdd: (r: Repo) =
 
   const isRunning = (path: string) => sessions.some((s) => s.status === "running" && s.scope.kind === "worktree" && samePath(s.scope.id, path));
 
+  const pinnedSet = new Set(pinned);
   const all = (filterRepo ? [filterRepo] : repos).flatMap((r) => linkedWorktrees(r, worktrees[r.id]).map((w) => ({ repo: r, w })));
   const shown = filter ? all.filter(({ repo, w }) => repo.name.toLowerCase().includes(filter) || wtMatches(w, filter)) : all;
+  const wtSorted = sortPinned(shown, pinned, ({ w }) => ({ kind: "worktree", id: w.path }));
   const multiRepo = !filterRepo && repos.length > 1;
 
   const pickRepo = (e: MouseEvent) =>
@@ -326,39 +390,48 @@ function WorktreeSection({ filter, onAdd }: { filter: string; onAdd: (r: Repo) =
           <Icon name="plus" size={14} />
         </button>
       </div>
-      {shown.map(({ repo, w }) => (
-        <div
-          key={w.path}
-          className={`side-item wt-item ${selection?.kind === "worktree" && samePath(selection.id, w.path) ? "active" : ""} ${w.exists ? "" : "missing"}`}
-          onClick={() => select({ kind: "worktree", id: w.path })}
-          onContextMenu={(e) =>
-            openMenu(e, [
-              { label: "打开源仓库", onClick: () => select({ kind: "repo", id: repo.id }) },
-              { label: `只看 ${repo.name} 的工作树`, disabled: filterRepo?.id === repo.id, onClick: () => setRepoFilter(repo.id) },
-              { label: `在 ${repo.name} 中新建工作树…`, onClick: () => onAdd(repo) },
-              { separator: true },
-              ...w.workspaces.map((x) => ({ label: `前往工作区「${x.name}」`, onClick: () => select({ kind: "workspace", id: x.id }) })),
-              { label: "加入工作区…", disabled: !w.exists, onClick: () => setAdopting({ repo, w }) },
-              { label: "复制路径", onClick: () => navigator.clipboard.writeText(w.path) },
-              { separator: true },
-              closeTermsItem({ kind: "worktree", id: w.path }, w.branch ?? baseName(w.path)),
-            ])
-          }
-          title={`${w.path}\n仓库：${repo.name}\n${w.branch ?? `detached ${w.shortHead ?? ""}`}${w.lockReason ? `\n锁定：${w.lockReason}` : ""}${w.workspaces.length ? `\n工作区：${w.workspaces.map((x) => x.name).join("、")}` : ""}`}
-        >
-          <Icon name="branch" size={14} />
-          <div className="side-text">
-            <div className="ellipsis">{w.branch ?? `@${w.shortHead ?? ""}`}</div>
-            <div className="side-sub ellipsis">{multiRepo ? `${repo.name} · ${baseName(w.path)}` : baseName(w.path)}</div>
-          </div>
-          {w.locked && <span className="badge warn">锁定</span>}
-          {!w.exists && <span className="badge warn">失效</span>}
-          {w.workspaces.length > 0 && <span className="wt-mark" title={`属于工作区「${w.workspaces.map((x) => x.name).join("」「")}」`}>WS</span>}
-          <TermBadge scope={{ kind: "worktree", id: w.path }} />
-          <UnreadBadge n={unreadIn(sessions, "worktree", w.path)} />
-          {isRunning(w.path) && <span className="pulse" title="有会话正在运行" />}
-        </div>
-      ))}
+      {wtSorted.items.map(({ repo, w }, idx) => {
+        const scope: Scope = { kind: "worktree", id: w.path };
+        const p = pinnedSet.has(pinKey(scope));
+        return (
+          <Fragment key={w.path}>
+            {idx === wtSorted.pinnedCount && wtSorted.pinnedCount > 0 && <div className="side-pin-sep" />}
+            <div
+              className={`side-item wt-item ${selection?.kind === "worktree" && samePath(selection.id, w.path) ? "active" : ""} ${w.exists ? "" : "missing"} ${p ? "pinned" : ""}`}
+              onClick={() => select(scope)}
+              onContextMenu={(e) =>
+                openMenu(e, [
+                  pinMenuItem(scope, p, togglePin),
+                  { separator: true },
+                  { label: "打开源仓库", onClick: () => select({ kind: "repo", id: repo.id }) },
+                  { label: `只看 ${repo.name} 的工作树`, disabled: filterRepo?.id === repo.id, onClick: () => setRepoFilter(repo.id) },
+                  { label: `在 ${repo.name} 中新建工作树…`, onClick: () => onAdd(repo) },
+                  { separator: true },
+                  ...w.workspaces.map((x) => ({ label: `前往工作区「${x.name}」`, onClick: () => select({ kind: "workspace", id: x.id }) })),
+                  { label: "加入工作区…", disabled: !w.exists, onClick: () => setAdopting({ repo, w }) },
+                  { label: "复制路径", onClick: () => navigator.clipboard.writeText(w.path) },
+                  { separator: true },
+                  closeTermsItem(scope, w.branch ?? baseName(w.path)),
+                ])
+              }
+              title={`${w.path}\n仓库：${repo.name}\n${w.branch ?? `detached ${w.shortHead ?? ""}`}${w.lockReason ? `\n锁定：${w.lockReason}` : ""}${w.workspaces.length ? `\n工作区：${w.workspaces.map((x) => x.name).join("、")}` : ""}`}
+            >
+              <Icon name="branch" size={14} />
+              <div className="side-text">
+                <div className="ellipsis">{w.branch ?? `@${w.shortHead ?? ""}`}</div>
+                <div className="side-sub ellipsis">{multiRepo ? `${repo.name} · ${baseName(w.path)}` : baseName(w.path)}</div>
+              </div>
+              {w.locked && <span className="badge warn">锁定</span>}
+              {!w.exists && <span className="badge warn">失效</span>}
+              {w.workspaces.length > 0 && <span className="wt-mark" title={`属于工作区「${w.workspaces.map((x) => x.name).join("」「")}」`}>WS</span>}
+              <TermBadge scope={scope} />
+              <UnreadBadge n={unreadIn(sessions, "worktree", w.path)} />
+              {isRunning(w.path) && <span className="pulse" title="有会话正在运行" />}
+              <PinButton pinned={p} onToggle={() => togglePin(scope)} />
+            </div>
+          </Fragment>
+        );
+      })}
       {all.length === 0 && (
         <div className="side-empty">
           {filterRepo ? `${filterRepo.name} 还没有其他工作树` : "在仓库上新建工作树，每个工作树都有独立的 AI 会话、文件与终端"}

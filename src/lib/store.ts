@@ -2,7 +2,7 @@ import { create } from "zustand";
 import { listen } from "@tauri-apps/api/event";
 import { api } from "./api";
 import type { ChatItem, Repo, Scope, SessionMeta, Settings, Workspace, WorktreeEntry } from "./types";
-import { errMsg, samePath, uid } from "./util";
+import { errMsg, normPath, samePath, uid } from "./util";
 
 export type Selection = Scope | null;
 
@@ -28,10 +28,13 @@ interface State {
   gitTick: number;
   /** `git worktree list` per repo id, for the sidebar's 工作树 section and worktree views. */
   worktrees: Record<string, WorktreeEntry[]>;
+  /** Pinned sidebar scopes (newest-pinned first), persisted in localStorage. */
+  pinned: string[];
 
   init: () => Promise<void>;
   refresh: () => Promise<void>;
   select: (s: Selection) => void;
+  togglePin: (s: Scope) => void;
   setActiveSession: (scope: Scope, id: string | undefined) => void;
   loadTranscript: (id: string) => Promise<void>;
   upsertSession: (m: SessionMeta) => void;
@@ -46,7 +49,32 @@ interface State {
   loadWorktrees: (repoId?: string) => Promise<void>;
 }
 
+const PINNED_KEY = "orion.pinnedScopes";
+
 export const scopeKey = (s: Scope) => `${s.kind}:${s.id}`;
+
+/** Stable key for pinned scopes; normalizes worktree paths so slashes never mismatch. */
+export const pinKey = (s: Scope) => (s.kind === "worktree" ? `worktree:${normPath(s.id)}` : `${s.kind}:${s.id}`);
+
+function loadPinned(): string[] {
+  const raw = localStorageGet(PINNED_KEY);
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const v of parsed) {
+      if (typeof v === "string" && !seen.has(v)) {
+        seen.add(v);
+        out.push(v);
+      }
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
 
 export const useStore = create<State>((set, get) => ({
   loaded: false,
@@ -60,6 +88,7 @@ export const useStore = create<State>((set, get) => ({
   toasts: [],
   gitTick: 0,
   worktrees: {},
+  pinned: loadPinned(),
 
   init: async () => {
     await get().refresh();
@@ -115,6 +144,14 @@ export const useStore = create<State>((set, get) => ({
   select: (s) => {
     set({ selection: s });
     localStorageSet("orion.selection", JSON.stringify(s));
+  },
+
+  togglePin: (s) => {
+    const k = pinKey(s);
+    const cur = get().pinned;
+    const next = cur.includes(k) ? cur.filter((x) => x !== k) : [k, ...cur];
+    set({ pinned: next });
+    localStorageSet(PINNED_KEY, JSON.stringify(next));
   },
 
   setActiveSession: (scope, id) => set({ activeSession: { ...get().activeSession, [scopeKey(scope)]: id } }),
@@ -212,3 +249,20 @@ export function unreadIn(sessions: SessionMeta[], kind: Scope["kind"], id: strin
 export function linkedWorktrees(repo: Repo, list: WorktreeEntry[] | undefined): WorktreeEntry[] {
   return (list ?? []).filter((w) => !w.isRepoRoot && !samePath(w.path, repo.path));
 }
+
+/** Partition items so pinned ones appear first (in pinned order), keeping unpinned items in original order. */
+export function sortPinned<T>(items: T[], pinned: string[], scopeOf: (item: T) => Scope): { items: T[]; pinnedCount: number } {
+  if (pinned.length === 0 || items.length === 0) return { items, pinnedCount: 0 };
+  const rank = new Map(pinned.map((k, i) => [k, i]));
+  const top: { item: T; r: number }[] = [];
+  const rest: T[] = [];
+  for (const item of items) {
+    const r = rank.get(pinKey(scopeOf(item)));
+    if (r !== undefined) top.push({ item, r });
+    else rest.push(item);
+  }
+  if (top.length === 0) return { items, pinnedCount: 0 };
+  top.sort((a, b) => a.r - b.r);
+  return { items: [...top.map((x) => x.item), ...rest], pinnedCount: top.length };
+}
+

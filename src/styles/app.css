@@ -196,8 +196,19 @@ textarea.input { height: auto; padding: 8px 10px; resize: vertical; }
 .side-filter:hover:not(:disabled) { background: var(--bg3); color: var(--fg2); }
 .side-filter.on { border-color: var(--accent); color: var(--accent); background: var(--accent-bg); }
 .side-filter .caret { flex: none; transform: rotate(90deg); opacity: .7; }
-.side-item .side-add { display: none; padding: 2px; }
+.side-item .side-add { display: none; width: 22px; height: 22px; padding: 2px; flex: none; }
 .side-item:hover .side-add { display: inline-flex; }
+.side-item .side-pin { display: none; width: 22px; height: 22px; padding: 2px; flex: none; color: var(--fg3); }
+.side-item:hover .side-pin { display: inline-flex; }
+.side-item .side-pin.on { display: inline-flex; color: var(--accent); }
+.side-item .side-pin:hover { color: var(--fg); }
+.side-item .side-pin.on:hover { color: var(--accent); }
+.side-item .side-pin + .side-add { margin-left: -4px; }
+.side-item.active .side-add svg { color: inherit; }
+.side-item.active .side-pin:not(.on) svg { color: var(--fg3); }
+.side-item.active .side-pin:not(.on):hover svg { color: var(--fg); }
+.side-item.active .side-pin.on svg { color: var(--accent); }
+.side-pin-sep { height: 1px; margin: 4px 12px; background: var(--line); flex: none; }
 .side-item.wt-item { padding: 4px 8px; }
 .side-item.wt-item.missing { opacity: .55; }
 .side-foot { padding: 8px; border-top: 1px solid var(--line); display: flex; gap: 4px; }
