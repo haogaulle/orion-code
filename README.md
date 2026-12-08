@@ -109,30 +109,13 @@
 
 ## 工作流一览
 
-```mermaid
-flowchart LR
-    subgraph Context["工作上下文（原地无侵入）"]
-        W["🗂️ 多仓库工作区"]
-        WT["🌿 独立 Git Worktree"]
-        R["📦 本地仓库"]
-    end
-
-    subgraph Workbench["Orion Code 原生工作台"]
-        Chat["💬 AI 会话 · 中途提问 · 附件"]
-        Skills["🧩 通用 /Skills 跨生态展开"]
-        Git["⚡ 提交图谱 · 本会话改动 · AI 解冲突"]
-        Dev["🖥️ CodeMirror 6 · 拆分终端 · 一键运行"]
-    end
-
-    subgraph CLIs["本机已登录 CLI（零中转）"]
-        C1["Claude Code"]
-        C2["Codex"]
-        C3["Antigravity (agy)"]
-    end
-
-    Context --> Workbench
-    Workbench <--> CLIs
-```
+<div align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/workflow-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/workflow-light.svg" />
+    <img alt="Orion Code 工作流架构图" src="docs/assets/workflow-light.svg" width="100%" />
+  </picture>
+</div>
 
 ---
 
