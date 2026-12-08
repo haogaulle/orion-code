@@ -32,19 +32,19 @@ export function classifyHref(raw: string): LinkTarget {
   let endLine: number | undefined;
   let col: number | undefined;
 
-  // `#L12`, `#L12C3`, `#L12-L20`, `#L12-20`
+  // `#L12`, `#L12C3`, `#L12:3`, `#L12-L20`, `#L12-20`, `#12-20`
   const hash = href.indexOf("#");
   if (hash >= 0) {
-    const m = /^L(\d+)(?:C(\d+))?(?:-L?(\d+)(?:C\d+)?)?$/i.exec(href.slice(hash + 1));
+    const m = /^L?(\d+)(?:[C:](\d+))?(?:-L?(\d+)(?:[C:]\d+)?)?$/i.exec(href.slice(hash + 1));
     if (m) [line, col, endLine] = [num(m[1]), num(m[2]), num(m[3])];
     href = href.slice(0, hash);
   }
   href = decode(href);
   // `/D:/repo/...` (file URL form) -> `D:/repo/...`
   if (/^[\\/][a-z]:[\\/]/i.test(href)) href = href.slice(1);
-  // `:12`, `:12:3`, `:12-20` (after the drive letter, if any)
+  // `:12`, `:12:3`, `:12-20`, `:12:3-20:5` (after the drive letter, if any)
   if (line === undefined) {
-    const m = /:(\d+)(?::(\d+)|-(\d+))?$/.exec(href);
+    const m = /:(\d+)(?::(\d+))?(?:-(\d+)(?::\d+)?)?$/.exec(href);
     if (m && m.index > (WIN_ABS.test(href) ? 2 : 0)) {
       [line, col, endLine] = [num(m[1]), num(m[2]), num(m[3])];
       href = href.slice(0, m.index);

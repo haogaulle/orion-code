@@ -9,9 +9,12 @@ import { MermaidBlock } from "./MermaidBlock";
 /** Opens code-location links; supplied by the view that knows the session's folder. */
 export const FileLinkContext = createContext<((t: Extract<LinkTarget, { kind: "file" }>) => void) | null>(null);
 
+/** Link label: inline code, one level of balanced `[...]`, or plain text. */
+const LABEL = String.raw`(?:\`[^\`\n]+\`|\[[^\[\]\n]*\]|[^\[\]\n])+`;
 /** Link target: `<...>` or text with at most one level of balanced parentheses. */
 const HREF = String.raw`(?:<[^>\n]+>|(?:[^()\n]|\([^()\n]*\))+)`;
-const LINK = new RegExp(String.raw`^\[([^\]]+)\]\((${HREF})\)$`);
+const LINK = new RegExp(String.raw`^\[(${LABEL})\]\((${HREF})\)$`);
+const INLINE_SRC = String.raw`(\`[^\`\n]+\`)|(\*\*(?!\s)(?:\`[^\`\n]+\`|[^\`\n])+?(?<!\s)\*\*(?!\*))|(\[${LABEL}\]\(${HREF}\))|((?<!\*)\*(?![*\s])(?:\`[^\`\n]+\`|[^*\`\n])+(?<!\s)\*(?!\*))`;
 
 function Link({ href, children }: { href: string; children: ReactNode }) {
   const onFile = useContext(FileLinkContext);
@@ -54,9 +57,9 @@ function CodeBlock({ code }: { code: string }) {
 }
 
 /** Small, dependency-free markdown renderer for agent replies. */
-function inline(text: string, key: string): ReactNode[] {
+function inline(text: string, key: string, inLink = false): ReactNode[] {
   const out: ReactNode[] = [];
-  const re = new RegExp(String.raw`(\`[^\`]+\`)|(\*\*[^*]+\*\*)|(\[[^\]]+\]\(${HREF}\))|(\*[^*\s][^*]*\*)`, "g");
+  const re = new RegExp(INLINE_SRC, "g");
   let last = 0;
   let m: RegExpExecArray | null;
   let i = 0;
@@ -65,11 +68,12 @@ function inline(text: string, key: string): ReactNode[] {
     const t = m[0];
     const k = `${key}-${i++}`;
     if (t.startsWith("`")) out.push(<code key={k}>{t.slice(1, -1)}</code>);
-    else if (t.startsWith("**")) out.push(<b key={k}>{t.slice(2, -2)}</b>);
+    else if (t.startsWith("**")) out.push(<b key={k}>{inline(t.slice(2, -2), k, inLink)}</b>);
     else if (t.startsWith("[")) {
-      const mm = LINK.exec(t)!;
-      out.push(<Link key={k} href={mm[2]}>{inline(mm[1], k)}</Link>);
-    } else out.push(<i key={k}>{t.slice(1, -1)}</i>);
+      const mm = LINK.exec(t);
+      if (mm && !inLink) out.push(<Link key={k} href={mm[2]}>{inline(mm[1], k, true)}</Link>);
+      else out.push(t);
+    } else out.push(<i key={k}>{inline(t.slice(1, -1), k, inLink)}</i>);
     last = m.index + t.length;
   }
   if (last < text.length) out.push(text.slice(last));
@@ -78,6 +82,8 @@ function inline(text: string, key: string): ReactNode[] {
 
 /** ATX heading: up to 3 spaces of indent, 1–6 `#`, optional closing `#`s. */
 const HEADING = /^ {0,3}(#{1,6})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$/;
+/** Thematic break: 3+ matching `-`, `*` or `_` with optional spaces. */
+const HR = /^ {0,3}(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$/;
 
 /**
  * `doc`: render a markdown file (headings keep their real level). Without it,
@@ -111,10 +117,15 @@ export const Markdown = memo(function Markdown({ text, doc = false }: { text: st
       i++;
       continue;
     }
+    if (HR.test(line)) {
+      blocks.push(<hr key={k++} />);
+      i++;
+      continue;
+    }
     if (/^\s*([-*+]|\d+\.)\s+/.test(line)) {
       const ordered = /^\s*\d+\./.test(line);
       const items: ReactNode[] = [];
-      while (i < lines.length && /^\s*([-*+]|\d+\.)\s+/.test(lines[i])) {
+      while (i < lines.length && /^\s*([-*+]|\d+\.)\s+/.test(lines[i]) && !HR.test(lines[i])) {
         const content = lines[i].replace(/^\s*([-*+]|\d+\.)\s+/, "");
         items.push(<li key={i}>{inline(content, `l${i}`)}</li>);
         i++;
@@ -151,7 +162,7 @@ export const Markdown = memo(function Markdown({ text, doc = false }: { text: st
       continue;
     }
     const buf: string[] = [];
-    while (i < lines.length && lines[i].trim() && !HEADING.test(lines[i]) && !/^\s*(```|([-*+]|\d+\.)\s|>|\|)/.test(lines[i])) buf.push(lines[i++]);
+    while (i < lines.length && lines[i].trim() && !HEADING.test(lines[i]) && !HR.test(lines[i]) && !/^\s*(```|([-*+]|\d+\.)\s|>|\|)/.test(lines[i])) buf.push(lines[i++]);
     if (!buf.length) buf.push(lines[i++]);
     blocks.push(<p key={k++}>{buf.flatMap((b, bi) => (bi ? [<br key={`br${bi}`} />, ...inline(b, `p${k}-${bi}`)] : inline(b, `p${k}-${bi}`)))}</p>);
   }

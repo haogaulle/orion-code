@@ -495,6 +495,7 @@ textarea.input { height: auto; padding: 8px 10px; resize: vertical; }
 .md blockquote { margin: 6px 0; padding-left: 10px; border-left: 3px solid var(--line2); color: var(--fg2); }
 .md a { color: var(--accent); cursor: pointer; }
 .md a.md-link-dead { cursor: default; text-decoration: none; }
+.md hr { border: none; border-top: 1px solid var(--line); margin: 10px 0; }
 .md-table { border-collapse: collapse; margin: 8px 0; font-size: 12.5px; }
 .md-table td, .md-table th { border: 1px solid var(--line2); padding: 4px 8px; text-align: left; }
 
