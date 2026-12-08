@@ -53,18 +53,23 @@ export function QuestionCard({ q, sessionId, answerable }: { q: AgentQuestion; s
     const d = draft(a);
     if (a.multiSelect) {
       set(a, { ...d, picked: d.picked.includes(label) ? d.picked.filter((x) => x !== label) : [...d.picked, label] });
+    } else if (a.optional && d.picked[0] === label && !d.typed.trim()) {
+      set(a, EMPTY);
     } else {
       // Picking an option replaces a typed answer.
       set(a, { picked: [label], typed: "" });
     }
   };
-  const ready = q.questions.every((a) => answerOf(a, draft(a)).length > 0);
+  const ready = q.questions.every((a) => a.optional || answerOf(a, draft(a)).length > 0);
   const submit = async () => {
     if (!ready || sending || !sessionId) return;
     setSending(true);
     setError(null);
     const answers: Record<string, string[]> = {};
-    for (const a of q.questions) answers[a.id] = answerOf(a, draft(a));
+    for (const a of q.questions) {
+      const ans = answerOf(a, draft(a));
+      if (ans.length > 0 || !a.optional) answers[a.id] = ans;
+    }
     try {
       await api.sessionAnswer(sessionId, q.requestId, answers);
     } catch (e) {
@@ -87,6 +92,7 @@ export function QuestionCard({ q, sessionId, answerable }: { q: AgentQuestion; s
               {a.header && <span className="question-chip">{a.header}</span>}
               {a.question}
               {a.multiSelect && <span className="muted">（可多选）</span>}
+              {a.optional && <span className="muted">（选填）</span>}
             </div>
             {a.options.length > 0 && (
               <div className="question-options">
@@ -108,7 +114,7 @@ export function QuestionCard({ q, sessionId, answerable }: { q: AgentQuestion; s
               <input
                 className="input question-input"
                 type={a.secret ? "password" : "text"}
-                placeholder={a.options.length ? "或输入其他回答…" : "输入回答…"}
+                placeholder={a.options.length ? "或输入其他回答…" : a.optional ? "选填…" : "输入回答…"}
                 value={d.typed}
                 disabled={sending}
                 onChange={(e) => set(a, { picked: a.multiSelect ? d.picked : [], typed: e.target.value })}

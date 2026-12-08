@@ -73,6 +73,9 @@ pub struct Ask {
     /// The typed answer is a secret: mask it.
     #[serde(default)]
     pub secret: bool,
+    /// Whether this field can be left unanswered (e.g. JSON Schema property not in `required`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub optional: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]

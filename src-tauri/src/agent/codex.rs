@@ -266,7 +266,7 @@ impl CodexParser {
                             .and_then(Value::as_array)
                             .map(|o| o.iter().filter_map(Value::as_str).map(|l| AskOption { label: l.to_string(), description: String::new() }).collect())
                             .unwrap_or_default();
-                        Ask { id: i.to_string(), header: String::new(), question: s(q, "title").to_string(), multi_select: false, other: true, secret: false, options }
+                        Ask { id: i.to_string(), header: String::new(), question: s(q, "title").to_string(), multi_select: false, other: true, secret: false, optional: false, options }
                     })
                     .collect();
                 let built = Item {
@@ -466,6 +466,7 @@ impl CodexParser {
                                     // With no options the answer can only be typed.
                                     other: q.get("isOther").and_then(Value::as_bool).unwrap_or(false) || options.is_empty(),
                                     secret: q.get("isSecret").and_then(Value::as_bool).unwrap_or(false),
+                                    optional: false,
                                     options,
                                 }
                             })

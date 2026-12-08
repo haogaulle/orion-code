@@ -7,7 +7,7 @@ use super::effort::EffortOption;
 use super::item::*;
 use super::models::ModelOption;
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Write};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
@@ -957,11 +957,17 @@ impl AntigravityParser {
         }
         let message = s(p, "message");
         let props = p.pointer("/requestedSchema/properties").and_then(Value::as_object);
+        let required: HashSet<&str> = p
+            .pointer("/requestedSchema/required")
+            .and_then(Value::as_array)
+            .map(|a| a.iter().filter_map(Value::as_str).collect())
+            .unwrap_or_default();
         let mut asks = Vec::new();
         let mut fields = Vec::new();
         if let Some(props) = props {
             for (key, schema) in props {
-                let (ask, field) = schema_to_ask(key, schema, message, props.len() == 1);
+                let optional = !required.contains(key.as_str());
+                let (ask, field) = schema_to_ask(key, schema, message, props.len() == 1, optional);
                 asks.push(ask);
                 fields.push(field);
             }
@@ -975,6 +981,7 @@ impl AntigravityParser {
                 multi_select: false,
                 other: true,
                 secret: false,
+                optional: false,
             });
             fields.push(FieldSchema { key: "answer".into(), kind: "string".into(), label_to_value: HashMap::new() });
         }
@@ -1025,6 +1032,7 @@ impl AntigravityParser {
                         multi_select: false,
                         other: false,
                         secret: false,
+                        optional: false,
                     }],
                     status: "pending".into(),
                     answers: None,
@@ -1379,7 +1387,7 @@ fn extract_prompt_usage(result: &Value, usage_base: Option<u64>, usage_last: Opt
     (0, 0)
 }
 
-fn schema_to_ask(key: &str, schema: &Value, fallback_msg: &str, single_field: bool) -> (Ask, FieldSchema) {
+fn schema_to_ask(key: &str, schema: &Value, fallback_msg: &str, single_field: bool, optional: bool) -> (Ask, FieldSchema) {
     let kind = s(schema, "type").to_string();
     let title = s(schema, "title");
     let desc = s(schema, "description");
@@ -1438,7 +1446,7 @@ fn schema_to_ask(key: &str, schema: &Value, fallback_msg: &str, single_field: bo
         collect_enum(arr, &mut options, &mut label_to_value);
     }
 
-    let other = options.is_empty() || (kind == "string" && schema.get("enum").is_none() && schema.get("oneOf").is_none());
+    let other = options.is_empty() || (kind == "string" && schema.get("enum").is_none() && schema.get("oneOf").is_none() && schema.get("anyOf").is_none());
     let ask = Ask {
         id: key.to_string(),
         header,
@@ -1447,6 +1455,7 @@ fn schema_to_ask(key: &str, schema: &Value, fallback_msg: &str, single_field: bo
         multi_select,
         other,
         secret: false,
+        optional,
     };
     let field = FieldSchema {
         key: key.to_string(),
@@ -1641,5 +1650,30 @@ mod tests {
         a.insert("0".into(), vec!["SQLite".into()]);
         let o = p.answer("52", a);
         assert_eq!(sent(&o)[0]["result"]["outcome"], json!({"outcome": "selected", "optionId": "1"}));
+    }
+
+    #[test]
+    fn elicitation_respects_required_and_optional_fields() {
+        let mut p = AntigravityParser::new(cfg());
+        let o = p.feed(r#"{"jsonrpc":"2.0","id":60,"method":"elicitation/create","params":{"sessionId":"s1","mode":"form","message":"Questions","requestedSchema":{"type":"object","properties":{"q1":{"type":"string","title":"Question 1","oneOf":[{"const":"a","title":"Option A"},{"const":"b","title":"Option B"}]},"q1_other":{"type":"string","title":"Other","description":"Optional free-form answer to: Question 1"},"q2":{"type":"string","title":"Question 2","enum":["x","y"]},"q2_other":{"type":"string","title":"Other","description":"Optional free-form answer to: Question 2"}},"required":["q1","q2"]}}}"#);
+        let q = o.iter().find_map(|x| if let Out::Item(i) = x { i.question.clone() } else { None }).unwrap();
+        let by_id: HashMap<&str, &Ask> = q.questions.iter().map(|a| (a.id.as_str(), a)).collect();
+        assert!(!by_id["q1"].optional);
+        assert!(by_id["q1_other"].optional);
+        assert!(!by_id["q2"].optional);
+        assert!(by_id["q2_other"].optional);
+
+        // Answering only the required fields leaves optional fields out of `content`.
+        let mut a = Answers::new();
+        a.insert("q1".into(), vec!["Option A".into()]);
+        a.insert("q1_other".into(), vec![]);
+        a.insert("q2".into(), vec!["y".into()]);
+        let o = p.answer("60", a);
+        assert_eq!(sent(&o)[0]["result"], json!({"action": "accept", "content": {"q1": "a", "q2": "y"}}));
+
+        // Omitting `required` marks all schema properties as optional per JSON Schema.
+        let o = p.feed(r#"{"jsonrpc":"2.0","id":61,"method":"elicitation/create","params":{"sessionId":"s1","mode":"form","message":"Optional note","requestedSchema":{"type":"object","properties":{"note":{"type":"string","title":"Note"}}}}}"#);
+        let q = o.iter().find_map(|x| if let Out::Item(i) = x { i.question.clone() } else { None }).unwrap();
+        assert!(q.questions[0].optional);
     }
 }

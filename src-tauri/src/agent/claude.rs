@@ -66,6 +66,7 @@ impl ClaudeParser {
                         multi_select: q.get("multiSelect").and_then(Value::as_bool).unwrap_or(false),
                         other: true,
                         secret: false,
+                        optional: false,
                     })
                     .collect::<Vec<_>>()
             })

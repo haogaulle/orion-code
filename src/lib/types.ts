@@ -200,6 +200,8 @@ export interface Ask {
   other: boolean;
   /** The typed answer is secret: mask it. */
   secret: boolean;
+  /** Whether this question can be left blank. */
+  optional?: boolean;
 }
 
 export interface Attachment {
