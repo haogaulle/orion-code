@@ -53,6 +53,11 @@ pub fn settings_update(app: AppHandle, store: S<'_>, mut settings: Settings) -> 
 }
 
 #[tauri::command]
+pub fn window_set_theme(app: AppHandle, theme: String) {
+    crate::apply_window_theme(&app, &theme);
+}
+
+#[tauri::command]
 pub async fn agents_check(app: AppHandle) -> Result<Vec<agent::AgentStatus>> {
     let (c, x, a) = store(&app).read(|d| (d.settings.claude_bin.clone(), d.settings.codex_bin.clone(), d.settings.antigravity_bin.clone()));
     blocking(move || Ok(vec![agent::check(&c, "claude"), agent::check(&x, "codex"), agent::check(&a, "antigravity")])).await

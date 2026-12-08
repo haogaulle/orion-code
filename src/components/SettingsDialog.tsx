@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { AGENT_BIN_KEY, AGENT_EFFORT_KEY, AGENT_FAST_KEY, AGENT_KINDS, AGENT_LABEL, AGENT_MODEL_KEY } from "../lib/agents";
 import { api } from "../lib/api";
 import { run, useStore } from "../lib/store";
@@ -225,12 +225,26 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
     setModels([]);
     api.agentModels(commitAgent).then((l) => setModels(l.models)).catch(() => {});
   }, [commitAgent]);
-  // Live-preview the selected theme in the dialog; revert to the persisted theme on cancel.
+  // Live-preview the selected theme in the dialog (including the native window titlebar); revert on cancel.
+  const previewedRef = useRef(false);
   const draftTheme = s?.theme;
   useEffect(() => {
-    if (draftTheme !== undefined) setThemePref(draftTheme, false);
+    if (draftTheme === undefined) return;
+    const clean = normalizeTheme(draftTheme);
+    if (!previewedRef.current && clean === normalizeTheme(useStore.getState().settings?.theme)) return;
+    previewedRef.current = true;
+    setThemePref(clean, false);
+    api.windowSetTheme(clean).catch(() => {});
   }, [draftTheme]);
-  useEffect(() => () => setThemePref(useStore.getState().settings?.theme ?? "system"), []);
+  useEffect(
+    () => () => {
+      if (!previewedRef.current) return;
+      const persisted = normalizeTheme(useStore.getState().settings?.theme);
+      setThemePref(persisted);
+      api.windowSetTheme(persisted).catch(() => {});
+    },
+    [],
+  );
   if (!s) return null;
 
   const setMotion = (m: Partial<MotionSettings>) => setS({ ...s, motion: { ...s.motion, ...m } });

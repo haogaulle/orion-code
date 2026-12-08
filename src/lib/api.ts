@@ -4,6 +4,7 @@ import type * as T from "./types";
 export const api = {
   snapshot: () => invoke<T.Snapshot>("app_snapshot"),
   settingsUpdate: (settings: T.Settings) => invoke<T.Settings>("settings_update", { settings }),
+  windowSetTheme: (theme: T.ThemePref) => invoke<void>("window_set_theme", { theme }),
   agentsCheck: () => invoke<T.AgentStatus[]>("agents_check"),
   agentModels: (agent: T.AgentKind, refresh = false) => invoke<T.ModelList>("agent_models", { agent, refresh }),
   agentDefaultModel: (agent: T.AgentKind) => invoke<string | null>("agent_default_model", { agent }),
