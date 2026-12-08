@@ -18,6 +18,7 @@ import { useStore } from "./store";
 import type { TermEvent } from "./types";
 import { errMsg, uid } from "./util";
 import { isMac, isWindows, keysOf, SHORTCUT_GROUPS } from "./keys";
+import { getResolvedTheme, subscribeTheme } from "./theme";
 
 export type SplitDir = "row" | "col"; // row: side by side, col: stacked
 export type Direction = "left" | "right" | "up" | "down";
@@ -530,12 +531,10 @@ const LIGHT_ANSI = {
   brightBlack: "#5f667a", brightRed: "#d64545", brightGreen: "#1f9d55", brightYellow: "#b7791f", brightBlue: "#3b6cf0", brightMagenta: "#8250df", brightCyan: "#1592b3", brightWhite: "#c4c9d4",
 };
 
-const lightQuery = window.matchMedia("(prefers-color-scheme: light)");
-
 function theme(): ITheme {
   const cs = getComputedStyle(document.documentElement);
   const v = (n: string) => cs.getPropertyValue(n).trim();
-  const light = lightQuery.matches;
+  const light = getResolvedTheme() === "light";
   return {
     background: v("--bg") || (light ? "#ffffff" : "#0f1117"),
     foreground: v("--fg") || (light ? "#1f2330" : "#d8dcea"),
@@ -548,7 +547,7 @@ function theme(): ITheme {
   };
 }
 
-lightQuery.addEventListener("change", () => {
+subscribeTheme(() => {
   const t = theme();
   for (const p of rt.values()) p.term.options.theme = t;
 });

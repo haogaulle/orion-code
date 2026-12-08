@@ -133,7 +133,11 @@ export interface Settings {
   terminalFontSize: number;
   /** Layout of repo / worktree / workspace views: "chat" (default; AI sessions with a right side panel) or "tabs" (top tabs). */
   layout: "tabs" | "chat";
+  /** Color theme preference: "system" (follow OS), "light", or "dark". */
+  theme: ThemePref;
 }
+
+export type ThemePref = "system" | "light" | "dark";
 
 export interface MotionSettings {
   /** Master switch for AI-session animations. */

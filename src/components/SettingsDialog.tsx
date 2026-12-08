@@ -2,7 +2,8 @@ import { useEffect, useMemo, useState } from "react";
 import { AGENT_BIN_KEY, AGENT_EFFORT_KEY, AGENT_FAST_KEY, AGENT_KINDS, AGENT_LABEL, AGENT_MODEL_KEY } from "../lib/agents";
 import { api } from "../lib/api";
 import { run, useStore } from "../lib/store";
-import type { AgentKind, AgentStatus, ModelOption, MotionSettings, Opener, Settings } from "../lib/types";
+import { normalizeTheme, setThemePref } from "../lib/theme";
+import type { AgentKind, AgentStatus, ModelOption, MotionSettings, Opener, Settings, ThemePref } from "../lib/types";
 import { commitAgentOf } from "./CommitDialog";
 import { defaultEffortOf, effortName, useEffortList } from "../lib/effort";
 import { uid } from "../lib/util";
@@ -119,6 +120,12 @@ const MOTION_OPTIONS: [key: "shimmer" | "finale", label: string, desc: string][]
   ["finale", "完成仪式", "token 数滚动，本轮结束时显示摘要并撒彩纸"],
 ];
 
+const THEME_OPTIONS: [key: ThemePref, label: string, desc: string][] = [
+  ["system", "跟随系统", "自动匹配系统深浅外观"],
+  ["light", "浅色", "明亮清爽的日间配色"],
+  ["dark", "深色", "低眩光的暗夜配色"],
+];
+
 const LAYOUT_OPTIONS: [key: Settings["layout"], label: string, desc: string][] = [
   ["chat", "会话优先（默认）", "AI 会话为主要工作区，文件、分支、改动、终端位于可收起的右侧边栏"],
   ["tabs", "标签页", "AI 会话、文件、分支与历史、改动、终端并列为顶部标签"],
@@ -218,6 +225,12 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
     setModels([]);
     api.agentModels(commitAgent).then((l) => setModels(l.models)).catch(() => {});
   }, [commitAgent]);
+  // Live-preview the selected theme in the dialog; revert to the persisted theme on cancel.
+  const draftTheme = s?.theme;
+  useEffect(() => {
+    if (draftTheme !== undefined) setThemePref(draftTheme, false);
+  }, [draftTheme]);
+  useEffect(() => () => setThemePref(useStore.getState().settings?.theme ?? "system"), []);
   if (!s) return null;
 
   const setMotion = (m: Partial<MotionSettings>) => setS({ ...s, motion: { ...s.motion, ...m } });
@@ -225,8 +238,9 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
 
   const save = async () => {
     const prompt = (s.commitPrompt ?? "").trim();
-    const clean = {
+    const clean: Settings = {
       ...s,
+      theme: normalizeTheme(s.theme),
       skillDirs: (s.skillDirs ?? []).map((d) => d.trim()).filter(Boolean),
       commitModel: (s.commitModel ?? "").trim(),
       claudeModel: (s.claudeModel ?? "").trim(),
@@ -263,6 +277,26 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
           <div className="field-label">克隆仓库默认位置</div>
           <input className="input" value={s.cloneRoot} onChange={(e) => setS({ ...s, cloneRoot: e.target.value })} />
         </div>
+      </div>
+
+      <h4 className="section-title">外观主题</h4>
+      <div className="theme-options">
+        {THEME_OPTIONS.map(([key, label, desc]) => {
+          const active = normalizeTheme(s.theme) === key;
+          return (
+            <label key={key} className={`theme-option ${active ? "on" : ""}`}>
+              <input type="radio" name="theme" checked={active} onChange={() => setS({ ...s, theme: key })} />
+              <span className={`theme-sketch ts-${key}`} aria-hidden>
+                <i />
+                <i />
+              </span>
+              <span>
+                {label}
+                <span className="hint">{desc}</span>
+              </span>
+            </label>
+          );
+        })}
       </div>
 
       <h4 className="section-title">工作面板布局</h4>

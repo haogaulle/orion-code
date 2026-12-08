@@ -1,7 +1,8 @@
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useState } from "react";
 import { Icon } from "./Icon";
 import { Modal } from "./Modal";
 import { useStore } from "../lib/store";
+import { useResolvedTheme } from "../lib/theme";
 import { errMsg } from "../lib/util";
 
 type Mermaid = typeof import("mermaid").default;
@@ -42,19 +43,12 @@ function renderDiagram(code: string, dark: boolean): Promise<{ svg: string } | {
   return job;
 }
 
-const darkQuery = window.matchMedia("(prefers-color-scheme: dark)");
-const subscribeDark = (cb: () => void) => {
-  darkQuery.addEventListener("change", cb);
-  return () => darkQuery.removeEventListener("change", cb);
-};
-const useDark = () => useSyncExternalStore(subscribeDark, () => darkQuery.matches);
-
 /**
  * A ```mermaid fence shown as a diagram, with a switch to its source.
  * `complete` is false while the fence is still streaming in: show the source until it closes.
  */
 export function MermaidBlock({ code, complete }: { code: string; complete: boolean }) {
-  const dark = useDark();
+  const dark = useResolvedTheme() === "dark";
   const [showSource, setShowSource] = useState(false);
   const [zoom, setZoom] = useState(false);
   const [state, setState] = useState<{ svg: string } | { error: string } | null>(null);

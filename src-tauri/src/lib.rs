@@ -14,6 +14,19 @@ mod worktrees;
 use std::sync::Arc;
 use tauri::Manager;
 
+/// Apply the user's color theme preference ("system" | "light" | "dark") to the native app and main window.
+pub fn apply_window_theme(app: &tauri::AppHandle, theme: &str) {
+    let t = match store::normalize_theme(theme) {
+        "dark" => Some(tauri::Theme::Dark),
+        "light" => Some(tauri::Theme::Light),
+        _ => None,
+    };
+    app.set_theme(t);
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.set_theme(t);
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -25,6 +38,8 @@ pub fn run() {
             });
             let dir = app.path().app_data_dir()?;
             let store = store::Store::load(dir)?;
+            let theme = store.read(|d| d.settings.theme.clone());
+            apply_window_theme(app.handle(), &theme);
             app.manage(store);
             app.manage(Arc::new(agent::Agents::default()));
             app.manage(Arc::new(terminal::Terminals::default()));

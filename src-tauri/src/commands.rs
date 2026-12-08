@@ -42,11 +42,14 @@ pub async fn app_snapshot(app: AppHandle) -> Result<Snapshot> {
 }
 
 #[tauri::command]
-pub fn settings_update(store: S<'_>, settings: Settings) -> Result<Settings> {
-    store.write(|d| {
+pub fn settings_update(app: AppHandle, store: S<'_>, mut settings: Settings) -> Result<Settings> {
+    settings.theme = crate::store::normalize_theme(&settings.theme).into();
+    let saved = store.write(|d| {
         d.settings = settings;
         Ok(d.settings.clone())
-    })
+    })?;
+    crate::apply_window_theme(&app, &saved.theme);
+    Ok(saved)
 }
 
 #[tauri::command]

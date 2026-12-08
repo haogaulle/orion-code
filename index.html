@@ -4,6 +4,17 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Orion Code</title>
+    <script>
+      (function () {
+        var t = null;
+        try {
+          t = localStorage.getItem("orion.theme");
+        } catch (e) {}
+        var r = t === "dark" || t === "light" ? t : window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+        document.documentElement.dataset.theme = r;
+        document.documentElement.style.colorScheme = r;
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>

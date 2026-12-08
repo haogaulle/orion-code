@@ -204,6 +204,8 @@ pub struct Settings {
     /// Layout of repo / worktree / workspace views: "chat" (the default: AI sessions fill the view;
     /// files, branches, changes and terminal sit in a right side panel) or "tabs" (top tabs).
     pub layout: String,
+    /// Color theme preference: "system" (follow OS), "light", or "dark".
+    pub theme: String,
 }
 
 impl Settings {
@@ -284,7 +286,17 @@ impl Default for Settings {
             terminal_font_family: String::new(),
             terminal_font_size: 0,
             layout: "chat".into(),
+            theme: "system".into(),
         }
+    }
+}
+
+/// Clamp a theme string to one of the supported values.
+pub fn normalize_theme(s: &str) -> &'static str {
+    match s {
+        "dark" => "dark",
+        "light" => "light",
+        _ => "system",
     }
 }
 
@@ -429,4 +441,34 @@ impl Store {
 pub fn ensure_dir(p: &Path) -> Result<()> {
     fs::create_dir_all(p)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalize_theme_clamps_values() {
+        assert_eq!(normalize_theme("dark"), "dark");
+        assert_eq!(normalize_theme("light"), "light");
+        assert_eq!(normalize_theme("system"), "system");
+        assert_eq!(normalize_theme(""), "system");
+        assert_eq!(normalize_theme("sepia"), "system");
+    }
+
+    #[test]
+    fn settings_without_theme_defaults_to_system() {
+        let s: Settings = serde_json::from_str(r#"{"layout":"tabs"}"#).unwrap();
+        assert_eq!(s.theme, "system");
+        assert_eq!(s.layout, "tabs");
+    }
+
+    #[test]
+    fn settings_theme_roundtrip() {
+        let mut s = Settings::default();
+        s.theme = "dark".into();
+        let json = serde_json::to_string(&s).unwrap();
+        let back: Settings = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.theme, "dark");
+    }
 }

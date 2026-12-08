@@ -1,7 +1,8 @@
 import { create } from "zustand";
 import { listen } from "@tauri-apps/api/event";
 import { api } from "./api";
-import type { ChatItem, Repo, Scope, SessionMeta, Settings, Workspace, WorktreeEntry } from "./types";
+import type { ChatItem, Repo, Scope, SessionMeta, Settings, ThemePref, Workspace, WorktreeEntry } from "./types";
+import { normalizeTheme, setThemePref } from "./theme";
 import { errMsg, normPath, samePath, uid } from "./util";
 
 export type Selection = Scope | null;
@@ -45,6 +46,8 @@ interface State {
   dismissToast: (id: string) => void;
   bumpGit: () => void;
   setSettings: (s: Settings) => void;
+  /** Switch and persist the color theme preference ("system" | "light" | "dark"). */
+  setTheme: (theme: ThemePref) => Promise<void>;
   /** Reload the worktree lists of all repos, or of one. */
   loadWorktrees: (repoId?: string) => Promise<void>;
 }
@@ -135,6 +138,7 @@ export const useStore = create<State>((set, get) => ({
   refresh: async () => {
     try {
       const snap = await api.snapshot();
+      setThemePref(snap.settings.theme);
       set({ repos: snap.repos, workspaces: snap.workspaces, sessions: snap.sessions, settings: snap.settings });
     } catch (e) {
       get().toast(errMsg(e), "error");
@@ -193,7 +197,27 @@ export const useStore = create<State>((set, get) => ({
   },
   dismissToast: (id) => set({ toasts: get().toasts.filter((t) => t.id !== id) }),
   bumpGit: () => set({ gitTick: get().gitTick + 1 }),
-  setSettings: (s) => set({ settings: s }),
+  setSettings: (s) => {
+    setThemePref(s.theme);
+    set({ settings: s });
+  },
+  setTheme: async (theme) => {
+    const clean = normalizeTheme(theme);
+    const prev = get().settings;
+    setThemePref(clean);
+    if (!prev) return;
+    const next: Settings = { ...prev, theme: clean };
+    set({ settings: next });
+    try {
+      const saved = await api.settingsUpdate(next);
+      set({ settings: saved });
+      setThemePref(saved.theme);
+    } catch (e) {
+      set({ settings: prev });
+      setThemePref(prev.theme);
+      get().toast(errMsg(e), "error");
+    }
+  },
   loadWorktrees: async (repoId) => {
     const targets = get().repos.filter((r) => !repoId || r.id === repoId);
     const lists = await Promise.all(targets.map((r) => api.worktreeList(r.path).catch(() => [] as WorktreeEntry[])));

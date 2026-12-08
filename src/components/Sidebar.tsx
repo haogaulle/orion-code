@@ -2,8 +2,8 @@ import { Fragment, useEffect, useState, type MouseEvent } from "react";
 import { api } from "../lib/api";
 import { linkedWorktrees, pinKey, run, scopeKey, sortPinned, unreadIn, useStore } from "../lib/store";
 import { isMac, paneCount, paneLive, scopePanes, useTerms } from "../lib/terminal";
-import type { Scope } from "../lib/types";
-import type { Repo, WorktreeEntry } from "../lib/types";
+import { useResolvedTheme, useThemePref } from "../lib/theme";
+import type { Repo, Scope, ThemePref, WorktreeEntry } from "../lib/types";
 import { baseName, samePath } from "../lib/util";
 import { MenuItem, openMenu } from "./ContextMenu";
 import { confirmOk } from "./Dialogs";
@@ -130,6 +130,35 @@ function useCollapsed(): [boolean, () => void] {
   return [collapsed, toggle];
 }
 
+const THEME_LABELS: Record<ThemePref, string> = { system: "跟随系统", light: "浅色", dark: "深色" };
+
+/** Quick dark/light toggle in the sidebar footer; right-click picks 跟随系统 / 浅色 / 深色. */
+function ThemeToggleButton({ size = 15, className = "icon-btn side-theme" }: { size?: number; className?: string }) {
+  const pref = useThemePref();
+  const resolved = useResolvedTheme();
+  const setTheme = useStore((s) => s.setTheme);
+  const next: ThemePref = resolved === "dark" ? "light" : "dark";
+  const currentDesc = pref === "system" ? `跟随系统（当前${resolved === "dark" ? "深色" : "浅色"}）` : THEME_LABELS[pref];
+  const title = `外观主题：${currentDesc}\n单击切换为${THEME_LABELS[next]}模式，右键选择主题模式`;
+  const onMenu = (e: MouseEvent) =>
+    openMenu(e, [
+      { label: `${pref === "system" ? "✓ " : "\u2003"}跟随系统`, onClick: () => setTheme("system") },
+      { label: `${pref === "light" ? "✓ " : "\u2003"}浅色模式`, onClick: () => setTheme("light") },
+      { label: `${pref === "dark" ? "✓ " : "\u2003"}深色模式`, onClick: () => setTheme("dark") },
+    ]);
+  return (
+    <button
+      className={className}
+      title={title}
+      aria-label={`切换为${THEME_LABELS[next]}模式`}
+      onClick={() => setTheme(next)}
+      onContextMenu={onMenu}
+    >
+      <Icon name={resolved === "dark" ? "sun" : "moon"} size={size} />
+    </button>
+  );
+}
+
 export function Sidebar() {
   const { repos, workspaces, sessions, selection, select, pinned, togglePin } = useStore();
   const [dialog, setDialog] = useState<"import" | "workspace" | "settings" | null>(null);
@@ -197,6 +226,7 @@ export function Sidebar() {
           <Icon name="sidebar" size={16} />
         </button>
         <div className="grow" />
+        <ThemeToggleButton size={16} className="icon-btn" />
         <button className="icon-btn" title="设置" onClick={() => setDialog("settings")}>
           <Icon name="settings" size={16} />
         </button>
@@ -303,6 +333,7 @@ export function Sidebar() {
 
       <div className="side-foot">
         <button className="btn ghost" onClick={() => setDialog("settings")}><Icon name="settings" size={15} /> 设置</button>
+        <ThemeToggleButton />
       </div>
 
       {dialogs}
