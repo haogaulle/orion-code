@@ -6,7 +6,7 @@ use crate::{files, open, repos, terminal, workspace, worktrees};
 use serde::Serialize;
 use std::path::PathBuf;
 use std::sync::Arc;
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 type S<'a> = State<'a, Store>;
 
@@ -276,24 +276,37 @@ pub struct RepoChanges {
     error: Option<String>,
     /// A merge / rebase / cherry-pick / revert in progress.
     op: Option<git::op::RepoOp>,
+    /// True when this working tree comes from a session's attached `extra_scopes`.
+    extra: bool,
 }
 
-/// Working-tree changes for every repo/worktree within a scope.
+/// Working-tree changes for every repo/worktree within a scope (and, when `session_id`
+/// is given, any extra working directories attached to that session).
 #[tauri::command]
-pub async fn scope_changes(app: AppHandle, scope: Scope) -> Result<Vec<RepoChanges>> {
-    let targets = agent::scope_targets(&store(&app), &scope);
+pub async fn scope_changes(app: AppHandle, scope: Scope, session_id: Option<String>) -> Result<Vec<RepoChanges>> {
+    let st = store(&app);
+    let targets: Vec<agent::SessionTarget> = match session_id
+        .as_deref()
+        .and_then(|sid| st.read(|d| d.sessions.iter().find(|s| s.id == sid).cloned()))
+    {
+        Some(meta) => agent::session_targets(&st, &meta),
+        None => agent::scope_targets(&st, &scope)
+            .into_iter()
+            .map(|(name, path)| agent::SessionTarget { name, path, extra: false })
+            .collect(),
+    };
     blocking(move || {
         let handles: Vec<_> = targets
             .into_iter()
-            .map(|(name, path)| {
+            .map(|t| {
                 std::thread::spawn(move || {
-                    let p = PathBuf::from(&path);
+                    let p = PathBuf::from(&t.path);
                     let (files, error) = match git::status::status(&p) {
                         Ok(f) => (f, None),
                         Err(e) => (vec![], Some(e.to_string())),
                     };
                     let op = git::op::detect(&p).ok().flatten();
-                    RepoChanges { branch: git::current_branch(&p), name, path, files, error, op }
+                    RepoChanges { branch: git::current_branch(&p), name: t.name, path: t.path, files, error, op, extra: t.extra }
                 })
             })
             .collect();
@@ -367,6 +380,13 @@ pub fn session_delete(store: S<'_>, agents: State<'_, Arc<Agents>>, id: String) 
 #[tauri::command]
 pub fn session_patch(store: S<'_>, id: String, title: Option<String>, model: Option<String>, effort: Option<String>, fast: Option<bool>, access: Option<String>) -> Result<SessionMeta> {
     agent::patch(&store, &id, title, model, effort, fast, access)
+}
+
+#[tauri::command]
+pub fn session_add_extra_scopes(app: AppHandle, store: S<'_>, agents: State<'_, Arc<Agents>>, id: String, scopes: Vec<Scope>) -> Result<SessionMeta> {
+    let meta = agent::add_extra_scopes(&store, &agents, &id, scopes)?;
+    let _ = app.emit("session-meta", &meta);
+    Ok(meta)
 }
 
 #[tauri::command]

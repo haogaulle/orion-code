@@ -144,7 +144,8 @@ fn delete_worktree(store: &Store, item: &WorkspaceItem, delete_branch: bool) -> 
     if delete_branch && item.created_branch {
         let _ = git::git(rp, &["branch", "-D", &item.branch]);
     }
-    store.drop_sessions(|s| matches!(s, crate::store::Scope::Worktree(p) if crate::worktrees::same_path(&item.path, p)))
+    store.drop_sessions(|s| matches!(s, crate::store::Scope::Worktree(p) if crate::worktrees::same_path(&item.path, p)))?;
+    store.prune_extra_scopes(|s| matches!(s, crate::store::Scope::Worktree(p) if crate::worktrees::same_path(&item.path, p)))
 }
 
 /// Files in the workspace folder that tell editors and agents where its members are.
@@ -342,7 +343,8 @@ pub fn delete(store: &Store, ws_id: &str, delete_worktrees: bool) -> Result<()> 
         Ok(())
     })?;
     let ws_id = ws_id.to_string();
-    store.drop_sessions(|s| *s == crate::store::Scope::Workspace(ws_id.clone()))
+    store.drop_sessions(|s| *s == crate::store::Scope::Workspace(ws_id.clone()))?;
+    store.prune_extra_scopes(|s| *s == crate::store::Scope::Workspace(ws_id.clone()))
 }
 
 /// Refresh the recorded branch of each member (it may have been switched).

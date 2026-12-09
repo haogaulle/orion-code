@@ -274,6 +274,11 @@ export function SessionsView({ scope }: { scope: Scope }) {
               </div>
               <div className="session-sub">
                 <span className={`agent-tag ${s.agent}`}>{AGENT_SHORT[s.agent] ?? s.agent}</span>
+                {(s.extraScopes?.length ?? 0) > 0 && (
+                  <span className="session-extra" title={`已附加 ${s.extraScopes!.length} 个工作目录`}>
+                    +{s.extraScopes!.length} 目录
+                  </span>
+                )}
                 {s.files.length > 0 && <span>{s.files.length} 个文件</span>}
                 <span className="grow" />
                 <span>{timeAgo(s.updatedAt)}</span>

@@ -80,7 +80,16 @@ Orion Code 结合**结构化事件解析**与 **Git 状态快照**双通道机�
    - Claude Code：`Edit` / `Write` / `MultiEdit` / `NotebookEdit`
    - Codex：`file_change`
    - Antigravity ACP：`tool_call_update`（提取 `diff` / `locations`）
-2. **Git 状态指纹快照**：每轮对话前后对作用域内所有工作树执行 `git status` 指纹快照（记录状态 + `mtime` + 文件大小），从而把 Agent 通过 Shell 命令（如 `sed`、`printf >>`、代码生成脚本等）修改的文件也准确归入当前会话。
+2. **Git 状态指纹快照**：每轮对话前后对作用域内所有工作树（含会话附加的工作目录）执行 `git status` 指纹快照（记录状态 + `mtime` + 文件大小），从而把 Agent 通过 Shell 命令（如 `sed`、`printf >>`、代码生成脚本等）修改的文件也准确归入当前会话。
+
+---
+
+## 会话附加工作目录机制
+
+- 任意会话均可追加已有的仓库、工作树或工作区作为附加工作目录（保存在 `SessionMeta.extraScopes`，一旦添加不可移除，不向磁盘目录写入任何配置文件）。
+- 每轮对话自动展开并去重附加目录：
+  - 权限与沙箱层复用工作区多目录通路（Claude Code `--add-dir` + `CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD=1`、Codex `writableRoots`、Antigravity `--add-dir` / ACP `additionalDirectories` 及编辑权限放行）；
+  - 在发给 CLI 的提示词末尾附加 `<additional_working_directories>` 块，列出附加目录名称、当前分支与绝对路径（不在用户聊天气泡中展示）。
 
 ---
 

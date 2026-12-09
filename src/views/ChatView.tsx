@@ -15,6 +15,7 @@ import { ChatItemView } from "../components/ChatItemView";
 import { promptDialog } from "../components/Dialogs";
 import { Loading } from "../components/Loading";
 import { Icon } from "../components/Icon";
+import { AddExtraDirsDialog, ExtraDirsBar } from "../components/ExtraDirsDialog";
 import { Picker, type PickerOption } from "../components/Picker";
 import { defaultEffortOf, defaultFastOf, effortName, useEffortList } from "../lib/effort";
 import { Elapsed, liveStatus, Odometer, turnStart, turnSummaries, useMotion } from "../components/ChatMotion";
@@ -419,6 +420,8 @@ export function ChatView({ session }: { session: SessionMeta }) {
     .filter(Boolean)
     .join("\n");
 
+  const [addingDirs, setAddingDirs] = useState(false);
+
   return (
     <div className="chat">
       <div className="chat-head">
@@ -433,7 +436,28 @@ export function ChatView({ session }: { session: SessionMeta }) {
         >
           {session.title}
         </span>
+        <div className="grow" />
+        <button
+          type="button"
+          className="btn sm ghost chat-add-dir"
+          disabled={running}
+          title={running ? "会话运行中，完成后可添加工作目录" : "添加已有仓库、工作树或工作区作为本会话的工作目录（添加后不可移除）"}
+          onClick={() => setAddingDirs(true)}
+        >
+          <Icon name="folder" size={13} /> 添加工作目录
+        </button>
       </div>
+      <ExtraDirsBar scopes={session.extraScopes ?? []} />
+      {addingDirs && (
+        <AddExtraDirsDialog
+          session={session}
+          onClose={() => setAddingDirs(false)}
+          onAdded={() => {
+            skillCache.delete(session.id);
+            setSkills(null);
+          }}
+        />
+      )}
 
       <div
         className="chat-scroll"

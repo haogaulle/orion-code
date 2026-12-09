@@ -146,6 +146,10 @@ pub struct SessionMeta {
     /// The running turn waits for the user to answer a question the agent asked.
     #[serde(default)]
     pub waiting: bool,
+    /// Additional existing repos / worktrees / workspaces attached to this session
+    /// as working directories (append-only; once added they stay for the session).
+    #[serde(default)]
+    pub extra_scopes: Vec<Scope>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -427,6 +431,20 @@ impl Store {
         })
     }
 
+    /// Remove matching entries from every session's `extra_scopes` without deleting the sessions.
+    pub fn prune_extra_scopes(&self, matches: impl Fn(&Scope) -> bool) -> Result<()> {
+        let has_any = self.read(|d| d.sessions.iter().any(|s| s.extra_scopes.iter().any(&matches)));
+        if !has_any {
+            return Ok(());
+        }
+        self.write(|d| {
+            for s in &mut d.sessions {
+                s.extra_scopes.retain(|es| !matches(es));
+            }
+            Ok(())
+        })
+    }
+
     pub fn delete_transcript(&self, session_id: &str) {
         let _ = fs::remove_file(self.transcript_path(session_id));
         let _ = fs::remove_dir_all(self.attachments_dir(session_id));
@@ -470,5 +488,32 @@ mod tests {
         let json = serde_json::to_string(&s).unwrap();
         let back: Settings = serde_json::from_str(&json).unwrap();
         assert_eq!(back.theme, "dark");
+    }
+
+    #[test]
+    fn session_extra_scopes_default_and_roundtrip() {
+        let legacy = r#"{
+            "id": "s1",
+            "title": "t",
+            "agent": "claude",
+            "scope": { "kind": "repo", "id": "r1" },
+            "cwd": "/r1",
+            "access": "edit",
+            "createdAt": 1,
+            "updatedAt": 2,
+            "status": "idle"
+        }"#;
+        let mut meta: SessionMeta = serde_json::from_str(legacy).unwrap();
+        assert!(meta.extra_scopes.is_empty());
+
+        meta.extra_scopes = vec![
+            Scope::Repo("r2".into()),
+            Scope::Worktree("/r2-wt".into()),
+            Scope::Workspace("w1".into()),
+        ];
+        let json = serde_json::to_string(&meta).unwrap();
+        assert!(json.contains("\"extraScopes\""));
+        let back: SessionMeta = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.extra_scopes, meta.extra_scopes);
     }
 }

@@ -195,6 +195,11 @@ pub(crate) fn retarget_sessions(store: &Store, from: &str, to: &str) -> Result<(
                 s.scope = Scope::Worktree(to.to_string());
                 s.cwd = to.to_string();
             }
+            for es in &mut s.extra_scopes {
+                if matches!(es, Scope::Worktree(p) if same_path(p, from)) {
+                    *es = Scope::Worktree(to.to_string());
+                }
+            }
         }
         Ok(())
     })
@@ -235,6 +240,7 @@ pub fn run(store: &Store, repo_path: &str, action: WorktreeAction) -> Result<Act
             }
             workspace::member_gone(store, &e.info.path)?;
             store.drop_sessions(|s| matches!(s, Scope::Worktree(p) if same_path(p, &e.info.path)))?;
+            store.prune_extra_scopes(|s| matches!(s, Scope::Worktree(p) if same_path(p, &e.info.path)))?;
             let mut msg = "工作树已删除".to_string();
             if let (true, Some(b)) = (delete_branch, &e.info.branch) {
                 match git::git(&rp, &["branch", if force { "-D" } else { "-d" }, b]) {
@@ -526,6 +532,65 @@ mod tests {
         let empty = root.join("empty");
         std::fs::create_dir_all(&empty).unwrap();
         add(&store, &repo.path, spec(p(&empty))).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn extra_scopes_follow_moves_and_prune_on_removal() {
+        let (root, store, repo) = setup();
+        let repo2_dir = root.join("lib");
+        std::fs::create_dir_all(&repo2_dir).unwrap();
+        sh(&repo2_dir, &["init", "-q", "-b", "main"]);
+        sh(&repo2_dir, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "init"]);
+        let repo2 = Repo { id: new_id(), name: "lib".into(), path: p(&repo2_dir), origin_url: None, added_at: now_ms(), run_configs: vec![] };
+        store
+            .write(|d| {
+                d.repos.push(repo2.clone());
+                Ok(())
+            })
+            .unwrap();
+        let wt = add(&store, &repo2.path, AddWorktree { path: p(&root.join("lib-wt")), branch: "wt".into(), create_branch: true, base: None }).unwrap();
+        let ws = workspace::create(
+            &store,
+            workspace::CreateWorkspace {
+                name: "ws".into(),
+                items: vec![workspace::ItemSpec { repo_id: repo2.id.clone(), branch: String::new(), create_branch: false, base: None, existing: Some(repo2.path.clone()), path: None }],
+            },
+        )
+        .unwrap();
+
+        let agents = crate::agent::Agents::default();
+        let host = crate::agent::create(
+            &store,
+            crate::agent::CreateSession { scope: Scope::Repo(repo.id.clone()), agent: "claude".into(), title: None, model: None, effort: None, fast: None, access: None },
+        )
+        .unwrap();
+        crate::agent::add_extra_scopes(
+            &store,
+            &agents,
+            &host.id,
+            vec![Scope::Worktree(wt.clone()), Scope::Workspace(ws.id.clone()), Scope::Repo(repo2.id.clone())],
+        )
+        .unwrap();
+        let extras_of = |id: &str| store.read(|d| d.sessions.iter().find(|s| s.id == id).map(|s| s.extra_scopes.clone()));
+
+        // Moving the worktree retargets the extra_scopes entry.
+        let moved = p(&root.join("lib-wt-moved"));
+        run(&store, &repo2.path, WorktreeAction::Move { path: wt.clone(), new_path: moved.clone() }).unwrap();
+        assert_eq!(extras_of(&host.id), Some(vec![Scope::Worktree(moved.clone()), Scope::Workspace(ws.id.clone()), Scope::Repo(repo2.id.clone())]));
+
+        // Removing the worktree prunes it from host's extra_scopes without deleting host.
+        run(&store, &repo2.path, WorktreeAction::Remove { path: moved, force: true, delete_branch: false }).unwrap();
+        assert_eq!(extras_of(&host.id), Some(vec![Scope::Workspace(ws.id.clone()), Scope::Repo(repo2.id.clone())]));
+
+        // Deleting the workspace prunes it from host's extra_scopes.
+        workspace::delete(&store, &ws.id, false).unwrap();
+        assert_eq!(extras_of(&host.id), Some(vec![Scope::Repo(repo2.id.clone())]));
+
+        // Removing repo2 prunes it from host's extra_scopes without blocking removal.
+        crate::repos::remove(&store, &repo2.id).unwrap();
+        assert_eq!(extras_of(&host.id), Some(vec![]));
+
         let _ = std::fs::remove_dir_all(&root);
     }
 }

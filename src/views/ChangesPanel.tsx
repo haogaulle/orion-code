@@ -14,7 +14,7 @@ import { conflictMenu, conflictTitle, OpBar } from "../components/OpBar";
 /** Conflicted files first, the rest in git's order. */
 export const conflictsFirst = (files: ChangedFile[]) => [...files.filter((f) => f.status === "conflicted"), ...files.filter((f) => f.status !== "conflicted")];
 
-export function useScopeChanges(scope: Scope, pollWhile = false) {
+export function useScopeChanges(scope: Scope, pollWhile = false, sessionId?: string, extraKey = "") {
   const gitTick = useStore((s) => s.gitTick);
   const [changes, setChanges] = useState<RepoChanges[] | null>(null);
   const [loading, setLoading] = useState(false);
@@ -23,11 +23,11 @@ export function useScopeChanges(scope: Scope, pollWhile = false) {
     const id = ++seq.current;
     setLoading(true);
     api
-      .scopeChanges(scope)
+      .scopeChanges(scope, sessionId)
       .then((c) => id === seq.current && setChanges(c))
       .catch(() => id === seq.current && setChanges([]))
       .finally(() => id === seq.current && setLoading(false));
-  }, [scope.kind, scope.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [scope.kind, scope.id, sessionId, extraKey]); // eslint-disable-line react-hooks/exhaustive-deps
   // A different scope's list must not be shown while the new one loads.
   useEffect(() => setChanges(null), [scope.kind, scope.id]);
   useEffect(load, [load, gitTick]);
@@ -93,7 +93,8 @@ export function FileRow({ f, repoPath, onChanged, dim, op }: { f: ChangedFile; r
 export function ChangesPanel({ scope, session }: { scope: Scope; session?: SessionMeta }) {
   const [tab, setTab] = useState<"session" | "all">("session");
   const running = session?.status === "running";
-  const { changes, loading, reload } = useScopeChanges(scope, running);
+  const extraKey = (session?.extraScopes ?? []).map((s) => `${s.kind}:${s.id}`).join("|");
+  const { changes, loading, reload } = useScopeChanges(scope, running, session?.id, extraKey);
 
   useEffect(() => {
     reload();
@@ -140,8 +141,11 @@ export function ChangesPanel({ scope, session }: { scope: Scope; session?: Sessi
             {session && sessionCount === 0 && <div className="empty">该会话还没有修改文件</div>}
             {changes.filter((r) => r.op && !sessionGroups.some((g) => g.repo.path === r.path)).map((repo) => (
               <div key={repo.path} className="repo-group">
-                {(changes.length > 1 || scope.kind === "workspace") && (
-                  <div className="repo-group-head"><Icon name="repo" size={12} /> {repo.name} <span className="muted">{repo.branch}</span></div>
+                {(changes.length > 1 || scope.kind === "workspace" || repo.extra) && (
+                  <div className="repo-group-head">
+                    <Icon name="repo" size={12} /> {repo.name} <span className="muted">{repo.branch}</span>
+                    {repo.extra && <span className="badge">附加</span>}
+                  </div>
                 )}
                 <OpBar repoPath={repo.path} op={repo.op!} files={repo.files} after={after} session={session} />
                 {repo.files.filter((f) => f.status === "conflicted").map((f) => <FileRow key={f.path} f={f} repoPath={repo.path} onChanged={after} op={repo.op} />)}
@@ -149,8 +153,11 @@ export function ChangesPanel({ scope, session }: { scope: Scope; session?: Sessi
             ))}
             {sessionGroups.map(({ repo, files }) => (
               <div key={repo.path} className="repo-group">
-                {(changes.length > 1 || scope.kind === "workspace") && (
-                  <div className="repo-group-head"><Icon name="repo" size={12} /> {repo.name} <span className="muted">{repo.branch}</span></div>
+                {(changes.length > 1 || scope.kind === "workspace" || repo.extra) && (
+                  <div className="repo-group-head">
+                    <Icon name="repo" size={12} /> {repo.name} <span className="muted">{repo.branch}</span>
+                    {repo.extra && <span className="badge">附加</span>}
+                  </div>
                 )}
                 {repo.op && <OpBar repoPath={repo.path} op={repo.op} files={repo.files} after={after} session={session} />}
                 {files.map(({ f, live }) => <FileRow key={f.path} f={f} repoPath={repo.path} onChanged={after} dim={!live} op={repo.op} />)}
@@ -171,6 +178,7 @@ export function ChangesPanel({ scope, session }: { scope: Scope; session?: Sessi
               <div key={repo.path} className="repo-group">
                 <div className="repo-group-head">
                   <Icon name="repo" size={12} /> {repo.name} <span className="muted">{repo.branch}</span>
+                  {repo.extra && <span className="badge">附加</span>}
                   <div className="grow" />
                   {repo.files.length > 0 && !repo.op && (
                     <button className="btn xs" onClick={() => commitRepo(repo, after)}>提交</button>

@@ -249,6 +249,7 @@ pub fn run() {
             commands::session_answer,
             commands::session_delete,
             commands::session_patch,
+            commands::session_add_extra_scopes,
             commands::agent_default_model,
             commands::agent_efforts,
             commands::agent_models,

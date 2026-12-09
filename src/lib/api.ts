@@ -54,7 +54,7 @@ export const api = {
   gitFileDiff: (path: string, file: string) => invoke<string>("git_file_diff", { path, file }),
   gitAction: (path: string, action: T.GitAction) => invoke<string>("git_action", { path, action }),
   gitOpState: (path: string) => invoke<T.RepoOp | null>("git_op_state", { path }),
-  scopeChanges: (scope: T.Scope) => invoke<T.RepoChanges[]>("scope_changes", { scope }),
+  scopeChanges: (scope: T.Scope, sessionId?: string) => invoke<T.RepoChanges[]>("scope_changes", { scope, sessionId: sessionId ?? null }),
 
   sessionCreate: (input: { scope: T.Scope; agent: T.AgentKind; title?: string; model?: string; access?: T.Access }) =>
     invoke<T.SessionMeta>("session_create", { input }),
@@ -78,6 +78,7 @@ export const api = {
       fast: patch.fast ?? null,
       access: patch.access ?? null,
     }),
+  sessionAddExtraScopes: (id: string, scopes: T.Scope[]) => invoke<T.SessionMeta>("session_add_extra_scopes", { id, scopes }),
   /** `files`: describe only these paths; all changes when omitted. */
   commitMessageGenerate: (taskId: string, path: string, agent?: T.AgentKind, model?: string, files?: string[]) =>
     invoke<string>("commit_message_generate", { taskId, path, agent: agent ?? null, model: model ?? null, files: files ?? null }),

@@ -81,6 +81,8 @@ export interface SessionMeta {
   unread?: boolean;
   /** The running turn waits for the user to answer a question the agent asked. */
   waiting?: boolean;
+  /** Additional existing repos / worktrees / workspaces attached to this session (append-only). */
+  extraScopes?: Scope[];
 }
 
 export interface Opener {
@@ -385,6 +387,8 @@ export interface RepoChanges {
   files: ChangedFile[];
   error?: string | null;
   op?: RepoOp | null;
+  /** True when this working tree comes from a session's attached `extraScopes`. */
+  extra?: boolean;
 }
 
 export interface AgentStatus {
