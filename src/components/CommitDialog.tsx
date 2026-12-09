@@ -10,7 +10,9 @@ import { Modal } from "./Modal";
 
 /** `files`: the paths to commit, or null for every change (`commitAll`). */
 export type CommitChoice = { message: string; files: string[] | null };
-type Pending = { repo: RepoChanges; only?: string[]; resolve: (c: CommitChoice | null) => void };
+type Pending = { id: number; repo: RepoChanges; only?: string[]; resolve: (c: CommitChoice | null) => void };
+
+let nextCommitId = 1;
 
 const useCommitDialog = create<{ current: Pending | null; set: (p: Pending | null) => void }>((set) => ({
   current: null,
@@ -22,16 +24,17 @@ const useCommitDialog = create<{ current: Pending | null; set: (p: Pending | nul
  * `only`: the files ticked at first; all when omitted. Resolves to null on cancel.
  */
 export function commitMessageDialog(repo: RepoChanges, only?: string[]): Promise<CommitChoice | null> {
-  return new Promise((resolve) => useCommitDialog.getState().set({ repo, only, resolve }));
+  return new Promise((resolve) => useCommitDialog.getState().set({ id: nextCommitId++, repo, only, resolve }));
 }
 
 /** The paths a commit of `f` must name: a rename takes its old path along. */
 const commitPaths = (f: ChangedFile) => (f.oldPath ? [f.path, f.oldPath] : [f.path]);
 
 export function CommitDialogHost() {
-  const { current, set } = useCommitDialog();
+  const current = useCommitDialog((s) => s.current);
+  const set = useCommitDialog((s) => s.set);
   if (!current) return null;
-  return <CommitDialog key={current.repo.path} p={current} done={() => set(null)} />;
+  return <CommitDialog key={current.id} p={current} done={() => set(null)} />;
 }
 
 /** The agent Settings picks for commit messages. */

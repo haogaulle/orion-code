@@ -16,7 +16,10 @@ export function ImportRepoDialog({ onClose }: { onClose: () => void }) {
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState("");
   const [error, setError] = useState("");
-  const { refresh, select, toast, settings } = useStore();
+  const refresh = useStore((s) => s.refresh);
+  const select = useStore((s) => s.select);
+  const toast = useStore((s) => s.toast);
+  const settings = useStore((s) => s.settings);
 
   useEffect(() => setParent(settings?.cloneRoot ?? ""), [settings]);
 

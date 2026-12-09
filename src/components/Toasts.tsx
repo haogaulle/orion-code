@@ -1,7 +1,8 @@
 import { useStore } from "../lib/store";
 
 export function Toasts() {
-  const { toasts, dismissToast } = useStore();
+  const toasts = useStore((s) => s.toasts);
+  const dismissToast = useStore((s) => s.dismissToast);
   return (
     <div className="toasts">
       {toasts.map((t) => (

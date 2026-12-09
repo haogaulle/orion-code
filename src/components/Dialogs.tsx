@@ -29,8 +29,10 @@ interface PromptOpts {
   allowEmpty?: boolean;
 }
 type Pending =
-  | { type: "confirm"; opts: ConfirmOpts; resolve: (r: ConfirmResult) => void }
-  | { type: "prompt"; opts: PromptOpts; resolve: (r: string | null) => void };
+  | { id: number; type: "confirm"; opts: ConfirmOpts; resolve: (r: ConfirmResult) => void }
+  | { id: number; type: "prompt"; opts: PromptOpts; resolve: (r: string | null) => void };
+
+let nextId = 1;
 
 const useDialogs = create<{ current: Pending | null; set: (p: Pending | null) => void }>((set) => ({
   current: null,
@@ -38,7 +40,7 @@ const useDialogs = create<{ current: Pending | null; set: (p: Pending | null) =>
 }));
 
 export function confirmDialog(opts: ConfirmOpts): Promise<ConfirmResult> {
-  return new Promise((resolve) => useDialogs.getState().set({ type: "confirm", opts, resolve }));
+  return new Promise((resolve) => useDialogs.getState().set({ id: nextId++, type: "confirm", opts, resolve }));
 }
 
 export async function confirmOk(opts: ConfirmOpts): Promise<boolean> {
@@ -46,16 +48,17 @@ export async function confirmOk(opts: ConfirmOpts): Promise<boolean> {
 }
 
 export function promptDialog(opts: PromptOpts): Promise<string | null> {
-  return new Promise((resolve) => useDialogs.getState().set({ type: "prompt", opts, resolve }));
+  return new Promise((resolve) => useDialogs.getState().set({ id: nextId++, type: "prompt", opts, resolve }));
 }
 
 export function DialogHost() {
-  const { current, set } = useDialogs();
+  const current = useDialogs((s) => s.current);
+  const set = useDialogs((s) => s.set);
   if (!current) return null;
   return current.type === "confirm" ? (
-    <ConfirmView key={Math.random()} p={current} done={() => set(null)} />
+    <ConfirmView key={current.id} p={current} done={() => set(null)} />
   ) : (
-    <PromptView p={current} done={() => set(null)} />
+    <PromptView key={current.id} p={current} done={() => set(null)} />
   );
 }
 

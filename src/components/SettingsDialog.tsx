@@ -199,7 +199,8 @@ function SessionDefaults({ agent, s, setS }: { agent: AgentKind; s: Settings; se
 }
 
 export function SettingsDialog({ onClose }: { onClose: () => void }) {
-  const { settings, setSettings } = useStore();
+  const settings = useStore((s) => s.settings);
+  const setSettings = useStore((s) => s.setSettings);
   const [s, setS] = useState<Settings | null>(settings);
   const [agents, setAgents] = useState<AgentStatus[] | null>(null);
   const [defaultPrompt, setDefaultPrompt] = useState<string | null>(null);

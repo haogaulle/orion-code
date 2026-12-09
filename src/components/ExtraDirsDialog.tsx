@@ -105,7 +105,10 @@ export function AddExtraDirsDialog({
   onClose: () => void;
   onAdded: (meta: SessionMeta) => void;
 }) {
-  const { repos, workspaces, worktrees, loadWorktrees } = useStore();
+  const repos = useStore((s) => s.repos);
+  const workspaces = useStore((s) => s.workspaces);
+  const worktrees = useStore((s) => s.worktrees);
+  const loadWorktrees = useStore((s) => s.loadWorktrees);
   const [query, setQuery] = useState("");
   const [picked, setPicked] = useState<Scope[]>([]);
   const [busy, setBusy] = useState(false);

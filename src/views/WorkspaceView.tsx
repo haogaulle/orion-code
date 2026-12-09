@@ -24,7 +24,8 @@ function TreeTab({ ws, item, on, onClick, onTerminal }: { ws: Workspace; item: W
   const o = useOverview(item.path);
   const repo = useStore((s) => s.repos.find((r) => r.id === item.repoId));
   const openers = useStore((s) => s.settings?.openers ?? []);
-  const { refresh, select } = useStore();
+  const refresh = useStore((s) => s.refresh);
+  const select = useStore((s) => s.select);
   const remove = async () => {
     const own = !!item.createdWorktree;
     const r = await confirmDialog({
@@ -71,7 +72,8 @@ function TreeTab({ ws, item, on, onClick, onTerminal }: { ws: Workspace; item: W
 export function WorkspaceView({ ws }: { ws: Workspace }) {
   const [treePath, setTreePath] = useState(ws.items[0]?.path ?? "");
   const [addDialog, setAddDialog] = useState(false);
-  const { refresh, select } = useStore();
+  const refresh = useStore((s) => s.refresh);
+  const select = useStore((s) => s.select);
   const sessions = useStore((s) => s.sessions.filter((x) => x.scope.kind === "workspace" && x.scope.id === ws.id).length);
   const termKey = scopeKey({ kind: "workspace", id: ws.id });
   const terms = useTerms((s) => paneCount(s.scopes[termKey]));

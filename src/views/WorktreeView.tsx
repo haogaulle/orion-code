@@ -34,7 +34,10 @@ export function WorktreeView({ path }: { path: string }) {
   const scope: Scope = { kind: "worktree", id: path };
   const [adopting, setAdopting] = useState(false);
   const o = useOverview(found?.entry.exists ? path : "");
-  const { select, refresh, loadWorktrees, bumpGit } = useStore();
+  const select = useStore((s) => s.select);
+  const refresh = useStore((s) => s.refresh);
+  const loadWorktrees = useStore((s) => s.loadWorktrees);
+  const bumpGit = useStore((s) => s.bumpGit);
   const sessions = useStore((s) => s.sessions.filter((x) => x.scope.kind === "worktree" && x.scope.id === path).length);
   const termKey = scopeKey(scope);
   const terms = useTerms((s) => paneCount(s.scopes[termKey]));

@@ -16,7 +16,14 @@ import { Icon } from "./components/Icon";
 import { Loading } from "./components/Loading";
 
 export default function App() {
-  const { loaded, init, selection, repos, workspaces, worktrees, gitTick, loadWorktrees } = useStore();
+  const loaded = useStore((s) => s.loaded);
+  const init = useStore((s) => s.init);
+  const selection = useStore((s) => s.selection);
+  const repos = useStore((s) => s.repos);
+  const workspaces = useStore((s) => s.workspaces);
+  const worktrees = useStore((s) => s.worktrees);
+  const gitTick = useStore((s) => s.gitTick);
+  const loadWorktrees = useStore((s) => s.loadWorktrees);
   useEffect(() => {
     init();
   }, [init]);

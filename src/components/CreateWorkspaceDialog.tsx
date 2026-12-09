@@ -18,7 +18,13 @@ const defaultWorktreePath = (repo: Repo, branch: string) => `${parentDir(repo.pa
  * repository folder itself are used where they are.
  */
 export function CreateWorkspaceDialog({ onClose, preselect, workspace }: { onClose: () => void; preselect?: string[]; workspace?: Workspace }) {
-  const { repos, refresh, select, toast, worktrees, loadWorktrees, bumpGit } = useStore();
+  const repos = useStore((s) => s.repos);
+  const refresh = useStore((s) => s.refresh);
+  const select = useStore((s) => s.select);
+  const toast = useStore((s) => s.toast);
+  const worktrees = useStore((s) => s.worktrees);
+  const loadWorktrees = useStore((s) => s.loadWorktrees);
+  const bumpGit = useStore((s) => s.bumpGit);
   const members = workspace?.items ?? [];
   /** Working trees of a repo that can be used in place: the repository folder, then its linked worktrees. */
   const usable = (r: Repo): { path: string; label: string }[] =>

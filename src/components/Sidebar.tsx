@@ -160,7 +160,13 @@ function ThemeToggleButton({ size = 15, className = "icon-btn side-theme" }: { s
 }
 
 export function Sidebar() {
-  const { repos, workspaces, sessions, selection, select, pinned, togglePin } = useStore();
+  const repos = useStore((s) => s.repos);
+  const workspaces = useStore((s) => s.workspaces);
+  const sessions = useStore((s) => s.sessions);
+  const selection = useStore((s) => s.selection);
+  const select = useStore((s) => s.select);
+  const pinned = useStore((s) => s.pinned);
+  const togglePin = useStore((s) => s.togglePin);
   const [dialog, setDialog] = useState<"import" | "workspace" | "settings" | null>(null);
   const [addingWt, setAddingWt] = useState<Repo | null>(null);
   const [filter, setFilter] = useState("");
@@ -349,7 +355,16 @@ const REPO_FILTER_KEY = "orion.wtRepoFilter";
  * work of its own (sessions, files, terminal…).
  */
 function WorktreeSection({ filter, onAdd }: { filter: string; onAdd: (r: Repo) => void }) {
-  const { repos, worktrees, sessions, selection, select, loadWorktrees, refresh, bumpGit, pinned, togglePin } = useStore();
+  const repos = useStore((s) => s.repos);
+  const worktrees = useStore((s) => s.worktrees);
+  const sessions = useStore((s) => s.sessions);
+  const selection = useStore((s) => s.selection);
+  const select = useStore((s) => s.select);
+  const loadWorktrees = useStore((s) => s.loadWorktrees);
+  const refresh = useStore((s) => s.refresh);
+  const bumpGit = useStore((s) => s.bumpGit);
+  const pinned = useStore((s) => s.pinned);
+  const togglePin = useStore((s) => s.togglePin);
   const [adopting, setAdopting] = useState<{ repo: Repo; w: WorktreeEntry } | null>(null);
   const adopt = async (repo: Repo, w: WorktreeEntry, workspaceId: string) => {
     const r = await run(() => api.worktreeAction(repo.path, { op: "addToWorkspace", path: w.path, workspaceId }));

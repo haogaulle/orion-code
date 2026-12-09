@@ -78,7 +78,8 @@ export function useOverview(path: string) {
 export function RepoView({ repo }: { repo: Repo }) {
   const [wsDialog, setWsDialog] = useState(false);
   const o = useOverview(repo.path);
-  const { refresh, select } = useStore();
+  const refresh = useStore((s) => s.refresh);
+  const select = useStore((s) => s.select);
   const sessions = useStore((s) => s.sessions.filter((x) => x.scope.kind === "repo" && x.scope.id === repo.id).length);
   const termKey = scopeKey({ kind: "repo", id: repo.id });
   const terms = useTerms((s) => paneCount(s.scopes[termKey]));
