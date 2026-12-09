@@ -34,7 +34,7 @@ pub struct LogResult {
     pub head: Option<String>,
 }
 
-fn parse_refs(d: &str) -> Vec<RefLabel> {
+fn parse_refs(d: &str, include_remotes: bool) -> Vec<RefLabel> {
     let mut out = Vec::new();
     for part in d.split(", ").filter(|s| !s.is_empty()) {
         let (part, is_head) = match part.strip_prefix("HEAD -> ") {
@@ -50,7 +50,7 @@ fn parse_refs(d: &str) -> Vec<RefLabel> {
         } else if let Some(b) = part.strip_prefix("refs/heads/") {
             RefLabel { name: b.into(), kind: "local".into() }
         } else if let Some(r) = part.strip_prefix("refs/remotes/") {
-            if r.ends_with("/HEAD") {
+            if !include_remotes || r.ends_with("/HEAD") {
                 continue;
             }
             RefLabel { name: r.into(), kind: "remote".into() }
@@ -64,29 +64,88 @@ fn parse_refs(d: &str) -> Vec<RefLabel> {
     out
 }
 
-/// Commit history with graph layout. `rev` = None means all refs.
-pub fn log(repo: &Path, rev: Option<&str>, limit: usize, search: Option<&str>) -> Result<LogResult> {
+/// Filter a list of revisions down to those that actually resolve in `repo`.
+fn filter_existing_revs<'a>(repo: &Path, revs: &[&'a str]) -> Vec<&'a str> {
+    let all_refs = git(repo, &["for-each-ref", "--format=%(refname)"]).unwrap_or_default();
+    let existing: std::collections::HashSet<&str> = all_refs.lines().collect();
+    let has_head = super::has_head(repo);
+    revs.iter()
+        .copied()
+        .filter(|r| {
+            if *r == "HEAD" {
+                has_head
+            } else if existing.contains(*r) {
+                true
+            } else if !r.starts_with("refs/") {
+                super::git_ok(repo, &["rev-parse", "--verify", "--quiet", &format!("{r}^{{commit}}")])
+            } else {
+                false
+            }
+        })
+        .collect()
+}
+
+/// Commit history with graph layout.
+/// - `revs = None`: all branches (excluding `refs/remotes/*` unless `include_remotes` is true).
+/// - `revs = Some(list)`: only commits reachable from `list` (e.g. `["HEAD"]` or selected branch refs).
+///   Remote refs in `list` and remote ref decorations are excluded when `include_remotes` is false.
+pub fn log(repo: &Path, revs: Option<&[String]>, include_remotes: bool, limit: usize, search: Option<&str>) -> Result<LogResult> {
     let fmt = "--format=%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%D%x1f%s%x1e";
     let n = format!("-n{}", limit + 1);
-    let mut args: Vec<String> = vec!["log".into(), fmt.into(), "--topo-order".into(), "--decorate=full".into(), n];
+    let mut base_args: Vec<String> = vec!["log".into(), fmt.into(), "--topo-order".into(), "--decorate=full".into(), n];
     if let Some(q) = search.map(str::trim).filter(|q| !q.is_empty()) {
-        args.push(format!("--grep={q}"));
-        args.push("--regexp-ignore-case".into());
+        base_args.push(format!("--grep={q}"));
+        base_args.push("--regexp-ignore-case".into());
     }
-    match rev {
-        Some(r) => args.push(r.into()),
+    let head = git(repo, &["rev-parse", "HEAD"]).ok().map(|s| s.trim().to_string());
+    let raw = match revs {
         None => {
+            let mut args = base_args;
             args.push("--exclude=refs/stash".into());
+            if !include_remotes {
+                args.push("--exclude=refs/remotes/*".into());
+            }
             args.push("--all".into());
+            let a: Vec<&str> = args.iter().map(String::as_str).collect();
+            git(repo, &a).unwrap_or_default()
         }
-    }
-    let mut has_more = false;
-    let raw = if super::has_head(repo) || rev.is_none() {
-        let a: Vec<&str> = args.iter().map(String::as_str).collect();
-        git(repo, &a).unwrap_or_default()
-    } else {
-        String::new()
+        Some(list) => {
+            let mut selected: Vec<&str> = Vec::new();
+            for r in list {
+                let r = r.trim();
+                if r.is_empty() {
+                    continue;
+                }
+                if !include_remotes && r.starts_with("refs/remotes/") {
+                    continue;
+                }
+                if !selected.contains(&r) {
+                    selected.push(r);
+                }
+            }
+            if selected.is_empty() || (selected.len() == 1 && selected[0] == "HEAD" && head.is_none()) {
+                return Ok(LogResult { commits: Vec::new(), lanes: 1, has_more: false, head });
+            }
+            let run_revs = |refs: &[&str]| -> Result<String> {
+                let mut a: Vec<&str> = base_args.iter().map(String::as_str).collect();
+                a.extend_from_slice(refs);
+                a.push("--");
+                git(repo, &a)
+            };
+            match run_revs(&selected) {
+                Ok(out) => out,
+                Err(_) => {
+                    let valid = filter_existing_revs(repo, &selected);
+                    if valid.is_empty() {
+                        String::new()
+                    } else {
+                        run_revs(&valid).unwrap_or_default()
+                    }
+                }
+            }
+        }
     };
+    let mut has_more = false;
     let mut entries: Vec<(String, Vec<String>, String, String, i64, String, String)> = Vec::new();
     for rec in raw.split('\u{1e}') {
         let rec = rec.trim_start_matches('\n');
@@ -123,12 +182,11 @@ pub fn log(repo: &Path, rev: Option<&str>, limit: usize, search: Option<&str>) -
             author,
             email,
             time,
-            refs: parse_refs(&refs),
+            refs: parse_refs(&refs, include_remotes),
             subject,
             graph,
         })
         .collect();
-    let head = git(repo, &["rev-parse", "HEAD"]).ok().map(|s| s.trim().to_string());
     Ok(LogResult { commits, lanes, has_more, head })
 }
 
@@ -225,4 +283,144 @@ pub fn detail(repo: &Path, hash: &str) -> Result<CommitDetail> {
         message: f[7].trim_end().into(),
         files,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct TempRepo(std::path::PathBuf);
+    impl TempRepo {
+        fn new(tag: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("orion-log-{tag}-{}", crate::store::new_id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let r = Self(dir);
+            r.git(&["init", "-q", "-b", "main"]);
+            r.git(&["config", "user.email", "t@example.com"]);
+            r.git(&["config", "user.name", "tester"]);
+            r
+        }
+        fn git(&self, args: &[&str]) -> String {
+            git(&self.0, args).unwrap()
+        }
+        fn commit(&self, file: &str, content: &str, msg: &str) -> String {
+            std::fs::write(self.0.join(file), content).unwrap();
+            self.git(&["add", "-A"]);
+            self.git(&["commit", "-q", "-m", msg]);
+            self.git(&["rev-parse", "HEAD"]).trim().to_string()
+        }
+    }
+    impl Drop for TempRepo {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn subjects(res: &LogResult) -> Vec<&str> {
+        res.commits.iter().map(|c| c.subject.as_str()).collect()
+    }
+
+    fn has_remote_ref(res: &LogResult) -> bool {
+        res.commits.iter().any(|c| c.refs.iter().any(|r| r.kind == "remote"))
+    }
+
+    #[test]
+    fn all_mode_hides_remotes_when_disabled_and_shows_when_enabled() {
+        let r = TempRepo::new("remotes");
+        let base = r.commit("a", "1", "base");
+        r.git(&["update-ref", "refs/remotes/origin/main", &base]);
+
+        r.git(&["checkout", "-q", "-b", "feat-local"]);
+        r.commit("b", "2", "local-only");
+
+        r.git(&["checkout", "-q", "main"]);
+        r.git(&["checkout", "-q", "-b", "tmp-remote"]);
+        let rem_sha = r.commit("c", "3", "remote-only");
+        r.git(&["update-ref", "refs/remotes/origin/feat/remote", &rem_sha]);
+        r.git(&["checkout", "-q", "main"]);
+        r.git(&["branch", "-q", "-D", "tmp-remote"]);
+
+        // Default: include_remotes = false -> remote-only commit and remote ref badges excluded.
+        let res_no_rem = log(&r.0, None, false, 100, None).unwrap();
+        let s_no_rem = subjects(&res_no_rem);
+        assert!(s_no_rem.contains(&"base"));
+        assert!(s_no_rem.contains(&"local-only"));
+        assert!(!s_no_rem.contains(&"remote-only"));
+        assert!(!has_remote_ref(&res_no_rem));
+
+        // Enabled: include_remotes = true -> remote-only commit and remote ref badges included.
+        let res_rem = log(&r.0, None, true, 100, None).unwrap();
+        let s_rem = subjects(&res_rem);
+        assert!(s_rem.contains(&"base"));
+        assert!(s_rem.contains(&"local-only"));
+        assert!(s_rem.contains(&"remote-only"));
+        assert!(has_remote_ref(&res_rem));
+    }
+
+    #[test]
+    fn selected_branches_mode_filters_commits_and_respects_remote_toggle() {
+        let r = TempRepo::new("selected");
+        let base = r.commit("a", "1", "base");
+        r.git(&["update-ref", "refs/remotes/origin/main", &base]);
+
+        r.git(&["checkout", "-q", "-b", "branch-a"]);
+        r.commit("a", "2", "commit-a");
+
+        r.git(&["checkout", "-q", "main"]);
+        r.git(&["checkout", "-q", "-b", "branch-b"]);
+        r.commit("b", "2", "commit-b");
+
+        r.git(&["checkout", "-q", "main"]);
+        r.git(&["checkout", "-q", "-b", "tmp-c"]);
+        let rem_c = r.commit("c", "3", "commit-remote-c");
+        r.git(&["update-ref", "refs/remotes/origin/branch-c", &rem_c]);
+        r.git(&["checkout", "-q", "main"]);
+        r.git(&["branch", "-q", "-D", "tmp-c"]);
+
+        // Only branch-a selected
+        let refs_a = vec!["refs/heads/branch-a".to_string()];
+        let res_a = log(&r.0, Some(&refs_a), false, 100, None).unwrap();
+        assert_eq!(subjects(&res_a), vec!["commit-a", "base"]);
+        assert!(!has_remote_ref(&res_a));
+
+        // branch-a + branch-b selected
+        let refs_ab = vec!["refs/heads/branch-a".to_string(), "refs/heads/branch-b".to_string()];
+        let res_ab = log(&r.0, Some(&refs_ab), false, 100, None).unwrap();
+        let s_ab = subjects(&res_ab);
+        assert_eq!(s_ab.len(), 3);
+        assert!(s_ab.contains(&"commit-a"));
+        assert!(s_ab.contains(&"commit-b"));
+        assert!(s_ab.contains(&"base"));
+
+        // branch-a + remote branch-c: hidden when include_remotes = false, shown when true
+        let refs_ar = vec!["refs/heads/branch-a".to_string(), "refs/remotes/origin/branch-c".to_string()];
+        let res_ar_off = log(&r.0, Some(&refs_ar), false, 100, None).unwrap();
+        assert_eq!(subjects(&res_ar_off), vec!["commit-a", "base"]);
+        assert!(!has_remote_ref(&res_ar_off));
+
+        let res_ar_on = log(&r.0, Some(&refs_ar), true, 100, None).unwrap();
+        let s_ar_on = subjects(&res_ar_on);
+        assert_eq!(s_ar_on.len(), 3);
+        assert!(s_ar_on.contains(&"commit-a"));
+        assert!(s_ar_on.contains(&"commit-remote-c"));
+        assert!(has_remote_ref(&res_ar_on));
+
+        // Empty selection returns empty commit list cleanly
+        let empty: Vec<String> = vec![];
+        let res_empty = log(&r.0, Some(&empty), false, 100, None).unwrap();
+        assert!(res_empty.commits.is_empty());
+
+        // Stale/deleted ref in selection does not break remaining valid refs
+        let refs_stale = vec!["refs/heads/branch-a".to_string(), "refs/heads/deleted".to_string()];
+        let res_stale = log(&r.0, Some(&refs_stale), false, 100, None).unwrap();
+        assert_eq!(subjects(&res_stale), vec!["commit-a", "base"]);
+
+        // Current branch (HEAD = main) hides remote ref badges when include_remotes = false
+        let head_ref = vec!["HEAD".to_string()];
+        let res_head_off = log(&r.0, Some(&head_ref), false, 100, None).unwrap();
+        assert_eq!(subjects(&res_head_off), vec!["base"]);
+        assert!(!has_remote_ref(&res_head_off));
+        let res_head_on = log(&r.0, Some(&head_ref), true, 100, None).unwrap();
+        assert!(has_remote_ref(&res_head_on));
+    }
 }

@@ -45,8 +45,8 @@ export const api = {
   openUrl: (url: string) => invoke<void>("open_url", { url }),
 
   gitBranches: (path: string) => invoke<T.BranchList>("git_branches", { path }),
-  gitLog: (path: string, limit: number, rev?: string | null, search?: string | null) =>
-    invoke<T.LogResult>("git_log", { path, limit, rev: rev ?? null, search: search ?? null }),
+  gitLog: (path: string, limit: number, revs?: string[] | null, search?: string | null, includeRemotes = false) =>
+    invoke<T.LogResult>("git_log", { path, limit, revs: revs ?? null, search: search ?? null, includeRemotes }),
   gitCommitDetail: (path: string, hash: string) => invoke<T.CommitDetail>("git_commit_detail", { path, hash }),
   gitCommitFileDiff: (path: string, hash: string, file: string) =>
     invoke<string>("git_commit_file_diff", { path, hash, file }),

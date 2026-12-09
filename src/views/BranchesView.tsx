@@ -14,6 +14,7 @@ import { abortOp, continueOp, OP_NAME, skipOp, useRepoOp } from "../components/O
 
 const PAGE = 1500;
 
+type LogMode = "all" | "current" | "selected";
 type SideData = { path: string; branches: BranchList; overview: RepoOverview; worktrees: WorktreeEntry[] };
 /** `key` identifies path + filters the log was loaded for. */
 type LogData = { key: string; limit: number; data: LogResult };
@@ -60,7 +61,10 @@ export function BranchesView({ path: initialPath }: { path: string }) {
   const [logData, setLogData] = useState<LogData | null>(null);
   const [logLoading, setLogLoading] = useState(false);
   const [limit, setLimit] = useState(PAGE);
-  const [onlyCurrent, setOnlyCurrent] = useState(false);
+  const [logMode, setLogMode] = useState<LogMode>("all");
+  const [showRemotes, setShowRemotes] = useState(false);
+  const [selectedRefs, setSelectedRefs] = useState<string[]>([]);
+  const [branchMenuOpen, setBranchMenuOpen] = useState(false);
   const [search, setSearch] = useState("");
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState<Commit | null>(null);
@@ -116,12 +120,46 @@ export function BranchesView({ path: initialPath }: { path: string }) {
       .finally(() => id === sideSeq.current && setSideLoading(false));
   }, [path, gitTick]);
 
-  const logKey = `${path}\n${onlyCurrent}\n${query}`;
+  // Data belonging to another worktree is never shown: its menus would act on
+  // the wrong checkout. The worktree list is per repository, so it is kept.
+  const branches = side?.path === path ? side.branches : null;
+  const overview = side?.path === path ? side.overview : null;
+  const [repoOp, reloadOp] = useRepoOp(path, overview?.state);
+  const worktrees = side?.worktrees ?? [];
+  const repoId = worktrees.find((w) => w.repoId)?.repoId;
+  const sourceRepo = useStore((s) => s.repos.find((r) => r.id === repoId));
+
+  const branchByRef = useMemo(() => {
+    const m = new Map<string, BranchInfo>();
+    for (const b of branches?.branches ?? []) m.set(b.fullRef, b);
+    return m;
+  }, [branches]);
+
+  const effectiveSelected = useMemo(() => {
+    if (selectedRefs.length === 0) return selectedRefs;
+    return selectedRefs.filter((r) => {
+      if (!showRemotes && r.startsWith("refs/remotes/")) return false;
+      if (branches && !branchByRef.has(r)) return false;
+      return true;
+    });
+  }, [selectedRefs, showRemotes, branches, branchByRef]);
+
+  const effectiveSelectedSet = useMemo(() => new Set(effectiveSelected), [effectiveSelected]);
+  const effectiveSelectedInfos = useMemo(
+    () => effectiveSelected.map((r) => branchByRef.get(r)).filter((b): b is BranchInfo => !!b),
+    [effectiveSelected, branchByRef],
+  );
+
+  const logRevsKey = logMode === "all" ? "*" : logMode === "current" ? "HEAD" : effectiveSelected.join("\0");
+  const logKey = `${path}\n${logMode}\n${showRemotes}\n${logRevsKey}\n${query}`;
+  const logRevsRef = useRef<string[] | null>(null);
+  logRevsRef.current = logMode === "all" ? null : logMode === "current" ? ["HEAD"] : effectiveSelected;
+
   useEffect(() => {
     const id = ++logSeq.current;
     setLogLoading(true);
     api
-      .gitLog(path, limit, onlyCurrent ? "HEAD" : null, query || null)
+      .gitLog(path, limit, logRevsRef.current, query || null, showRemotes)
       .then((data) => {
         if (id === logSeq.current) setLogData({ key: logKey, limit, data });
       })
@@ -131,23 +169,55 @@ export function BranchesView({ path: initialPath }: { path: string }) {
         setLogLoading(false);
         loadingMore.current = false;
       });
-  }, [path, limit, onlyCurrent, query, logKey, gitTick]);
+  }, [path, limit, query, showRemotes, logKey, gitTick]);
 
-  // Data belonging to another worktree is never shown: its menus would act on
-  // the wrong checkout. The worktree list is per repository, so it is kept.
-  const branches = side?.path === path ? side.branches : null;
-  const overview = side?.path === path ? side.overview : null;
-  const [repoOp, reloadOp] = useRepoOp(path, overview?.state);
-  const worktrees = side?.worktrees ?? [];
-  const repoId = worktrees.find((w) => w.repoId)?.repoId;
-  const sourceRepo = useStore((s) => s.repos.find((r) => r.id === repoId));
   const logSamePath = !!logData && logData.key.startsWith(`${path}\n`);
   const log = logSamePath ? logData!.data : null;
   const logFresh = logData?.key === logKey;
-  /** Filter (全部/当前分支, search) changed: old rows stay, dimmed. */
+  /** Filter (全部/当前/指定分支, remote toggle, search) changed: old rows stay, dimmed. */
   const logStale = logLoading && !!log && !logFresh;
   const loadingMoreNow = logLoading && logFresh && limit > logData!.limit;
   const switching = !branches || !log;
+
+  const switchMode = (next: LogMode) => {
+    if (next === logMode) return;
+    setLogMode(next);
+    setLimit(PAGE);
+    if (next === "selected") {
+      if (effectiveSelected.length === 0) {
+        const cur = branches?.branches.find((b) => b.kind === "local" && b.isCurrent);
+        if (cur && !selectedRefs.includes(cur.fullRef)) {
+          setSelectedRefs((prev) => [...prev, cur.fullRef]);
+        }
+        setBranchMenuOpen(true);
+      }
+    } else {
+      setBranchMenuOpen(false);
+    }
+  };
+
+  const toggleShowRemotes = (next: boolean) => {
+    setShowRemotes(next);
+    setLimit(PAGE);
+  };
+
+  const toggleSelectedRef = (fullRef: string) => {
+    setSelectedRefs((prev) => (prev.includes(fullRef) ? prev.filter((r) => r !== fullRef) : [...prev, fullRef]));
+    setLimit(PAGE);
+  };
+
+  const focusBranchInGraph = (b: BranchInfo) => {
+    if (b.kind === "remote" && !showRemotes) setShowRemotes(true);
+    setSelectedRefs([b.fullRef]);
+    setLogMode("selected");
+    setBranchMenuOpen(false);
+    setLimit(PAGE);
+  };
+
+  const toggleBranchInGraph = (b: BranchInfo) => {
+    if (b.kind === "remote" && !showRemotes && !selectedRefs.includes(b.fullRef)) setShowRemotes(true);
+    toggleSelectedRef(b.fullRef);
+  };
 
   const act = async (action: GitAction, ok: string, label?: string) => {
     if (busyRef.current) {
@@ -286,6 +356,16 @@ export function BranchesView({ path: initialPath }: { path: string }) {
       : { label: "在新工作树中检出…", disabled: b.isCurrent, onClick: () => setWtDialog({ branch: b.name, createBranch: false, base: null }) },
     newWorktreeAt(b.name),
     { separator: true },
+    ...(logMode === "selected"
+      ? [
+          {
+            label: effectiveSelectedSet.has(b.fullRef) ? "从指定分支图谱中移除" : "加入指定分支图谱",
+            onClick: () => toggleBranchInGraph(b),
+          },
+          { label: "在图谱中仅看此分支", onClick: () => focusBranchInGraph(b) },
+        ]
+      : [{ label: "在图谱中仅看此分支", onClick: () => focusBranchInGraph(b) }]),
+    { separator: true },
     { label: `合并到当前分支（${current ?? "HEAD"}）`, disabled: b.isCurrent, onClick: async () => (await confirmOk({ title: "合并分支", message: `将 ${b.name} 合并到 ${current}？` })) && act({ op: "merge", branch: b.name, noFf: false }, "合并完成") },
     { label: `将当前分支变基到此`, disabled: b.isCurrent, onClick: async () => (await confirmOk({ title: "变基", message: `将 ${current} 变基到 ${b.name}？` })) && act({ op: "rebase", onto: b.name }, "变基完成") },
     { separator: true },
@@ -317,6 +397,16 @@ export function BranchesView({ path: initialPath }: { path: string }) {
       { label: "基于此新建分支…", onClick: () => newBranch(b.name) },
       { label: "在新工作树中检出…", onClick: () => setWtDialog({ branch: b.name, createBranch: false, base: null }) },
       newWorktreeAt(b.name),
+      { separator: true },
+      ...(logMode === "selected"
+        ? [
+            {
+              label: effectiveSelectedSet.has(b.fullRef) ? "从指定分支图谱中移除" : "加入指定分支图谱",
+              onClick: () => toggleBranchInGraph(b),
+            },
+            { label: "在图谱中仅看此分支", onClick: () => focusBranchInGraph(b) },
+          ]
+        : [{ label: "在图谱中仅看此分支", onClick: () => focusBranchInGraph(b) }]),
       { separator: true },
       { label: `合并到当前分支（${current ?? "HEAD"}）`, onClick: async () => (await confirmOk({ title: "合并分支", message: `将 ${b.name} 合并到 ${current}？` })) && act({ op: "merge", branch: b.name, noFf: false }, "合并完成") },
       { separator: true },
@@ -384,27 +474,42 @@ export function BranchesView({ path: initialPath }: { path: string }) {
     if (!graph.current?.scrollToHash(b.head)) useStore.getState().toast("该提交不在当前加载的历史中", "info");
   };
 
-  const branchRow = (b: BranchInfo, menu: (b: BranchInfo) => MenuItem[]) => (
-    <div
-      key={b.fullRef}
-      className={`branch-row ${b.isCurrent ? "current" : ""}`}
-      onClick={() => jump(b)}
-      onDoubleClick={() => {
-        if (b.kind !== "local" || b.isCurrent) return;
-        if (b.worktree) view(b.worktree);
-        else act({ op: "checkout", branch: b.name }, `已切换到 ${b.name}`);
-      }}
-      onContextMenu={(e) => openMenu(e, menu(b))}
-      title={`${b.name}\n${b.subject}${b.worktree ? `\n已在工作树中检出: ${b.worktree}` : ""}`}
-    >
-      <Icon name={b.kind === "tag" ? "tag" : b.kind === "remote" ? "cloud" : "branch"} size={13} />
-      <span className="ellipsis grow">{b.kind === "remote" ? b.name.slice((b.remote?.length ?? 0) + 1) : b.name}</span>
-      {b.worktree && <span className="wt-mark" title={`已在工作树中检出：${b.worktree}\n双击切换到该工作树`}>WT</span>}
-      {b.gone && <span className="badge warn">gone</span>}
-      {b.ahead > 0 && <span className="badge">↑{b.ahead}</span>}
-      {b.behind > 0 && <span className="badge">↓{b.behind}</span>}
-    </div>
-  );
+  const branchRow = (b: BranchInfo, menu: (b: BranchInfo) => MenuItem[]) => {
+    const canPick = logMode === "selected" && (b.kind === "local" || (b.kind === "remote" && showRemotes));
+    const picked = canPick && effectiveSelectedSet.has(b.fullRef);
+    return (
+      <div
+        key={b.fullRef}
+        className={`branch-row ${b.isCurrent ? "current" : ""} ${picked ? "picked" : ""}`}
+        onClick={() => jump(b)}
+        onDoubleClick={() => {
+          if (b.kind !== "local" || b.isCurrent) return;
+          if (b.worktree) view(b.worktree);
+          else act({ op: "checkout", branch: b.name }, `已切换到 ${b.name}`);
+        }}
+        onContextMenu={(e) => openMenu(e, menu(b))}
+        title={`${b.name}\n${b.subject}${b.worktree ? `\n已在工作树中检出: ${b.worktree}` : ""}`}
+      >
+        {canPick && (
+          <input
+            type="checkbox"
+            className="branch-check"
+            checked={picked}
+            onClick={(e) => e.stopPropagation()}
+            onDoubleClick={(e) => e.stopPropagation()}
+            onChange={() => toggleSelectedRef(b.fullRef)}
+            title={picked ? "从图谱中取消此分支" : "在图谱中展示此分支"}
+          />
+        )}
+        <Icon name={b.kind === "tag" ? "tag" : b.kind === "remote" ? "cloud" : "branch"} size={13} />
+        <span className="ellipsis grow">{b.kind === "remote" ? b.name.slice((b.remote?.length ?? 0) + 1) : b.name}</span>
+        {b.worktree && <span className="wt-mark" title={`已在工作树中检出：${b.worktree}\n双击切换到该工作树`}>WT</span>}
+        {b.gone && <span className="badge warn">gone</span>}
+        {b.ahead > 0 && <span className="badge">↑{b.ahead}</span>}
+        {b.behind > 0 && <span className="badge">↓{b.behind}</span>}
+      </div>
+    );
+  };
 
   const worktreeRow = (w: WorktreeEntry) => {
     const on = samePath(w.path, path);
@@ -533,10 +638,41 @@ export function BranchesView({ path: initialPath }: { path: string }) {
       <div className="history">
         <div className="history-toolbar">
           <div className="seg-tabs sm">
-            <button className={!onlyCurrent ? "on" : ""} onClick={() => setOnlyCurrent(false)}>全部分支</button>
-            <button className={onlyCurrent ? "on" : ""} onClick={() => setOnlyCurrent(true)}>当前分支</button>
+            <button className={logMode === "all" ? "on" : ""} onClick={() => switchMode("all")}>全部分支</button>
+            <button className={logMode === "current" ? "on" : ""} onClick={() => switchMode("current")}>当前分支</button>
+            <button className={logMode === "selected" ? "on" : ""} onClick={() => switchMode("selected")}>指定分支</button>
           </div>
-          <div className="side-search small" style={{ width: 240 }}>
+          {logMode === "selected" && (
+            <BranchFilterPicker
+              open={branchMenuOpen}
+              onOpenChange={setBranchMenuOpen}
+              branches={branches?.branches ?? []}
+              selected={effectiveSelectedInfos}
+              selectedSet={effectiveSelectedSet}
+              showRemotes={showRemotes}
+              onShowRemotes={toggleShowRemotes}
+              onToggle={toggleSelectedRef}
+              onSelectMany={(refs) => {
+                setSelectedRefs((prev) => [...new Set([...prev, ...refs])]);
+                setLimit(PAGE);
+              }}
+              onSelectOnly={(ref) => {
+                setSelectedRefs([ref]);
+                setLimit(PAGE);
+              }}
+              onClear={() => {
+                setSelectedRefs((prev) => prev.filter((r) => !effectiveSelectedSet.has(r)));
+                setLimit(PAGE);
+              }}
+            />
+          )}
+          <label className={`remote-toggle ${showRemotes ? "on" : ""}`} title="在提交图谱中展示远程分支（默认关闭）">
+            <input type="checkbox" checked={showRemotes} onChange={(e) => toggleShowRemotes(e.target.checked)} />
+            <span className="toggle-track"><span className="toggle-thumb" /></span>
+            <Icon name="cloud" size={12} />
+            <span>远程分支</span>
+          </label>
+          <div className="side-search small history-search">
             <Icon name="search" size={12} />
             <input placeholder="搜索提交信息，回车" value={search} onChange={(e) => setSearch(e.target.value)} onKeyDown={(e) => e.key === "Enter" && setQuery(search)} />
             {query && <button className="icon-btn" onClick={() => { setSearch(""); setQuery(""); }}><Icon name="x" size={12} /></button>}
@@ -547,6 +683,32 @@ export function BranchesView({ path: initialPath }: { path: string }) {
             {log && !logStale ? `${log.commits.length}${log.hasMore ? "+" : ""} 个提交` : "加载中…"}
           </span>
         </div>
+        {logMode === "selected" && effectiveSelectedInfos.length > 0 && (
+          <div className="history-selected-bar">
+            <span className="muted small">已选：</span>
+            {effectiveSelectedInfos.map((b) => (
+              <span key={b.fullRef} className={`branch-chip ${b.kind === "remote" ? "remote" : ""}`}>
+                <button type="button" className="branch-chip-name" title={`${b.name}\n点击跳转到该分支最新提交`} onClick={() => jump(b)}>
+                  <Icon name={b.kind === "remote" ? "cloud" : "branch"} size={11} />
+                  <span className="ellipsis">{b.name}</span>
+                </button>
+                <button type="button" className="branch-chip-x" title={`移除 ${b.name}`} onClick={() => toggleSelectedRef(b.fullRef)}>
+                  <Icon name="x" size={10} />
+                </button>
+              </span>
+            ))}
+            <button
+              type="button"
+              className="link-btn small"
+              onClick={() => {
+                setSelectedRefs((prev) => prev.filter((r) => !effectiveSelectedSet.has(r)));
+                setLimit(PAGE);
+              }}
+            >
+              清空
+            </button>
+          </div>
+        )}
         <div className="history-cols">
           <span style={{ flex: 1 }}>图谱 / 提交信息</span>
           <span className="commit-author">作者</span>
@@ -569,7 +731,18 @@ export function BranchesView({ path: initialPath }: { path: string }) {
           />
           </div>
         )}
-        {log && !logStale && log.commits.length === 0 && <div className="empty">没有提交</div>}
+        {log && !logStale && log.commits.length === 0 && (
+          logMode === "selected" && effectiveSelected.length === 0 ? (
+            <div className="empty">
+              <div>未选择分支，请在上方「选择分支」或左侧分支列表中勾选</div>
+              <button type="button" className="btn sm" style={{ marginTop: 10 }} onClick={() => setBranchMenuOpen(true)}>
+                <Icon name="branch" size={12} /> 选择分支
+              </button>
+            </div>
+          ) : (
+            <div className="empty">没有提交</div>
+          )
+        )}
         {loadingMoreNow && <div className="load-more"><span className="spinner" /> 加载更多提交…</div>}
       </div>
 
@@ -635,6 +808,149 @@ function CommitDetailPane({ path, commit, onClose }: { path: string; commit: Com
               </span>
             </div>
           ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function BranchFilterPicker({
+  open,
+  onOpenChange,
+  branches,
+  selected,
+  selectedSet,
+  showRemotes,
+  onShowRemotes,
+  onToggle,
+  onSelectMany,
+  onSelectOnly,
+  onClear,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  branches: BranchInfo[];
+  selected: BranchInfo[];
+  selectedSet: Set<string>;
+  showRemotes: boolean;
+  onShowRemotes: (v: boolean) => void;
+  onToggle: (fullRef: string) => void;
+  onSelectMany: (fullRefs: string[]) => void;
+  onSelectOnly: (fullRef: string) => void;
+  onClear: () => void;
+}) {
+  const [filter, setFilter] = useState("");
+  const ref = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const down = (e: MouseEvent) => {
+      if (!ref.current?.contains(e.target as Node)) onOpenChange(false);
+    };
+    const key = (e: KeyboardEvent) => e.key === "Escape" && onOpenChange(false);
+    const blur = () => onOpenChange(false);
+    window.addEventListener("mousedown", down);
+    window.addEventListener("keydown", key);
+    window.addEventListener("blur", blur);
+    return () => {
+      window.removeEventListener("mousedown", down);
+      window.removeEventListener("keydown", key);
+      window.removeEventListener("blur", blur);
+    };
+  }, [open, onOpenChange]);
+
+  useEffect(() => {
+    if (!open) setFilter("");
+  }, [open]);
+
+  const { local, remotes, totalRemotes, currentLocal, visibleRefs } = useMemo(() => {
+    const q = filter.trim().toLowerCase();
+    const allLocal = branches.filter((b) => b.kind === "local");
+    const allRemote = branches.filter((b) => b.kind === "remote");
+    const shownLocal = q ? allLocal.filter((b) => b.name.toLowerCase().includes(q)) : allLocal;
+    const shownRemote = showRemotes ? (q ? allRemote.filter((b) => b.name.toLowerCase().includes(q)) : allRemote) : [];
+    const byRemote = new Map<string, BranchInfo[]>();
+    for (const b of shownRemote) {
+      const r = b.remote ?? "remote";
+      byRemote.set(r, [...(byRemote.get(r) ?? []), b]);
+    }
+    return {
+      local: shownLocal,
+      remotes: [...byRemote.entries()],
+      totalRemotes: allRemote.length,
+      currentLocal: allLocal.find((b) => b.isCurrent) ?? null,
+      visibleRefs: [...shownLocal, ...shownRemote].map((b) => b.fullRef),
+    };
+  }, [branches, filter, showRemotes]);
+
+  const label =
+    selected.length === 0 ? "选择分支" : selected.length === 1 ? selected[0].name : `已选 ${selected.length} 个分支`;
+  const title = selected.length > 0 ? selected.map((b) => b.name).join("、") : "选择要在图谱中展示的分支";
+
+  return (
+    <div className="picker branch-filter-picker" ref={ref}>
+      <button type="button" className={`picker-btn branch-filter-btn ${open ? "open" : ""}`} title={title} onClick={() => onOpenChange(!open)}>
+        <Icon name="branch" size={12} />
+        <span className="ellipsis">{label}</span>
+        <Icon name="caret" size={11} className="caret-down" />
+      </button>
+      {open && (
+        <div className="branch-filter-menu" role="dialog" aria-label="选择分支">
+          <div className="branch-filter-search-wrap">
+            <input
+              className="input sm picker-search"
+              autoFocus
+              placeholder="搜索分支…"
+              value={filter}
+              onChange={(e) => setFilter(e.target.value)}
+            />
+          </div>
+          <div className="branch-filter-actions">
+            <button type="button" className="link-btn" disabled={visibleRefs.length === 0} onClick={() => onSelectMany(visibleRefs)}>
+              全选
+            </button>
+            <button type="button" className="link-btn" disabled={!currentLocal} onClick={() => currentLocal && onSelectOnly(currentLocal.fullRef)}>
+              仅当前
+            </button>
+            <div className="grow" />
+            <button type="button" className="link-btn" disabled={selected.length === 0} onClick={onClear}>
+              清空
+            </button>
+          </div>
+          <div className="branch-filter-list">
+            {local.length > 0 && (
+              <>
+                <div className="branch-filter-group">本地分支 <span className="muted">{local.length}</span></div>
+                {local.map((b) => (
+                  <label key={b.fullRef} className={`branch-filter-item ${selectedSet.has(b.fullRef) ? "on" : ""}`} title={b.name}>
+                    <input type="checkbox" checked={selectedSet.has(b.fullRef)} onChange={() => onToggle(b.fullRef)} />
+                    <Icon name="branch" size={12} />
+                    <span className="ellipsis grow">{b.name}</span>
+                    {b.isCurrent && <span className="badge">当前</span>}
+                  </label>
+                ))}
+              </>
+            )}
+            {remotes.map(([remote, list]) => (
+              <div key={remote}>
+                <div className="branch-filter-group">远程 · {remote} <span className="muted">{list.length}</span></div>
+                {list.map((b) => (
+                  <label key={b.fullRef} className={`branch-filter-item ${selectedSet.has(b.fullRef) ? "on" : ""}`} title={b.name}>
+                    <input type="checkbox" checked={selectedSet.has(b.fullRef)} onChange={() => onToggle(b.fullRef)} />
+                    <Icon name="cloud" size={12} />
+                    <span className="ellipsis grow">{b.name.slice((b.remote?.length ?? 0) + 1)}</span>
+                  </label>
+                ))}
+              </div>
+            ))}
+            {local.length === 0 && remotes.length === 0 && <div className="picker-note">没有匹配的分支</div>}
+          </div>
+          {!showRemotes && totalRemotes > 0 && (
+            <div className="branch-filter-foot">
+              <span className="muted">远程分支已隐藏（{totalRemotes}）</span>
+              <button type="button" className="link-btn" onClick={() => onShowRemotes(true)}>开启显示</button>
+            </div>
+          )}
         </div>
       )}
     </div>

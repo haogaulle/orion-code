@@ -217,8 +217,23 @@ pub async fn git_branches(path: String) -> Result<git::branches::BranchList> {
 }
 
 #[tauri::command]
-pub async fn git_log(path: String, rev: Option<String>, limit: usize, search: Option<String>) -> Result<git::log::LogResult> {
-    blocking(move || git::log::log(&PathBuf::from(path), rev.as_deref(), limit.clamp(1, 50_000), search.as_deref())).await
+pub async fn git_log(
+    path: String,
+    revs: Option<Vec<String>>,
+    include_remotes: Option<bool>,
+    limit: usize,
+    search: Option<String>,
+) -> Result<git::log::LogResult> {
+    blocking(move || {
+        git::log::log(
+            &PathBuf::from(path),
+            revs.as_deref(),
+            include_remotes.unwrap_or(false),
+            limit.clamp(1, 50_000),
+            search.as_deref(),
+        )
+    })
+    .await
 }
 
 #[tauri::command]
