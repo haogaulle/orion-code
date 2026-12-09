@@ -1,6 +1,7 @@
-use super::{git, graph};
+use super::{git, git_stdin, graph};
 use crate::error::Result;
 use serde::Serialize;
+use std::collections::HashSet;
 use std::path::Path;
 
 #[derive(Serialize, Clone, Debug)]
@@ -34,31 +35,39 @@ pub struct LogResult {
     pub head: Option<String>,
 }
 
-fn parse_refs(d: &str, include_remotes: bool) -> Vec<RefLabel> {
+fn parse_refs(d: &str, include_remotes: bool, allowed_refs: Option<&HashSet<String>>) -> Vec<RefLabel> {
     let mut out = Vec::new();
     for part in d.split(", ").filter(|s| !s.is_empty()) {
         let (part, is_head) = match part.strip_prefix("HEAD -> ") {
-            Some(rest) => {
-                out.push(RefLabel { name: "HEAD".into(), kind: "head".into() });
-                (rest, true)
-            }
+            Some(rest) => (rest, true),
             None => (part, false),
         };
-        let _ = is_head;
         let label = if let Some(t) = part.strip_prefix("tag: refs/tags/") {
             RefLabel { name: t.into(), kind: "tag".into() }
         } else if let Some(b) = part.strip_prefix("refs/heads/") {
+            if allowed_refs.is_some_and(|set| !set.contains(part)) {
+                continue;
+            }
             RefLabel { name: b.into(), kind: "local".into() }
         } else if let Some(r) = part.strip_prefix("refs/remotes/") {
             if !include_remotes || r.ends_with("/HEAD") {
                 continue;
             }
+            if allowed_refs.is_some_and(|set| !set.contains(part)) {
+                continue;
+            }
             RefLabel { name: r.into(), kind: "remote".into() }
         } else if part == "HEAD" {
+            if allowed_refs.is_some_and(|set| !set.contains("HEAD")) {
+                continue;
+            }
             RefLabel { name: "HEAD".into(), kind: "head".into() }
         } else {
             continue;
         };
+        if is_head {
+            out.push(RefLabel { name: "HEAD".into(), kind: "head".into() });
+        }
         out.push(label);
     }
     out
@@ -67,7 +76,7 @@ fn parse_refs(d: &str, include_remotes: bool) -> Vec<RefLabel> {
 /// Filter a list of revisions down to those that actually resolve in `repo`.
 fn filter_existing_revs<'a>(repo: &Path, revs: &[&'a str]) -> Vec<&'a str> {
     let all_refs = git(repo, &["for-each-ref", "--format=%(refname)"]).unwrap_or_default();
-    let existing: std::collections::HashSet<&str> = all_refs.lines().collect();
+    let existing: HashSet<&str> = all_refs.lines().collect();
     let has_head = super::has_head(repo);
     revs.iter()
         .copied()
@@ -85,11 +94,76 @@ fn filter_existing_revs<'a>(repo: &Path, revs: &[&'a str]) -> Vec<&'a str> {
         .collect()
 }
 
+/// Return branch refs whose tip commit is within `days` days of `now` (unix seconds).
+/// Includes detached `HEAD` if it is within the window.
+fn active_branch_refs_at(repo: &Path, include_remotes: bool, days: u32, now: i64) -> Vec<String> {
+    let cutoff = now.saturating_sub(i64::from(days) * 86_400);
+    let mut args = vec![
+        "for-each-ref",
+        "--format=%(refname)%1f%(symref)%1f%(committerdate:unix)%1f%(authordate:unix)",
+        "refs/heads",
+    ];
+    if include_remotes {
+        args.push("refs/remotes");
+    }
+    let out = git(repo, &args).unwrap_or_default();
+    let mut refs = Vec::new();
+    for line in out.lines() {
+        let mut f = line.split('\u{1f}');
+        let Some(refname) = f.next() else { continue };
+        let symref = f.next().unwrap_or("");
+        if refname.is_empty() || !symref.is_empty() || refname.ends_with("/HEAD") {
+            continue;
+        }
+        let committer_ts = f.next().and_then(|s| s.parse::<i64>().ok()).unwrap_or(0);
+        let author_ts = f.next().and_then(|s| s.parse::<i64>().ok()).unwrap_or(0);
+        if committer_ts.max(author_ts) >= cutoff {
+            refs.push(refname.to_string());
+        }
+    }
+    if super::current_branch(repo).is_none() && super::has_head(repo) {
+        if let Ok(raw) = git(repo, &["show", "-s", "--format=%ct%x1f%at", "HEAD"]) {
+            let mut f = raw.trim().split('\u{1f}');
+            let ct = f.next().and_then(|s| s.parse::<i64>().ok()).unwrap_or(0);
+            let at = f.next().and_then(|s| s.parse::<i64>().ok()).unwrap_or(0);
+            if ct.max(at) >= cutoff {
+                refs.push("HEAD".into());
+            }
+        }
+    }
+    refs
+}
+
 /// Commit history with graph layout.
 /// - `revs = None`: all branches (excluding `refs/remotes/*` unless `include_remotes` is true).
+///   When `active_days = Some(days)` (with `days > 0`), only branches with commits within the last
+///   `days` days are included (and only those branches' ref badges are shown).
 /// - `revs = Some(list)`: only commits reachable from `list` (e.g. `["HEAD"]` or selected branch refs).
 ///   Remote refs in `list` and remote ref decorations are excluded when `include_remotes` is false.
-pub fn log(repo: &Path, revs: Option<&[String]>, include_remotes: bool, limit: usize, search: Option<&str>) -> Result<LogResult> {
+pub fn log(
+    repo: &Path,
+    revs: Option<&[String]>,
+    include_remotes: bool,
+    active_days: Option<u32>,
+    limit: usize,
+    search: Option<&str>,
+) -> Result<LogResult> {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    log_at(repo, revs, include_remotes, active_days, limit, search, now)
+}
+
+fn log_at(
+    repo: &Path,
+    revs: Option<&[String]>,
+    include_remotes: bool,
+    active_days: Option<u32>,
+    limit: usize,
+    search: Option<&str>,
+    now: i64,
+) -> Result<LogResult> {
     let fmt = "--format=%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%D%x1f%s%x1e";
     let n = format!("-n{}", limit + 1);
     let mut base_args: Vec<String> = vec!["log".into(), fmt.into(), "--topo-order".into(), "--decorate=full".into(), n];
@@ -97,18 +171,34 @@ pub fn log(repo: &Path, revs: Option<&[String]>, include_remotes: bool, limit: u
         base_args.push(format!("--grep={q}"));
         base_args.push("--regexp-ignore-case".into());
     }
+    let active_days = active_days.filter(|&d| d > 0);
     let head = git(repo, &["rev-parse", "HEAD"]).ok().map(|s| s.trim().to_string());
+    let mut allowed_refs: Option<HashSet<String>> = None;
     let raw = match revs {
-        None => {
-            let mut args = base_args;
-            args.push("--exclude=refs/stash".into());
-            if !include_remotes {
-                args.push("--exclude=refs/remotes/*".into());
+        None => match active_days {
+            None => {
+                let mut args = base_args;
+                args.push("--exclude=refs/stash".into());
+                if !include_remotes {
+                    args.push("--exclude=refs/remotes/*".into());
+                }
+                args.push("--all".into());
+                let a: Vec<&str> = args.iter().map(String::as_str).collect();
+                git(repo, &a).unwrap_or_default()
             }
-            args.push("--all".into());
-            let a: Vec<&str> = args.iter().map(String::as_str).collect();
-            git(repo, &a).unwrap_or_default()
-        }
+            Some(days) => {
+                let refs = active_branch_refs_at(repo, include_remotes, days, now);
+                if refs.is_empty() {
+                    return Ok(LogResult { commits: Vec::new(), lanes: 1, has_more: false, head });
+                }
+                let stdin = refs.join("\n");
+                allowed_refs = Some(refs.into_iter().collect());
+                let mut a: Vec<&str> = base_args.iter().map(String::as_str).collect();
+                a.push("--stdin");
+                a.push("--");
+                git_stdin(repo, &a, &stdin).unwrap_or_default()
+            }
+        },
         Some(list) => {
             let mut selected: Vec<&str> = Vec::new();
             for r in list {
@@ -128,9 +218,9 @@ pub fn log(repo: &Path, revs: Option<&[String]>, include_remotes: bool, limit: u
             }
             let run_revs = |refs: &[&str]| -> Result<String> {
                 let mut a: Vec<&str> = base_args.iter().map(String::as_str).collect();
-                a.extend_from_slice(refs);
+                a.push("--stdin");
                 a.push("--");
-                git(repo, &a)
+                git_stdin(repo, &a, &refs.join("\n"))
             };
             match run_revs(&selected) {
                 Ok(out) => out,
@@ -182,7 +272,7 @@ pub fn log(repo: &Path, revs: Option<&[String]>, include_remotes: bool, limit: u
             author,
             email,
             time,
-            refs: parse_refs(&refs, include_remotes),
+            refs: parse_refs(&refs, include_remotes, allowed_refs.as_ref()),
             subject,
             graph,
         })
@@ -309,6 +399,22 @@ mod tests {
             self.git(&["commit", "-q", "-m", msg]);
             self.git(&["rev-parse", "HEAD"]).trim().to_string()
         }
+        fn commit_at(&self, file: &str, content: &str, msg: &str, ts: i64) -> String {
+            std::fs::write(self.0.join(file), content).unwrap();
+            self.git(&["add", "-A"]);
+            let date = format!("{ts} +0000");
+            let out = crate::proc::command("git")
+                .current_dir(&self.0)
+                .args(["commit", "-q", "-m", msg])
+                .env("GIT_AUTHOR_DATE", &date)
+                .env("GIT_COMMITTER_DATE", &date)
+                .env("GIT_TERMINAL_PROMPT", "0")
+                .env("LC_ALL", "C")
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "commit_at failed: {}", String::from_utf8_lossy(&out.stderr));
+            self.git(&["rev-parse", "HEAD"]).trim().to_string()
+        }
     }
     impl Drop for TempRepo {
         fn drop(&mut self) {
@@ -322,6 +428,10 @@ mod tests {
 
     fn has_remote_ref(res: &LogResult) -> bool {
         res.commits.iter().any(|c| c.refs.iter().any(|r| r.kind == "remote"))
+    }
+
+    fn all_ref_names(res: &LogResult) -> Vec<&str> {
+        res.commits.iter().flat_map(|c| c.refs.iter().map(|r| r.name.as_str())).collect()
     }
 
     #[test]
@@ -340,16 +450,16 @@ mod tests {
         r.git(&["checkout", "-q", "main"]);
         r.git(&["branch", "-q", "-D", "tmp-remote"]);
 
-        // Default: include_remotes = false -> remote-only commit and remote ref badges excluded.
-        let res_no_rem = log(&r.0, None, false, 100, None).unwrap();
+        // include_remotes = false -> remote-only commit and remote ref badges excluded.
+        let res_no_rem = log(&r.0, None, false, None, 100, None).unwrap();
         let s_no_rem = subjects(&res_no_rem);
         assert!(s_no_rem.contains(&"base"));
         assert!(s_no_rem.contains(&"local-only"));
         assert!(!s_no_rem.contains(&"remote-only"));
         assert!(!has_remote_ref(&res_no_rem));
 
-        // Enabled: include_remotes = true -> remote-only commit and remote ref badges included.
-        let res_rem = log(&r.0, None, true, 100, None).unwrap();
+        // include_remotes = true -> remote-only commit and remote ref badges included.
+        let res_rem = log(&r.0, None, true, None, 100, None).unwrap();
         let s_rem = subjects(&res_rem);
         assert!(s_rem.contains(&"base"));
         assert!(s_rem.contains(&"local-only"));
@@ -379,13 +489,13 @@ mod tests {
 
         // Only branch-a selected
         let refs_a = vec!["refs/heads/branch-a".to_string()];
-        let res_a = log(&r.0, Some(&refs_a), false, 100, None).unwrap();
+        let res_a = log(&r.0, Some(&refs_a), false, None, 100, None).unwrap();
         assert_eq!(subjects(&res_a), vec!["commit-a", "base"]);
         assert!(!has_remote_ref(&res_a));
 
         // branch-a + branch-b selected
         let refs_ab = vec!["refs/heads/branch-a".to_string(), "refs/heads/branch-b".to_string()];
-        let res_ab = log(&r.0, Some(&refs_ab), false, 100, None).unwrap();
+        let res_ab = log(&r.0, Some(&refs_ab), false, None, 100, None).unwrap();
         let s_ab = subjects(&res_ab);
         assert_eq!(s_ab.len(), 3);
         assert!(s_ab.contains(&"commit-a"));
@@ -394,11 +504,11 @@ mod tests {
 
         // branch-a + remote branch-c: hidden when include_remotes = false, shown when true
         let refs_ar = vec!["refs/heads/branch-a".to_string(), "refs/remotes/origin/branch-c".to_string()];
-        let res_ar_off = log(&r.0, Some(&refs_ar), false, 100, None).unwrap();
+        let res_ar_off = log(&r.0, Some(&refs_ar), false, None, 100, None).unwrap();
         assert_eq!(subjects(&res_ar_off), vec!["commit-a", "base"]);
         assert!(!has_remote_ref(&res_ar_off));
 
-        let res_ar_on = log(&r.0, Some(&refs_ar), true, 100, None).unwrap();
+        let res_ar_on = log(&r.0, Some(&refs_ar), true, None, 100, None).unwrap();
         let s_ar_on = subjects(&res_ar_on);
         assert_eq!(s_ar_on.len(), 3);
         assert!(s_ar_on.contains(&"commit-a"));
@@ -407,20 +517,116 @@ mod tests {
 
         // Empty selection returns empty commit list cleanly
         let empty: Vec<String> = vec![];
-        let res_empty = log(&r.0, Some(&empty), false, 100, None).unwrap();
+        let res_empty = log(&r.0, Some(&empty), false, None, 100, None).unwrap();
         assert!(res_empty.commits.is_empty());
 
         // Stale/deleted ref in selection does not break remaining valid refs
         let refs_stale = vec!["refs/heads/branch-a".to_string(), "refs/heads/deleted".to_string()];
-        let res_stale = log(&r.0, Some(&refs_stale), false, 100, None).unwrap();
+        let res_stale = log(&r.0, Some(&refs_stale), false, None, 100, None).unwrap();
         assert_eq!(subjects(&res_stale), vec!["commit-a", "base"]);
 
         // Current branch (HEAD = main) hides remote ref badges when include_remotes = false
         let head_ref = vec!["HEAD".to_string()];
-        let res_head_off = log(&r.0, Some(&head_ref), false, 100, None).unwrap();
+        let res_head_off = log(&r.0, Some(&head_ref), false, None, 100, None).unwrap();
         assert_eq!(subjects(&res_head_off), vec!["base"]);
         assert!(!has_remote_ref(&res_head_off));
-        let res_head_on = log(&r.0, Some(&head_ref), true, 100, None).unwrap();
+        let res_head_on = log(&r.0, Some(&head_ref), true, None, 100, None).unwrap();
         assert!(has_remote_ref(&res_head_on));
+    }
+
+    #[test]
+    fn active_days_filters_branches_by_recency_and_keeps_ancestors() {
+        let r = TempRepo::new("active-days");
+        let now: i64 = 1_800_000_000;
+        let day = 86_400;
+
+        // Base commit is 60 days old; main stays on base (stale)
+        let base = r.commit_at("base", "0", "base-60d", now - 60 * day);
+        r.git(&["update-ref", "refs/remotes/origin/stale-base", &base]);
+
+        // Local branch with commit 3 days ago
+        r.git(&["checkout", "-q", "-b", "recent-3d"]);
+        r.commit_at("d3", "1", "commit-3d", now - 3 * day);
+
+        // Remote branch with commit 5 days ago
+        r.git(&["checkout", "-q", "main"]);
+        r.git(&["checkout", "-q", "-b", "tmp-rem-5d"]);
+        let rem5 = r.commit_at("r5", "1", "remote-5d", now - 5 * day);
+        r.git(&["update-ref", "refs/remotes/origin/rem-5d", &rem5]);
+        r.git(&["checkout", "-q", "main"]);
+        r.git(&["branch", "-q", "-D", "tmp-rem-5d"]);
+
+        // Local branch with commit 10 days ago (within 15d, outside 7d)
+        r.git(&["checkout", "-q", "-b", "mid-10d"]);
+        r.commit_at("d10", "1", "commit-10d", now - 10 * day);
+
+        // Remote branch with commit 20 days ago (within 30d, outside 15d)
+        r.git(&["checkout", "-q", "main"]);
+        r.git(&["checkout", "-q", "-b", "tmp-rem-20d"]);
+        let rem20 = r.commit_at("r20", "1", "remote-20d", now - 20 * day);
+        r.git(&["update-ref", "refs/remotes/origin/rem-20d", &rem20]);
+        r.git(&["checkout", "-q", "main"]);
+        r.git(&["branch", "-q", "-D", "tmp-rem-20d"]);
+
+        // Local branch with commit 45 days ago (only in unlimited)
+        r.git(&["checkout", "-q", "-b", "old-45d"]);
+        r.commit_at("d45", "1", "commit-45d", now - 45 * day);
+
+        // Leave HEAD on stale main (60d old)
+        r.git(&["checkout", "-q", "main"]);
+
+        // 7 days with remotes: recent-3d + origin/rem-5d + their shared ancestor base-60d
+        let res_7 = log_at(&r.0, None, true, Some(7), 100, None, now).unwrap();
+        let s7 = subjects(&res_7);
+        assert!(s7.contains(&"commit-3d"));
+        assert!(s7.contains(&"remote-5d"));
+        assert!(s7.contains(&"base-60d"));
+        assert!(!s7.contains(&"commit-10d"));
+        assert!(!s7.contains(&"remote-20d"));
+        assert!(!s7.contains(&"commit-45d"));
+        // Filtered-out branch refs (main, origin/stale-base) and HEAD->main must not pollute base-60d
+        let refs7 = all_ref_names(&res_7);
+        assert!(refs7.contains(&"recent-3d"));
+        assert!(refs7.contains(&"origin/rem-5d"));
+        assert!(!refs7.contains(&"main"));
+        assert!(!refs7.contains(&"HEAD"));
+        assert!(!refs7.contains(&"origin/stale-base"));
+
+        // 7 days without remotes: only recent-3d + base-60d
+        let res_7_local = log_at(&r.0, None, false, Some(7), 100, None, now).unwrap();
+        let s7_local = subjects(&res_7_local);
+        assert!(s7_local.contains(&"commit-3d"));
+        assert!(s7_local.contains(&"base-60d"));
+        assert!(!s7_local.contains(&"remote-5d"));
+        assert!(!has_remote_ref(&res_7_local));
+
+        // 15 days with remotes: adds mid-10d
+        let res_15 = log_at(&r.0, None, true, Some(15), 100, None, now).unwrap();
+        let s15 = subjects(&res_15);
+        assert!(s15.contains(&"commit-3d"));
+        assert!(s15.contains(&"remote-5d"));
+        assert!(s15.contains(&"commit-10d"));
+        assert!(!s15.contains(&"remote-20d"));
+        assert!(!s15.contains(&"commit-45d"));
+
+        // 30 days with remotes: adds origin/rem-20d
+        let res_30 = log_at(&r.0, None, true, Some(30), 100, None, now).unwrap();
+        let s30 = subjects(&res_30);
+        assert!(s30.contains(&"commit-3d"));
+        assert!(s30.contains(&"remote-5d"));
+        assert!(s30.contains(&"commit-10d"));
+        assert!(s30.contains(&"remote-20d"));
+        assert!(!s30.contains(&"commit-45d"));
+
+        // Unlimited (None): shows everything including old-45d and stale refs
+        let res_all = log_at(&r.0, None, true, None, 100, None, now).unwrap();
+        let sall = subjects(&res_all);
+        assert!(sall.contains(&"commit-45d"));
+        assert!(all_ref_names(&res_all).contains(&"main"));
+        assert!(all_ref_names(&res_all).contains(&"HEAD"));
+
+        // Narrow window with no matching branches returns empty cleanly
+        let res_none = log_at(&r.0, None, true, Some(1), 100, None, now).unwrap();
+        assert!(res_none.commits.is_empty());
     }
 }

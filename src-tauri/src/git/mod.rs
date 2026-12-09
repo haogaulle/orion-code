@@ -27,6 +27,36 @@ pub fn git(cwd: &Path, args: &[&str]) -> Result<String> {
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
+/// Run git in `cwd` with `input` piped to stdin; returns stdout or an error containing stderr.
+pub fn git_stdin(cwd: &Path, args: &[&str], input: &str) -> Result<String> {
+    use std::io::Write;
+    use std::process::Stdio;
+    let mut child = crate::proc::command("git")
+        .current_dir(cwd)
+        .args(args)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("LC_ALL", "C")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let stdin = child.stdin.take();
+    let out = std::thread::scope(|s| {
+        if let Some(mut pipe) = stdin {
+            s.spawn(move || {
+                let _ = pipe.write_all(input.as_bytes());
+            });
+        }
+        child.wait_with_output()
+    })?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        let msg = if err.is_empty() { String::from_utf8_lossy(&out.stdout).trim().to_string() } else { err };
+        bail!("git {}: {}", args.first().copied().unwrap_or(""), msg);
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
 /// Like [`git`] but returns raw bytes (for -z output).
 pub fn git_bytes(cwd: &Path, args: &[&str]) -> Result<Vec<u8>> {
     let out = crate::proc::command("git")

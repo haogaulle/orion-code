@@ -15,6 +15,13 @@ import { abortOp, continueOp, OP_NAME, skipOp, useRepoOp } from "../components/O
 const PAGE = 1500;
 
 type LogMode = "all" | "current" | "selected";
+type BranchDays = 7 | 15 | 30 | null;
+const BRANCH_DAY_OPTIONS: { value: BranchDays; label: string; buttonLabel: string; desc: string }[] = [
+  { value: 7, label: "近 7 天", buttonLabel: "近 7 天", desc: "仅展示 7 天内有提交的分支" },
+  { value: 15, label: "近 15 天", buttonLabel: "近 15 天", desc: "仅展示 15 天内有提交的分支" },
+  { value: 30, label: "近 30 天", buttonLabel: "近 30 天", desc: "仅展示 30 天内有提交的分支" },
+  { value: null, label: "不限", buttonLabel: "时间不限", desc: "展示全部时间的分支" },
+];
 type SideData = { path: string; branches: BranchList; overview: RepoOverview; worktrees: WorktreeEntry[] };
 /** `key` identifies path + filters the log was loaded for. */
 type LogData = { key: string; limit: number; data: LogResult };
@@ -62,7 +69,8 @@ export function BranchesView({ path: initialPath }: { path: string }) {
   const [logLoading, setLogLoading] = useState(false);
   const [limit, setLimit] = useState(PAGE);
   const [logMode, setLogMode] = useState<LogMode>("all");
-  const [showRemotes, setShowRemotes] = useState(false);
+  const [showRemotes, setShowRemotes] = useState(true);
+  const [branchDays, setBranchDays] = useState<BranchDays>(7);
   const [selectedRefs, setSelectedRefs] = useState<string[]>([]);
   const [branchMenuOpen, setBranchMenuOpen] = useState(false);
   const [search, setSearch] = useState("");
@@ -150,8 +158,9 @@ export function BranchesView({ path: initialPath }: { path: string }) {
     [effectiveSelected, branchByRef],
   );
 
+  const activeDays = logMode === "all" ? branchDays : null;
   const logRevsKey = logMode === "all" ? "*" : logMode === "current" ? "HEAD" : effectiveSelected.join("\0");
-  const logKey = `${path}\n${logMode}\n${showRemotes}\n${logRevsKey}\n${query}`;
+  const logKey = `${path}\n${logMode}\n${showRemotes}\n${activeDays ?? "all"}\n${logRevsKey}\n${query}`;
   const logRevsRef = useRef<string[] | null>(null);
   logRevsRef.current = logMode === "all" ? null : logMode === "current" ? ["HEAD"] : effectiveSelected;
 
@@ -159,7 +168,7 @@ export function BranchesView({ path: initialPath }: { path: string }) {
     const id = ++logSeq.current;
     setLogLoading(true);
     api
-      .gitLog(path, limit, logRevsRef.current, query || null, showRemotes)
+      .gitLog(path, limit, logRevsRef.current, query || null, showRemotes, activeDays)
       .then((data) => {
         if (id === logSeq.current) setLogData({ key: logKey, limit, data });
       })
@@ -169,12 +178,12 @@ export function BranchesView({ path: initialPath }: { path: string }) {
         setLogLoading(false);
         loadingMore.current = false;
       });
-  }, [path, limit, query, showRemotes, logKey, gitTick]);
+  }, [path, limit, query, showRemotes, activeDays, logKey, gitTick]);
 
   const logSamePath = !!logData && logData.key.startsWith(`${path}\n`);
   const log = logSamePath ? logData!.data : null;
   const logFresh = logData?.key === logKey;
-  /** Filter (全部/当前/指定分支, remote toggle, search) changed: old rows stay, dimmed. */
+  /** Filter (全部/当前/指定分支, active days, remote toggle, search) changed: old rows stay, dimmed. */
   const logStale = logLoading && !!log && !logFresh;
   const loadingMoreNow = logLoading && logFresh && limit > logData!.limit;
   const switching = !branches || !log;
@@ -198,6 +207,12 @@ export function BranchesView({ path: initialPath }: { path: string }) {
 
   const toggleShowRemotes = (next: boolean) => {
     setShowRemotes(next);
+    setLimit(PAGE);
+  };
+
+  const changeBranchDays = (next: BranchDays) => {
+    if (next === branchDays) return;
+    setBranchDays(next);
     setLimit(PAGE);
   };
 
@@ -642,6 +657,7 @@ export function BranchesView({ path: initialPath }: { path: string }) {
             <button className={logMode === "current" ? "on" : ""} onClick={() => switchMode("current")}>当前分支</button>
             <button className={logMode === "selected" ? "on" : ""} onClick={() => switchMode("selected")}>指定分支</button>
           </div>
+          {logMode === "all" && <BranchDaysPicker value={branchDays} onChange={changeBranchDays} />}
           {logMode === "selected" && (
             <BranchFilterPicker
               open={branchMenuOpen}
@@ -666,7 +682,7 @@ export function BranchesView({ path: initialPath }: { path: string }) {
               }}
             />
           )}
-          <label className={`remote-toggle ${showRemotes ? "on" : ""}`} title="在提交图谱中展示远程分支（默认关闭）">
+          <label className={`remote-toggle ${showRemotes ? "on" : ""}`} title="在提交图谱中展示远程分支（默认开启）">
             <input type="checkbox" checked={showRemotes} onChange={(e) => toggleShowRemotes(e.target.checked)} />
             <span className="toggle-track"><span className="toggle-thumb" /></span>
             <Icon name="cloud" size={12} />
@@ -738,6 +754,20 @@ export function BranchesView({ path: initialPath }: { path: string }) {
               <button type="button" className="btn sm" style={{ marginTop: 10 }} onClick={() => setBranchMenuOpen(true)}>
                 <Icon name="branch" size={12} /> 选择分支
               </button>
+            </div>
+          ) : logMode === "all" && branchDays !== null ? (
+            <div className="empty">
+              <div>{query ? `近 ${branchDays} 天有提交的分支中没有匹配的提交` : `近 ${branchDays} 天内没有有提交的分支`}</div>
+              <div className="row" style={{ marginTop: 10, gap: 8, justifyContent: "center" }}>
+                {branchDays < 30 && (
+                  <button type="button" className="btn sm" onClick={() => changeBranchDays(30)}>
+                    查看近 30 天
+                  </button>
+                )}
+                <button type="button" className="btn sm" onClick={() => changeBranchDays(null)}>
+                  不限时间
+                </button>
+              </div>
             </div>
           ) : (
             <div className="empty">没有提交</div>
@@ -951,6 +981,69 @@ function BranchFilterPicker({
               <button type="button" className="link-btn" onClick={() => onShowRemotes(true)}>开启显示</button>
             </div>
           )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function BranchDaysPicker({ value, onChange }: { value: BranchDays; onChange: (next: BranchDays) => void }) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const down = (e: MouseEvent) => {
+      if (!ref.current?.contains(e.target as Node)) setOpen(false);
+    };
+    const key = (e: KeyboardEvent) => e.key === "Escape" && setOpen(false);
+    const blur = () => setOpen(false);
+    window.addEventListener("mousedown", down);
+    window.addEventListener("keydown", key);
+    window.addEventListener("blur", blur);
+    return () => {
+      window.removeEventListener("mousedown", down);
+      window.removeEventListener("keydown", key);
+      window.removeEventListener("blur", blur);
+    };
+  }, [open]);
+
+  const current = BRANCH_DAY_OPTIONS.find((o) => o.value === value) ?? BRANCH_DAY_OPTIONS[0];
+
+  return (
+    <div className="picker branch-days-picker" ref={ref}>
+      <button
+        type="button"
+        className={`picker-btn branch-days-btn ${value !== null ? "active" : ""} ${open ? "open" : ""}`}
+        title={`分支活跃时间：${current.desc}`}
+        onClick={() => setOpen((o) => !o)}
+      >
+        <Icon name="history" size={12} />
+        <span className="ellipsis">{current.buttonLabel}</span>
+        <Icon name="caret" size={11} className="caret-down" />
+      </button>
+      {open && (
+        <div className="branch-days-menu" role="listbox" aria-label="分支活跃时间">
+          <div className="picker-head">分支活跃时间</div>
+          {BRANCH_DAY_OPTIONS.map((o) => (
+            <button
+              key={String(o.value ?? "all")}
+              type="button"
+              role="option"
+              aria-selected={o.value === value}
+              className="picker-item"
+              onClick={() => {
+                setOpen(false);
+                onChange(o.value);
+              }}
+            >
+              <span className="check">{o.value === value && <Icon name="check" size={13} />}</span>
+              <span className="picker-text">
+                <span className="ellipsis">{o.label}</span>
+                <span className="picker-desc">{o.desc}</span>
+              </span>
+            </button>
+          ))}
         </div>
       )}
     </div>
