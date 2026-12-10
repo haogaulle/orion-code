@@ -1,4 +1,4 @@
-import { memo, useEffect, useImperativeHandle, useRef, useState, forwardRef } from "react";
+import { memo, useEffect, useImperativeHandle, useRef, useState, forwardRef, type ReactNode } from "react";
 import type { Commit } from "../lib/types";
 import { fmtDate, graphColor } from "../lib/util";
 
@@ -37,7 +37,8 @@ export const CommitGraph = forwardRef<CommitGraphHandle, {
   onSelect: (c: Commit) => void;
   onMenu: (e: React.MouseEvent, c: Commit) => void;
   onNearEnd?: () => void;
-}>(function CommitGraph({ commits, lanes, head, selected, onSelect, onMenu, onNearEnd }, ref) {
+  footer?: ReactNode;
+}>(function CommitGraph({ commits, lanes, head, selected, onSelect, onMenu, onNearEnd, footer }, ref) {
   const box = useRef<HTMLDivElement>(null);
   const [scrollTop, setScrollTop] = useState(0);
   const [height, setHeight] = useState(600);
@@ -100,6 +101,7 @@ export const CommitGraph = forwardRef<CommitGraphHandle, {
   return (
     <div className="graph-scroll" ref={box} onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}>
       <div style={{ height: commits.length * ROW, position: "relative" }}>{rows}</div>
+      {footer}
     </div>
   );
 });

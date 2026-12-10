@@ -222,6 +222,7 @@ pub async fn git_log(
     revs: Option<Vec<String>>,
     include_remotes: Option<bool>,
     active_days: Option<u32>,
+    since_days: Option<u32>,
     limit: usize,
     search: Option<String>,
 ) -> Result<git::log::LogResult> {
@@ -231,6 +232,7 @@ pub async fn git_log(
             revs.as_deref(),
             include_remotes.unwrap_or(true),
             active_days,
+            since_days,
             limit.clamp(1, 50_000),
             search.as_deref(),
         )

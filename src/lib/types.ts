@@ -329,6 +329,7 @@ export interface LogResult {
   commits: Commit[];
   lanes: number;
   hasMore: boolean;
+  hasOlder: boolean;
   head?: string | null;
 }
 

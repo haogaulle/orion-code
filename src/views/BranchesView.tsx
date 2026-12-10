@@ -13,6 +13,7 @@ import { CommitGraph, CommitGraphHandle } from "./CommitGraph";
 import { abortOp, continueOp, OP_NAME, skipOp, useRepoOp } from "../components/OpBar";
 
 const PAGE = 1500;
+const MONTH_DAYS = 30;
 
 type LogMode = "all" | "current" | "selected";
 type BranchDays = 7 | 15 | 30 | null;
@@ -24,7 +25,7 @@ const BRANCH_DAY_OPTIONS: { value: BranchDays; label: string; buttonLabel: strin
 ];
 type SideData = { path: string; branches: BranchList; overview: RepoOverview; worktrees: WorktreeEntry[] };
 /** `key` identifies path + filters the log was loaded for. */
-type LogData = { key: string; limit: number; data: LogResult };
+type LogData = { key: string; limit: number; sinceMonths: number | null; data: LogResult };
 
 /** Progress text shown while a git action runs. */
 const OP_LABEL: Partial<Record<GitAction["op"], string>> = {
@@ -68,6 +69,7 @@ export function BranchesView({ path: initialPath }: { path: string }) {
   const [logData, setLogData] = useState<LogData | null>(null);
   const [logLoading, setLogLoading] = useState(false);
   const [limit, setLimit] = useState(PAGE);
+  const [sinceMonths, setSinceMonths] = useState<number | null>(1);
   const [logMode, setLogMode] = useState<LogMode>("all");
   const [showRemotes, setShowRemotes] = useState(true);
   const [branchDays, setBranchDays] = useState<BranchDays>(7);
@@ -111,6 +113,7 @@ export function BranchesView({ path: initialPath }: { path: string }) {
   useEffect(() => {
     setSelected(null);
     setLimit(PAGE);
+    setSinceMonths(1);
   }, [path]);
 
   // Branches/overview/worktrees are cheap; the log can take seconds on a big
@@ -159,6 +162,7 @@ export function BranchesView({ path: initialPath }: { path: string }) {
   );
 
   const activeDays = logMode === "all" ? branchDays : null;
+  const sinceDays = sinceMonths === null ? null : sinceMonths * MONTH_DAYS;
   const logRevsKey = logMode === "all" ? "*" : logMode === "current" ? "HEAD" : effectiveSelected.join("\0");
   const logKey = `${path}\n${logMode}\n${showRemotes}\n${activeDays ?? "all"}\n${logRevsKey}\n${query}`;
   const logRevsRef = useRef<string[] | null>(null);
@@ -168,9 +172,9 @@ export function BranchesView({ path: initialPath }: { path: string }) {
     const id = ++logSeq.current;
     setLogLoading(true);
     api
-      .gitLog(path, limit, logRevsRef.current, query || null, showRemotes, activeDays)
+      .gitLog(path, limit, logRevsRef.current, query || null, showRemotes, activeDays, sinceDays)
       .then((data) => {
-        if (id === logSeq.current) setLogData({ key: logKey, limit, data });
+        if (id === logSeq.current) setLogData({ key: logKey, limit, sinceMonths, data });
       })
       .catch((e) => id === logSeq.current && useStore.getState().toast(errMsg(e), "error"))
       .finally(() => {
@@ -178,14 +182,17 @@ export function BranchesView({ path: initialPath }: { path: string }) {
         setLogLoading(false);
         loadingMore.current = false;
       });
-  }, [path, limit, query, showRemotes, activeDays, logKey, gitTick]);
+  }, [path, limit, query, showRemotes, activeDays, sinceDays, sinceMonths, logKey, gitTick]);
 
   const logSamePath = !!logData && logData.key.startsWith(`${path}\n`);
   const log = logSamePath ? logData!.data : null;
   const logFresh = logData?.key === logKey;
   /** Filter (全部/当前/指定分支, active days, remote toggle, search) changed: old rows stay, dimmed. */
   const logStale = logLoading && !!log && !logFresh;
-  const loadingMoreNow = logLoading && logFresh && limit > logData!.limit;
+  const loadingLimitNow = logLoading && logFresh && limit > logData!.limit;
+  const loadingOlderNow = logLoading && logFresh && sinceMonths !== logData!.sinceMonths;
+  const loadingMoreNow = loadingLimitNow || loadingOlderNow;
+  const loadedMonths = logFresh ? logData!.sinceMonths : sinceMonths;
   const switching = !branches || !log;
 
   const switchMode = (next: LogMode) => {
@@ -214,6 +221,14 @@ export function BranchesView({ path: initialPath }: { path: string }) {
     if (next === branchDays) return;
     setBranchDays(next);
     setLimit(PAGE);
+  };
+
+  const loadOneMoreMonth = () => {
+    setSinceMonths((m) => (m === null ? null : m + 1));
+  };
+
+  const loadAllTime = () => {
+    setSinceMonths(null);
   };
 
   const toggleSelectedRef = (fullRef: string) => {
@@ -696,7 +711,9 @@ export function BranchesView({ path: initialPath }: { path: string }) {
           <div className="grow" />
           <span className="muted small row">
             {logLoading && <span className="spinner" />}
-            {log && !logStale ? `${log.commits.length}${log.hasMore ? "+" : ""} 个提交` : "加载中…"}
+            {log && !logStale
+              ? `${loadedMonths !== null && log.hasOlder ? `近 ${loadedMonths} 个月 · ` : ""}${log.commits.length}${log.hasMore ? "+" : ""} 个提交`
+              : "加载中…"}
           </span>
         </div>
         {logMode === "selected" && effectiveSelectedInfos.length > 0 && (
@@ -744,6 +761,28 @@ export function BranchesView({ path: initialPath }: { path: string }) {
             onSelect={setSelected}
             onMenu={commitMenu}
             onNearEnd={onNearEnd}
+            footer={
+              log.commits.length > 0 && !logStale && !log.hasMore && (log.hasOlder || loadingOlderNow) ? (
+                <div className="graph-footer">
+                  {loadingOlderNow ? (
+                    <span className="muted small row">
+                      <span className="spinner" />
+                      {sinceMonths === null ? "正在加载全部提交…" : `正在加载近 ${sinceMonths} 个月提交…`}
+                    </span>
+                  ) : (
+                    <>
+                      <span className="muted small">已展示近 {loadedMonths} 个月内的提交</span>
+                      <button type="button" className="btn sm" onClick={loadOneMoreMonth}>
+                        加载更多（+1 个月）
+                      </button>
+                      <button type="button" className="link-btn small" onClick={loadAllTime}>
+                        加载全部
+                      </button>
+                    </>
+                  )}
+                </div>
+              ) : undefined
+            }
           />
           </div>
         )}
@@ -754,6 +793,18 @@ export function BranchesView({ path: initialPath }: { path: string }) {
               <button type="button" className="btn sm" style={{ marginTop: 10 }} onClick={() => setBranchMenuOpen(true)}>
                 <Icon name="branch" size={12} /> 选择分支
               </button>
+            </div>
+          ) : log.hasOlder && loadedMonths !== null ? (
+            <div className="empty">
+              <div>{query ? `近 ${loadedMonths} 个月内没有匹配的提交` : `近 ${loadedMonths} 个月内没有提交`}</div>
+              <div className="row" style={{ marginTop: 10, gap: 8, justifyContent: "center" }}>
+                <button type="button" className="btn sm" disabled={loadingOlderNow} onClick={loadOneMoreMonth}>
+                  {loadingOlderNow && sinceMonths !== null ? "加载中…" : "再加载 1 个月"}
+                </button>
+                <button type="button" className="btn sm" disabled={loadingOlderNow} onClick={loadAllTime}>
+                  加载全部
+                </button>
+              </div>
             </div>
           ) : logMode === "all" && branchDays !== null ? (
             <div className="empty">
@@ -773,7 +824,7 @@ export function BranchesView({ path: initialPath }: { path: string }) {
             <div className="empty">没有提交</div>
           )
         )}
-        {loadingMoreNow && <div className="load-more"><span className="spinner" /> 加载更多提交…</div>}
+        {loadingLimitNow && <div className="load-more"><span className="spinner" /> 加载更多提交…</div>}
       </div>
 
       {selected && <CommitDetailPane path={path} commit={selected} onClose={() => setSelected(null)} />}
