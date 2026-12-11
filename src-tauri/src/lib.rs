@@ -240,6 +240,7 @@ pub fn run() {
             commands::git_op_state,
             commands::session_create,
             commands::session_detail,
+            commands::session_search,
             commands::session_send,
             commands::attachment_save,
             commands::attachment_info,

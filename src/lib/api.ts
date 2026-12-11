@@ -75,6 +75,7 @@ export const api = {
   sessionCreate: (input: { scope: T.Scope; agent: T.AgentKind; title?: string; model?: string; access?: T.Access }) =>
     invoke<T.SessionMeta>("session_create", { input }),
   sessionDetail: (id: string) => invoke<{ meta: T.SessionMeta; items: T.ChatItem[] }>("session_detail", { id }),
+  sessionSearch: (scope: T.Scope, query: string) => invoke<T.SessionSearchHit[]>("session_search", { scope, query }),
   sessionSend: (id: string, text: string, attachments: T.Attachment[] = []) => invoke<void>("session_send", { id, text, attachments }),
   attachmentSave: (sessionId: string, name: string, mime: string, data: string) =>
     invoke<T.Attachment>("attachment_save", { sessionId, name, mime, data }),

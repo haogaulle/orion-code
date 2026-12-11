@@ -14,6 +14,7 @@ pub mod models;
 pub mod oneshot;
 pub mod resume;
 pub mod runcmd;
+pub mod search;
 pub mod skills;
 
 pub fn is_valid_agent(agent: &str) -> bool {

@@ -85,6 +85,14 @@ export interface SessionMeta {
   extraScopes?: Scope[];
 }
 
+export interface SessionSearchHit {
+  id: string;
+  /** True when the session title itself matched all query terms. */
+  titleMatch: boolean;
+  /** Short excerpt around the best matching content in the transcript, if any. */
+  snippet?: string | null;
+}
+
 export interface Opener {
   id: string;
   name: string;

@@ -333,6 +333,12 @@ pub async fn session_detail(app: AppHandle, id: String) -> Result<agent::Session
     blocking(move || agent::detail(&store(&app), &id)).await
 }
 
+/// Async + blocking pool: scanning transcript files across a scope must not stall the UI thread.
+#[tauri::command]
+pub async fn session_search(app: AppHandle, scope: Scope, query: String) -> Result<Vec<agent::search::SessionSearchHit>> {
+    blocking(move || Ok(agent::search::search(&store(&app), &scope, &query))).await
+}
+
 #[tauri::command]
 pub async fn session_send(app: AppHandle, id: String, text: String, attachments: Option<Vec<agent::attach::Attachment>>) -> Result<()> {
     agent::send(app, id, text, attachments.unwrap_or_default()).await

@@ -1,9 +1,9 @@
-import { useEffect, useState, type MouseEvent } from "react";
+import { useEffect, useMemo, useState, type MouseEvent } from "react";
 import { api } from "../lib/api";
 import { run, scopeKey, useStore } from "../lib/store";
 import { AGENT_KINDS, AGENT_LABEL, AGENT_SHORT, defaultAgentOf } from "../lib/agents";
-import type { AgentKind, Scope } from "../lib/types";
-import { errMsg, timeAgo } from "../lib/util";
+import type { AgentKind, Scope, SessionMeta, SessionSearchHit } from "../lib/types";
+import { errMsg, samePath, timeAgo } from "../lib/util";
 import { openMenu } from "../components/ContextMenu";
 import { confirmOk, promptDialog } from "../components/Dialogs";
 import { Icon } from "../components/Icon";
@@ -12,6 +12,45 @@ import { FilePreview } from "./FilePreview";
 import { usePreview } from "../lib/preview";
 import { isSideToggleKey, SIDE_TOGGLE_HINT } from "../lib/keys";
 import { ChatView } from "./ChatView";
+
+/** Number of recent sessions shown before collapsing older ones. */
+const DEFAULT_VISIBLE_SESSIONS = 10;
+const SEARCH_DEBOUNCE_MS = 160;
+
+function matchesScope(a: Scope, b: Scope): boolean {
+  if (a.kind !== b.kind) return false;
+  return a.kind === "worktree" ? samePath(a.id, b.id) : a.id === b.id;
+}
+
+function escapeRegExp(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function HighlightText({ text, terms }: { text: string; terms: string[] }) {
+  if (terms.length === 0 || !text) return <>{text}</>;
+  const uniq = [...new Set(terms)].sort((a, b) => b.length - a.length);
+  const re = new RegExp(`(${uniq.map(escapeRegExp).join("|")})`, "gi");
+  const parts = text.split(re);
+  return (
+    <>
+      {parts.map((part, i) =>
+        i % 2 === 1 ? (
+          <mark key={i} className="session-match">
+            {part}
+          </mark>
+        ) : (
+          part
+        ),
+      )}
+    </>
+  );
+}
+
+interface SearchState {
+  query: string;
+  hits: SessionSearchHit[] | null;
+  loading: boolean;
+}
 
 export function SessionsView({ scope }: { scope: Scope }) {
   const all = useStore((s) => s.sessions);
@@ -43,10 +82,19 @@ export function SessionsView({ scope }: { scope: Scope }) {
   const [selectMode, setSelectMode] = useState(false);
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [anchor, setAnchor] = useState<string | null>(null);
+  /** Whether sessions beyond DEFAULT_VISIBLE_SESSIONS are manually expanded. */
+  const [expanded, setExpanded] = useState(false);
+  /** Search query matching session title or transcript content. */
+  const [search, setSearch] = useState("");
+  const [searchState, setSearchState] = useState<SearchState>({ query: "", hits: null, loading: false });
 
-  const sessions = all
-    .filter((s) => s.scope.kind === scope.kind && s.scope.id === scope.id)
-    .sort((a, b) => b.updatedAt - a.updatedAt);
+  const sessions = useMemo(
+    () =>
+      all
+        .filter((s) => matchesScope(s.scope, scope))
+        .sort((a, b) => b.updatedAt - a.updatedAt),
+    [all, scope],
+  );
   const current = sessions.find((s) => s.id === active) ?? sessions[0];
 
   useEffect(() => {
@@ -70,19 +118,123 @@ export function SessionsView({ scope }: { scope: Scope }) {
     };
   }, [currentUnread, currentId]);
 
+  // Re-run content search when sessions in this scope are added, renamed, deleted, or updated.
+  const sessionsRev = useMemo(() => sessions.map((s) => `${s.id}:${s.updatedAt}:${s.title}`).join("|"), [sessions]);
+  const trimmedQuery = search.trim();
+  const searching = trimmedQuery.length > 0;
+  const queryTerms = useMemo(
+    () => (searching ? trimmedQuery.toLowerCase().split(/\s+/).filter(Boolean) : []),
+    [searching, trimmedQuery],
+  );
+
+  useEffect(() => {
+    if (!trimmedQuery) {
+      setSearchState({ query: "", hits: null, loading: false });
+      return;
+    }
+    let cancelled = false;
+    setSearchState((prev) => ({
+      query: trimmedQuery,
+      hits: prev.query === trimmedQuery ? prev.hits : null,
+      loading: true,
+    }));
+    const timer = window.setTimeout(() => {
+      api
+        .sessionSearch(scope, trimmedQuery)
+        .then((hits) => {
+          if (!cancelled) setSearchState({ query: trimmedQuery, hits, loading: false });
+        })
+        .catch(() => {
+          if (!cancelled) setSearchState({ query: trimmedQuery, hits: null, loading: false });
+        });
+    }, SEARCH_DEBOUNCE_MS);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [scope.kind, scope.id, trimmedQuery, sessionsRev]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const { visibleSessions, totalMatched, hiddenCount, hitById, searchPending } = useMemo(() => {
+    const map = new Map<string, SessionSearchHit>();
+    if (!searching) {
+      const canCollapse = sessions.length > DEFAULT_VISIBLE_SESSIONS;
+      const visible = !expanded && canCollapse ? sessions.slice(0, DEFAULT_VISIBLE_SESSIONS) : sessions;
+      return {
+        visibleSessions: visible,
+        totalMatched: sessions.length,
+        hiddenCount: sessions.length - visible.length,
+        hitById: map,
+        searchPending: false,
+      };
+    }
+
+    const byId = new Map<string, SessionMeta>(sessions.map((s) => [s.id, s]));
+    const titleMatchedIds = new Set<string>();
+    for (const s of sessions) {
+      const lower = s.title.toLowerCase();
+      if (queryTerms.every((t) => lower.includes(t))) titleMatchedIds.add(s.id);
+    }
+
+    const ready = searchState.query === trimmedQuery && searchState.hits !== null;
+    if (!ready) {
+      const titleSessions = sessions.filter((s) => titleMatchedIds.has(s.id));
+      return {
+        visibleSessions: titleSessions,
+        totalMatched: titleSessions.length,
+        hiddenCount: 0,
+        hitById: map,
+        searchPending: searchState.loading || searchState.query !== trimmedQuery,
+      };
+    }
+
+    const titleList: SessionMeta[] = [];
+    const contentList: SessionMeta[] = [];
+    const seen = new Set<string>();
+
+    for (const hit of searchState.hits!) {
+      const meta = byId.get(hit.id);
+      if (!meta) continue;
+      seen.add(meta.id);
+      map.set(meta.id, hit);
+      if (hit.titleMatch || titleMatchedIds.has(meta.id)) titleList.push(meta);
+      else contentList.push(meta);
+    }
+    // Include any freshly created/renamed title matches before the backend re-sync completes.
+    for (const s of sessions) {
+      if (!seen.has(s.id) && titleMatchedIds.has(s.id)) {
+        titleList.push(s);
+      }
+    }
+
+    titleList.sort((a, b) => b.updatedAt - a.updatedAt);
+    contentList.sort((a, b) => b.updatedAt - a.updatedAt);
+    const merged = [...titleList, ...contentList];
+    return {
+      visibleSessions: merged,
+      totalMatched: merged.length,
+      hiddenCount: 0,
+      hitById: map,
+      searchPending: searchState.loading,
+    };
+  }, [searching, sessions, expanded, queryTerms, searchState, trimmedQuery]);
+
   // Drop ids that no longer exist in this scope (deleted elsewhere, scope switched).
-  const ids = sessions.map((s) => s.id);
-  const idsKey = ids.join("|");
+  const allIds = sessions.map((s) => s.id);
+  const allIdsKey = allIds.join("|");
+  const visibleIds = visibleSessions.map((s) => s.id);
   useEffect(() => {
     setPicked((p) => {
-      const next = new Set([...p].filter((id) => ids.includes(id)));
+      const next = new Set([...p].filter((id) => allIds.includes(id)));
       return next.size === p.size ? p : next;
     });
-  }, [idsKey]);
+  }, [allIdsKey]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     setSelectMode(false);
     setPicked(new Set());
     setAnchor(null);
+    setExpanded(false);
+    setSearch("");
+    setSearchState({ query: "", hits: null, loading: false });
   }, [scope.kind, scope.id]);
 
   const selecting = selectMode || picked.size > 0;
@@ -110,11 +262,11 @@ export function SessionsView({ scope }: { scope: Scope }) {
   };
 
   const selectRange = (id: string, additive: boolean) => {
-    const from = anchor ? ids.indexOf(anchor) : -1;
-    const to = ids.indexOf(id);
+    const from = anchor ? visibleIds.indexOf(anchor) : -1;
+    const to = visibleIds.indexOf(id);
     if (from < 0 || to < 0) return toggle(id);
     const [a, b] = from < to ? [from, to] : [to, from];
-    setPicked((p) => new Set([...(additive ? p : []), ...ids.slice(a, b + 1)]));
+    setPicked((p) => new Set([...(additive ? p : []), ...visibleIds.slice(a, b + 1)]));
   };
 
   const onItemClick = (e: MouseEvent, id: string) => {
@@ -136,6 +288,11 @@ export function SessionsView({ scope }: { scope: Scope }) {
     }
     if (selectMode) return toggle(id);
     if (picked.size > 0) exitSelect();
+    // If the user opens an older session from search results, keep it visible after clearing search.
+    if (searching && !expanded) {
+      const idx = sessions.findIndex((s) => s.id === id);
+      if (idx >= DEFAULT_VISIBLE_SESSIONS) setExpanded(true);
+    }
     setActive(scope, id);
   };
 
@@ -189,6 +346,21 @@ export function SessionsView({ scope }: { scope: Scope }) {
     if (m) useStore.getState().upsertSession(m);
   };
 
+  const allVisiblePicked = visibleIds.length > 0 && visibleIds.every((id) => picked.has(id));
+  const togglePickAllVisible = () => {
+    setPicked((prev) => {
+      const next = new Set(prev);
+      if (allVisiblePicked) {
+        for (const id of visibleIds) next.delete(id);
+      } else {
+        for (const id of visibleIds) next.add(id);
+      }
+      return next;
+    });
+  };
+
+  const showCollapseToggle = !searching && sessions.length > DEFAULT_VISIBLE_SESSIONS;
+
   return (
     <div className={`sessions ${showPanel ? (preview ? "previewing" : "") : "no-panel"}`}>
       <div className="session-list">
@@ -209,14 +381,47 @@ export function SessionsView({ scope }: { scope: Scope }) {
             ▾
           </button>
         </div>
+        <div className="side-search small session-search">
+          <Icon name="search" size={12} />
+          <input
+            placeholder="搜索会话（标题 / 内容）"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") {
+                if (search) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setSearch("");
+                } else {
+                  e.currentTarget.blur();
+                }
+              }
+            }}
+          />
+          {searchPending && <span className="spinner" />}
+          {search && (
+            <button
+              type="button"
+              className="icon-btn"
+              title="清除搜索"
+              aria-label="清除搜索"
+              onClick={() => setSearch("")}
+            >
+              <Icon name="x" size={12} />
+            </button>
+          )}
+        </div>
+        {searching && (
+          <div className="session-search-meta">
+            {searchPending && totalMatched === 0 ? "正在搜索会话内容…" : `找到 ${totalMatched} 个会话`}
+          </div>
+        )}
         {selecting && (
           <div className="session-select-bar">
             <span className="grow">已选 {picked.size} 个</span>
-            <button
-              className="btn xs ghost"
-              onClick={() => setPicked(picked.size === ids.length ? new Set() : new Set(ids))}
-            >
-              {picked.size === ids.length && ids.length > 0 ? "全不选" : "全选"}
+            <button className="btn xs ghost" onClick={togglePickAllVisible}>
+              {allVisiblePicked ? "全不选" : "全选"}
             </button>
             <button className="btn xs danger" disabled={picked.size === 0} onClick={() => removeMany([...picked])}>
               <Icon name="trash" size={12} /> 删除
@@ -225,67 +430,94 @@ export function SessionsView({ scope }: { scope: Scope }) {
           </div>
         )}
         <div className="session-items">
-          {sessions.map((s) => (
-            <div
-              key={s.id}
-              className={`session-item ${current?.id === s.id && !selecting ? "active" : ""} ${picked.has(s.id) ? "picked" : ""} ${s.unread && s.status !== "running" ? "unread" : ""}`}
-              onClick={(e) => onItemClick(e, s.id)}
-              onContextMenu={(e) => {
-                // Right-clicking a picked row acts on the whole selection.
-                if (picked.size > 1 && picked.has(s.id)) {
-                  const list = [...picked];
-                  return openMenu(e, [
-                    { label: `删除所选 ${list.length} 个会话`, danger: true, onClick: () => removeMany(list) },
-                    { label: "取消选择", onClick: exitSelect },
-                  ]);
-                }
-                openMenu(e, [
-                  { label: "重命名", onClick: () => rename(s.id, s.title) },
-                  { label: "停止", disabled: s.status !== "running", onClick: () => run(() => api.sessionStop(s.id)) },
-                  ...(s.unread && s.status !== "running" ? [{ label: "标为已读", onClick: () => useStore.getState().markRead(s.id) }] : []),
-                  {
-                    label: "多选",
-                    onClick: () => {
-                      setSelectMode(true);
-                      setPicked(new Set([s.id]));
-                      setAnchor(s.id);
+          {visibleSessions.map((s) => {
+            const hit = searching ? hitById.get(s.id) : undefined;
+            return (
+              <div
+                key={s.id}
+                className={`session-item ${current?.id === s.id && !selecting ? "active" : ""} ${picked.has(s.id) ? "picked" : ""} ${s.unread && s.status !== "running" ? "unread" : ""}`}
+                onClick={(e) => onItemClick(e, s.id)}
+                onContextMenu={(e) => {
+                  // Right-clicking a picked row acts on the whole selection.
+                  if (picked.size > 1 && picked.has(s.id)) {
+                    const list = [...picked];
+                    return openMenu(e, [
+                      { label: `删除所选 ${list.length} 个会话`, danger: true, onClick: () => removeMany(list) },
+                      { label: "取消选择", onClick: exitSelect },
+                    ]);
+                  }
+                  openMenu(e, [
+                    { label: "重命名", onClick: () => rename(s.id, s.title) },
+                    { label: "停止", disabled: s.status !== "running", onClick: () => run(() => api.sessionStop(s.id)) },
+                    ...(s.unread && s.status !== "running" ? [{ label: "标为已读", onClick: () => useStore.getState().markRead(s.id) }] : []),
+                    {
+                      label: "多选",
+                      onClick: () => {
+                        setSelectMode(true);
+                        setPicked(new Set([s.id]));
+                        setAnchor(s.id);
+                      },
                     },
-                  },
-                  { separator: true },
-                  { label: "删除会话", danger: true, onClick: () => remove(s.id) },
-                ]);
-              }}
-            >
-              <div className="row">
-                {selecting && (
-                  <input
-                    type="checkbox"
-                    className="session-check"
-                    checked={picked.has(s.id)}
-                    onClick={(e) => e.stopPropagation()}
-                    onChange={() => toggle(s.id)}
+                    { separator: true },
+                    { label: "删除会话", danger: true, onClick: () => remove(s.id) },
+                  ]);
+                }}
+              >
+                <div className="row">
+                  {selecting && (
+                    <input
+                      type="checkbox"
+                      className="session-check"
+                      checked={picked.has(s.id)}
+                      onClick={(e) => e.stopPropagation()}
+                      onChange={() => toggle(s.id)}
+                    />
+                  )}
+                  <span
+                    className={`dot ${s.status} ${s.unread && s.status !== "running" ? "unread" : ""} ${s.waiting && s.status === "running" ? "waiting" : ""}`}
+                    title={s.waiting && s.status === "running" ? "等待你的回答" : s.unread && s.status !== "running" ? (s.status === "error" ? "已结束（出错），未查看" : "已完成，未查看") : undefined}
                   />
-                )}
-                <span
-                  className={`dot ${s.status} ${s.unread && s.status !== "running" ? "unread" : ""} ${s.waiting && s.status === "running" ? "waiting" : ""}`}
-                  title={s.waiting && s.status === "running" ? "等待你的回答" : s.unread && s.status !== "running" ? (s.status === "error" ? "已结束（出错），未查看" : "已完成，未查看") : undefined}
-                />
-                <span className="ellipsis grow">{s.title}</span>
-              </div>
-              <div className="session-sub">
-                <span className={`agent-tag ${s.agent}`}>{AGENT_SHORT[s.agent] ?? s.agent}</span>
-                {(s.extraScopes?.length ?? 0) > 0 && (
-                  <span className="session-extra" title={`已附加 ${s.extraScopes!.length} 个工作目录`}>
-                    +{s.extraScopes!.length} 目录
+                  <span className="ellipsis grow">
+                    {searching ? <HighlightText text={s.title} terms={queryTerms} /> : s.title}
                   </span>
+                </div>
+                {hit?.snippet && (
+                  <div className="session-snippet" title={hit.snippet}>
+                    <HighlightText text={hit.snippet} terms={queryTerms} />
+                  </div>
                 )}
-                {s.files.length > 0 && <span>{s.files.length} 个文件</span>}
-                <span className="grow" />
-                <span>{timeAgo(s.updatedAt)}</span>
+                <div className="session-sub">
+                  <span className={`agent-tag ${s.agent}`}>{AGENT_SHORT[s.agent] ?? s.agent}</span>
+                  {(s.extraScopes?.length ?? 0) > 0 && (
+                    <span className="session-extra" title={`已附加 ${s.extraScopes!.length} 个工作目录`}>
+                      +{s.extraScopes!.length} 目录
+                    </span>
+                  )}
+                  {s.files.length > 0 && <span>{s.files.length} 个文件</span>}
+                  <span className="grow" />
+                  <span>{timeAgo(s.updatedAt)}</span>
+                </div>
               </div>
-            </div>
-          ))}
-          {sessions.length === 0 && <div className="side-empty">还没有会话</div>}
+            );
+          })}
+          {showCollapseToggle && (
+            <button
+              type="button"
+              className="session-more"
+              onClick={() => setExpanded((v) => !v)}
+            >
+              <Icon name="chevron" size={11} className={`caret ${expanded ? "open" : ""}`} />
+              <span>
+                {expanded
+                  ? `收起（仅显示前 ${DEFAULT_VISIBLE_SESSIONS} 个）`
+                  : `展开其余 ${hiddenCount} 个会话`}
+              </span>
+            </button>
+          )}
+          {!searching && sessions.length === 0 && <div className="side-empty">还没有会话</div>}
+          {searching && !searchPending && visibleSessions.length === 0 && (
+            <div className="side-empty">没有匹配的会话</div>
+          )}
         </div>
       </div>
 
