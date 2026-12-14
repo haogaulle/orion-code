@@ -1,15 +1,17 @@
 import { useEffect, useState } from "react";
 import { api } from "../lib/api";
-import { run, scopeKey, useStore } from "../lib/store";
+import { findWorktree, run, scopeKey, useStore } from "../lib/store";
 import { paneCount, useTerms } from "../lib/terminal";
 import { dirtyCount, useFiles, wsRoot } from "../lib/files";
-import type { Workspace, WorkspaceItem } from "../lib/types";
+import type { Repo, Workspace, WorkspaceItem, WorktreeEntry } from "../lib/types";
+import { effectiveWorkDir, samePath } from "../lib/util";
 import { MenuItem, openMenu } from "../components/ContextMenu";
 import { CreateWorkspaceDialog } from "../components/CreateWorkspaceDialog";
 import { confirmDialog, promptDialog } from "../components/Dialogs";
 import { Icon } from "../components/Icon";
 import { OpenWith } from "../components/OpenWith";
 import { RunButton, type RunTarget } from "../components/RunConfigs";
+import { WorkDirDialog } from "../components/WorktreeDialogs";
 import { BranchesView } from "./BranchesView";
 import { ChangesView } from "./ChangesView";
 import { FilesView } from "./FilesView";
@@ -20,12 +22,31 @@ import { TerminalPanel } from "./TerminalPanel";
 
 
 /** One member of the workspace in the switcher bar: branch, change count, and actions on right-click. */
-function TreeTab({ ws, item, on, onClick, onTerminal }: { ws: Workspace; item: WorkspaceItem; on: boolean; onClick: () => void; onTerminal: () => void }) {
+function TreeTab({
+  ws,
+  item,
+  on,
+  onClick,
+  onTerminal,
+  onEditWorkDir,
+}: {
+  ws: Workspace;
+  item: WorkspaceItem;
+  on: boolean;
+  onClick: () => void;
+  onTerminal: () => void;
+  onEditWorkDir: (repo: Repo, wt: WorktreeEntry) => void;
+}) {
   const o = useOverview(item.path);
   const repo = useStore((s) => s.repos.find((r) => r.id === item.repoId));
+  const worktrees = useStore((s) => s.worktrees);
   const openers = useStore((s) => s.settings?.openers ?? []);
   const refresh = useStore((s) => s.refresh);
   const select = useStore((s) => s.select);
+  const eff = effectiveWorkDir(item.path, item.workDir);
+  const isLinkedWorktree = !!repo && !samePath(item.path, repo.path);
+  const wtEntry = isLinkedWorktree ? findWorktree(worktrees, item.path)?.entry : undefined;
+
   const remove = async () => {
     const own = !!item.createdWorktree;
     const r = await confirmDialog({
@@ -43,19 +64,23 @@ function TreeTab({ ws, item, on, onClick, onTerminal }: { ws: Workspace; item: W
     }
   };
   const menu: MenuItem[] = [
-    ...openers.map((op) => ({ label: `用 ${op.name} 打开`, onClick: () => run(() => api.openPath(item.path, op.id)) })),
-    { label: "在文件管理器中打开", onClick: () => run(() => api.openPath(item.path, "explorer")) },
+    ...openers.map((op) => ({ label: `用 ${op.name} 打开`, onClick: () => run(() => api.openPath(eff, op.id)) })),
+    { label: "在文件管理器中打开", onClick: () => run(() => api.openPath(eff, "explorer")) },
     { label: "在终端中打开", onClick: onTerminal },
-    { label: "复制路径", onClick: () => navigator.clipboard.writeText(item.path) },
+    { label: item.workDir ? "复制工作目录路径" : "复制路径", onClick: () => navigator.clipboard.writeText(eff) },
+    ...(item.workDir ? [{ label: "复制工作树根路径", onClick: () => navigator.clipboard.writeText(item.path) }] : []),
+    ...(isLinkedWorktree && repo && wtEntry
+      ? [{ label: item.workDir ? "修改工作树工作目录…" : "设置工作树工作目录…", disabled: !wtEntry.exists, onClick: () => onEditWorkDir(repo, wtEntry) }]
+      : []),
     { label: "打开源仓库", disabled: !repo, onClick: () => repo && select({ kind: "repo", id: repo.id }) },
-    { label: "作为独立工作单元打开", disabled: !repo || (o ? !o.exists : false), onClick: () => select({ kind: "worktree", id: item.path }) },
+    { label: "作为独立工作单元打开", disabled: !repo || !isLinkedWorktree || (o ? !o.exists : false), onClick: () => select({ kind: "worktree", id: item.path }) },
     { separator: true },
     { label: "从工作区移除…", danger: true, onClick: remove },
   ];
   return (
     <button
       className={on ? "on" : ""}
-      title={`${item.path}${o?.lastSubject ? `\n最近提交：${o.lastSubject}` : ""}\n右键查看更多操作`}
+      title={`${eff}${item.workDir ? `\n工作目录：${item.workDir}\n工作树根目录：${item.path}` : ""}${o?.lastSubject ? `\n最近提交：${o.lastSubject}` : ""}\n右键查看更多操作`}
       onClick={onClick}
       onContextMenu={(e) => openMenu(e, menu)}
     >
@@ -72,14 +97,16 @@ function TreeTab({ ws, item, on, onClick, onTerminal }: { ws: Workspace; item: W
 export function WorkspaceView({ ws }: { ws: Workspace }) {
   const [treePath, setTreePath] = useState(ws.items[0]?.path ?? "");
   const [addDialog, setAddDialog] = useState(false);
+  const [editingWorkDir, setEditingWorkDir] = useState<{ repo: Repo; wt: WorktreeEntry } | null>(null);
   const refresh = useStore((s) => s.refresh);
+  const loadWorktrees = useStore((s) => s.loadWorktrees);
   const select = useStore((s) => s.select);
   const sessions = useStore((s) => s.sessions.filter((x) => x.scope.kind === "workspace" && x.scope.id === ws.id).length);
   const termKey = scopeKey({ kind: "workspace", id: ws.id });
   const terms = useTerms((s) => paneCount(s.scopes[termKey]));
   const unsaved = useFiles((s) => dirtyCount(s.scopes[termKey]));
   const repos = useStore((s) => s.repos);
-  // Each repository's run configurations run in its worktree inside the workspace.
+  // Each repository's run configurations run relative to its worktree root inside the workspace.
   const runs: RunTarget[] = ws.items.flatMap((i) => {
     const repo = repos.find((r) => r.id === i.repoId);
     return repo ? [{ repo, base: i.path, label: i.name }] : [];
@@ -116,9 +143,18 @@ export function WorkspaceView({ ws }: { ws: Workspace }) {
         <div className="view-title">
           <Icon name="workspace" size={18} />
           <h2>{ws.name}</h2>
-          {ws.items.map((i) => (
-            <span key={i.path} className="pill" title={i.path}><Icon name="branch" size={12} /> {i.name}:{i.branch}</span>
-          ))}
+          {ws.items.map((i) => {
+            const eff = effectiveWorkDir(i.path, i.workDir);
+            return (
+              <span
+                key={i.path}
+                className="pill"
+                title={i.workDir ? `${eff}\n工作目录：${i.workDir}\n工作树根目录：${i.path}` : i.path}
+              >
+                <Icon name="branch" size={12} /> {i.name}:{i.branch}
+              </span>
+            );
+          })}
         </div>
         <div className="view-sub mono ellipsis" title={`工作区目录（由应用自动管理）：${ws.path}\n只存放 AGENTS.md / CLAUDE.md / .code-workspace；AI 会话在这里运行，并可访问所有成员（成员都留在原位置）`}>{ws.path}</div>
         <div className="view-actions">
@@ -148,7 +184,15 @@ export function WorkspaceView({ ws }: { ws: Workspace }) {
                 <div className="col fill">
                   <div className="tree-switch">
                     {ws.items.map((i) => (
-                      <TreeTab key={i.path} ws={ws} item={i} on={treePath === i.path} onClick={() => setTreePath(i.path)} onTerminal={() => openTerminal(i.path, i.name)} />
+                      <TreeTab
+                        key={i.path}
+                        ws={ws}
+                        item={i}
+                        on={treePath === i.path}
+                        onClick={() => setTreePath(i.path)}
+                        onTerminal={() => openTerminal(effectiveWorkDir(i.path, i.workDir), i.name)}
+                        onEditWorkDir={(repo, wt) => setEditingWorkDir({ repo, wt })}
+                      />
                     ))}
                     <button title="向工作区添加仓库或工作树（原地引用，不移动）" onClick={() => setAddDialog(true)}><Icon name="plus" size={13} /> 添加</button>
                   </div>
@@ -160,7 +204,7 @@ export function WorkspaceView({ ws }: { ws: Workspace }) {
                   scope={{ kind: "workspace", id: ws.id }}
                   root={wsRoot(ws.id)}
                   rootName={ws.name}
-                  repoDirs={Object.fromEntries(ws.items.map((i) => [i.name, i.branch]))}
+                  repoDirs={Object.fromEntries(ws.items.map((i) => [i.name, i.workDir ? `${i.branch} · ${i.workDir}` : i.branch]))}
                   onTerminal={openTerminal}
                 />
               )}
@@ -168,7 +212,7 @@ export function WorkspaceView({ ws }: { ws: Workspace }) {
               {tab === "terminal" && (
                 <TerminalPanel
                   scope={termKey}
-                  places={[{ path: ws.path, label: ws.name }, ...ws.items.map((i) => ({ path: i.path, label: i.name }))]}
+                  places={[{ path: ws.path, label: ws.name }, ...ws.items.map((i) => ({ path: effectiveWorkDir(i.path, i.workDir), label: i.name }))]}
                   runs={runs}
                 />
               )}
@@ -177,6 +221,19 @@ export function WorkspaceView({ ws }: { ws: Workspace }) {
         }}
       />
       {addDialog && <CreateWorkspaceDialog workspace={ws} onClose={() => setAddDialog(false)} />}
+      {editingWorkDir && (
+        <WorkDirDialog
+          wt={editingWorkDir.wt}
+          onClose={() => setEditingWorkDir(null)}
+          onSubmit={async (wd) => {
+            const r = await api.worktreeAction(editingWorkDir.repo.path, { op: "setWorkDir", path: editingWorkDir.wt.path, workDir: wd });
+            useStore.getState().toast(r.message, "success");
+            await Promise.all([refresh(), loadWorktrees(editingWorkDir.repo.id)]);
+            useStore.getState().bumpGit();
+            return true;
+          }}
+        />
+      )}
     </div>
   );
 }

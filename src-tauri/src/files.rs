@@ -364,7 +364,9 @@ fn collect(dir: &Path, prefix: &str, out: &mut Vec<String>, depth: usize) {
     if out.len() >= MAX_INDEX {
         return;
     }
-    if dir.join(".git").exists() {
+    let use_git = dir.join(".git").exists()
+        || (depth == 0 && crate::git::git_ok(dir, &["rev-parse", "--is-inside-work-tree"]));
+    if use_git {
         if let Ok(raw) = crate::git::git_bytes(dir, &["ls-files", "-z", "--cached", "--others", "--exclude-standard"]) {
             let mut seen = std::collections::HashSet::new();
             for f in raw.split(|b| *b == 0).filter(|s| !s.is_empty()) {
@@ -477,6 +479,21 @@ mod tests {
         assert!(delete(&r, "").is_err());
         delete(&r, "sub").unwrap();
         assert!(list_dir(&r, "").unwrap().is_empty());
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn index_respects_gitignore_in_git_subdir() {
+        let d = tmp();
+        crate::git::git(&d, &["init", "-q", "-b", "main"]).unwrap();
+        fs::write(d.join(".gitignore"), "*.ignored\n").unwrap();
+        fs::create_dir_all(d.join("services/pay/src")).unwrap();
+        fs::write(d.join("services/pay/src/lib.rs"), "pub fn ok() {}\n").unwrap();
+        fs::write(d.join("services/pay/secret.ignored"), "nope").unwrap();
+        fs::write(d.join("other.txt"), "outside").unwrap();
+        let sub = d.join("services/pay");
+        let got = index(&sub.to_string_lossy()).unwrap();
+        assert_eq!(got, vec!["src/lib.rs".to_string()]);
         fs::remove_dir_all(d).unwrap();
     }
 }

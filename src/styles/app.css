@@ -167,6 +167,10 @@ textarea.input { height: auto; padding: 8px 10px; resize: vertical; }
 .pill { display: inline-flex; align-items: center; gap: 4px; padding: 1px 8px; border-radius: 10px; background: var(--bg3); border: 1px solid var(--line); font-size: 12px; color: var(--fg2); }
 .pill.warn { color: var(--yellow); background: var(--yellow-bg); border-color: transparent; }
 .pill.danger { color: var(--red); background: var(--red-bg); border-color: transparent; }
+.pill-btn { cursor: pointer; transition: background 0.12s, border-color 0.12s, color 0.12s; }
+.pill-btn:hover { background: var(--bg4); border-color: var(--accent); color: var(--fg); }
+.pill-btn.danger:hover { background: var(--red-bg); border-color: var(--red); color: var(--red); }
+.workdir-warn { display: flex; align-items: center; gap: 8px; padding: 7px 20px; background: var(--yellow-bg); color: var(--yellow); border-bottom: 1px solid var(--line); font-size: 12px; }
 .count { font-size: 11px; background: var(--bg4); border-radius: 8px; padding: 0 6px; color: var(--fg2); margin-left: 4px; }
 .spinner { display: inline-block; width: 11px; height: 11px; border: 2px solid var(--fg3); border-top-color: var(--accent); border-radius: 50%; animation: spin 0.8s linear infinite; vertical-align: -1px; }
 @keyframes spin { to { transform: rotate(360deg); } }

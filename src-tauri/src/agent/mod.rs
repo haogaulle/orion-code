@@ -87,7 +87,11 @@ pub fn scope_cwd(store: &Store, scope: &Scope) -> Result<String> {
         if !Path::new(path).is_dir() {
             bail!("工作树目录不存在: {path}");
         }
-        return Ok(crate::proc::norm(path));
+        let eff = crate::worktrees::effective_path(store, path);
+        if !Path::new(&eff).is_dir() {
+            bail!("工作树的工作目录不存在: {eff}，请修改工作目录或恢复为工作树根目录");
+        }
+        return Ok(eff);
     }
     store
         .read(|d| match scope {
@@ -98,29 +102,46 @@ pub fn scope_cwd(store: &Store, scope: &Scope) -> Result<String> {
         .ok_or_else(|| "仓库或工作区不存在".into())
 }
 
-/// (name, path) of every git working tree inside a scope.
-pub fn scope_targets(store: &Store, scope: &Scope) -> Vec<(String, String)> {
+#[derive(Debug, Clone)]
+pub struct SessionTarget {
+    pub name: String,
+    /// Effective working directory (for agent `--add-dir` / `writableRoots`, prompts, and skills).
+    pub work_path: String,
+    /// Git working tree root (for `git status`, `git diff`, `git op`, and file-change snapshots).
+    pub git_path: String,
+    /// True when this working tree comes from `SessionMeta.extra_scopes` rather than `SessionMeta.scope`.
+    pub extra: bool,
+}
+
+/// Every working tree inside a scope, with both its effective working directory and git root.
+pub fn scope_targets(store: &Store, scope: &Scope) -> Vec<SessionTarget> {
     store.read(|d| match scope {
-        Scope::Repo(id) => d.repos.iter().filter(|r| &r.id == id).map(|r| (r.name.clone(), r.path.clone())).collect(),
+        Scope::Repo(id) => d
+            .repos
+            .iter()
+            .filter(|r| &r.id == id)
+            .map(|r| SessionTarget { name: r.name.clone(), work_path: r.path.clone(), git_path: r.path.clone(), extra: false })
+            .collect(),
         Scope::Workspace(id) => d
             .workspaces
             .iter()
             .filter(|w| &w.id == id)
-            .flat_map(|w| w.items.iter().map(|i| (i.name.clone(), i.path.clone())))
+            .flat_map(|w| {
+                w.items.iter().map(|i| SessionTarget {
+                    name: i.name.clone(),
+                    work_path: i.effective_path(),
+                    git_path: i.path.clone(),
+                    extra: false,
+                })
+            })
             .collect(),
         Scope::Worktree(path) => {
-            let name = Path::new(path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.clone());
-            vec![(name, path.clone())]
+            let norm = crate::proc::norm(path);
+            let name = Path::new(&norm).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| norm.clone());
+            let work_path = crate::worktrees::join_work_dir(&norm, d.worktree_work_dir(&norm).as_deref());
+            vec![SessionTarget { name, work_path, git_path: norm, extra: false }]
         }
     })
-}
-
-#[derive(Debug, Clone)]
-pub struct SessionTarget {
-    pub name: String,
-    pub path: String,
-    /// True when this working tree comes from `SessionMeta.extra_scopes` rather than `SessionMeta.scope`.
-    pub extra: bool,
 }
 
 pub fn same_scope(a: &Scope, b: &Scope) -> bool {
@@ -135,17 +156,18 @@ pub fn same_scope(a: &Scope, b: &Scope) -> bool {
 /// deduplicated targets resolved from `meta.extra_scopes`.
 pub fn session_targets(store: &Store, meta: &SessionMeta) -> Vec<SessionTarget> {
     let mut out: Vec<SessionTarget> = Vec::new();
-    let mut push = |name: String, path: String, extra: bool| {
-        if !out.iter().any(|t| crate::worktrees::same_path(&t.path, &path)) {
-            out.push(SessionTarget { name, path, extra });
+    let mut push = |mut target: SessionTarget, extra: bool| {
+        target.extra = extra;
+        if !out.iter().any(|t| crate::worktrees::same_path(&t.git_path, &target.git_path) && crate::worktrees::same_path(&t.work_path, &target.work_path)) {
+            out.push(target);
         }
     };
-    for (name, path) in scope_targets(store, &meta.scope) {
-        push(name, path, false);
+    for t in scope_targets(store, &meta.scope) {
+        push(t, false);
     }
     for extra in &meta.extra_scopes {
-        for (name, path) in scope_targets(store, extra) {
-            push(name, path, true);
+        for t in scope_targets(store, extra) {
+            push(t, true);
         }
     }
     out
@@ -153,18 +175,18 @@ pub fn session_targets(store: &Store, meta: &SessionMeta) -> Vec<SessionTarget> 
 
 /// Context block appended to the prompt so every agent knows the absolute paths and
 /// branches of working directories attached to this session.
-fn extra_dirs_prompt_block(dirs: &[(String, String)]) -> String {
+fn extra_dirs_prompt_block(dirs: &[(String, String, String)]) -> String {
     if dirs.is_empty() {
         return String::new();
     }
     let mut s = String::from(
         "<additional_working_directories>\n\
-         The user attached the following additional working directories to this session (each is an independent git working tree; always use their absolute paths):\n",
+         The user attached the following additional working directories to this session (each is an independent git working tree or a designated working directory inside one; always use their absolute paths):\n",
     );
-    for (name, path) in dirs {
-        match crate::git::current_branch(Path::new(path)) {
-            Some(branch) => s.push_str(&format!("- {name} (branch: {branch}): {path}\n")),
-            None => s.push_str(&format!("- {name}: {path}\n")),
+    for (name, work_path, git_path) in dirs {
+        match crate::git::current_branch(Path::new(git_path)) {
+            Some(branch) => s.push_str(&format!("- {name} (branch: {branch}): {work_path}\n")),
+            None => s.push_str(&format!("- {name}: {work_path}\n")),
         }
     }
     s.push_str(
@@ -214,9 +236,9 @@ pub fn create(store: &Store, input: CreateSession) -> Result<SessionMeta> {
         bail!("不支持的 Agent: {}", input.agent);
     }
     let cwd = scope_cwd(store, &input.scope)?;
-    // Worktree scopes are keyed by path: store it in the canonical form.
+    // Worktree scopes are keyed by worktree root path (not the subdir cwd).
     let scope = match input.scope {
-        Scope::Worktree(_) => Scope::Worktree(cwd.clone()),
+        Scope::Worktree(p) => Scope::Worktree(crate::proc::norm(&p)),
         s => s,
     };
     let now = now_ms();
@@ -408,7 +430,7 @@ pub fn session_skills(store: &Store, session_id: &str) -> Result<Vec<skills::Ski
 
 fn scope_skills(store: &Store, meta: &SessionMeta) -> Vec<skills::Skill> {
     let mut bases = vec![meta.cwd.clone()];
-    bases.extend(session_targets(store, meta).into_iter().map(|t| t.path));
+    bases.extend(session_targets(store, meta).into_iter().map(|t| t.work_path));
     let extra = store.read(|d| d.settings.skill_dirs.clone());
     skills::list(&bases, &extra)
 }
@@ -453,21 +475,21 @@ pub async fn send(app: AppHandle, session_id: String, text: String, attachments:
 
     let all_targets = session_targets(&store, &meta);
     let mut extras = TurnExtras::default();
-    let mut extra_prompt_dirs: Vec<(String, String)> = Vec::new();
+    let mut extra_prompt_dirs: Vec<(String, String, String)> = Vec::new();
     let mut missing_extra_dirs: Vec<String> = Vec::new();
     for t in &all_targets {
         if !t.extra && !matches!(meta.scope, Scope::Workspace(_)) {
             continue;
         }
-        if Path::new(&t.path).is_dir() {
-            if !crate::proc::same_dir(&t.path, &meta.cwd) && !extras.work_dirs.iter().any(|d| crate::proc::same_dir(d, &t.path)) {
-                extras.work_dirs.push(t.path.clone());
+        if Path::new(&t.work_path).is_dir() {
+            if !crate::proc::same_dir(&t.work_path, &meta.cwd) && !extras.work_dirs.iter().any(|d| crate::proc::same_dir(d, &t.work_path)) {
+                extras.work_dirs.push(t.work_path.clone());
             }
-            if t.extra && !crate::proc::same_dir(&t.path, &meta.cwd) {
-                extra_prompt_dirs.push((t.name.clone(), t.path.clone()));
+            if t.extra && !crate::proc::same_dir(&t.work_path, &meta.cwd) {
+                extra_prompt_dirs.push((t.name.clone(), t.work_path.clone(), t.git_path.clone()));
             }
         } else if t.extra {
-            missing_extra_dirs.push(format!("{} ({})", t.name, t.path));
+            missing_extra_dirs.push(format!("{} ({})", t.name, t.work_path));
         }
     }
     // A leading `/name` invokes a skill or prompt command.
@@ -542,7 +564,12 @@ pub async fn send(app: AppHandle, session_id: String, text: String, attachments:
     })?;
     emit_meta(&app, &meta);
 
-    let targets: Vec<String> = all_targets.into_iter().filter(|t| Path::new(&t.path).is_dir()).map(|t| t.path).collect();
+    let mut targets: Vec<String> = Vec::new();
+    for t in all_targets {
+        if Path::new(&t.git_path).is_dir() && !targets.iter().any(|p| crate::worktrees::same_path(p, &t.git_path)) {
+            targets.push(t.git_path);
+        }
+    }
     let before = {
         let t = targets.clone();
         tauri::async_runtime::spawn_blocking(move || snapshot(&t)).await.unwrap_or_default()
@@ -898,8 +925,8 @@ mod tests {
                     path: p(&root.join("ws1")),
                     created_at: 0,
                     items: vec![
-                        WorkspaceItem { repo_id: "r1".into(), name: "repo1".into(), path: p(&r1), branch: "main".into(), base: None, created_branch: false, created_worktree: false },
-                        WorkspaceItem { repo_id: "r3".into(), name: "repo3".into(), path: p(&r3), branch: "dev".into(), base: None, created_branch: false, created_worktree: false },
+                        WorkspaceItem { repo_id: "r1".into(), name: "repo1".into(), path: p(&r1), branch: "main".into(), base: None, created_branch: false, created_worktree: false, work_dir: None },
+                        WorkspaceItem { repo_id: "r3".into(), name: "repo3".into(), path: p(&r3), branch: "dev".into(), base: None, created_branch: false, created_worktree: false, work_dir: None },
                     ],
                 });
                 Ok(())
@@ -925,9 +952,26 @@ mod tests {
 
         // Targets deduplicate r1 (already primary) while keeping r2, wt, and r3 (from ws1) as extra.
         let targets = session_targets(&store, &m);
-        let summary: Vec<(&str, bool)> = targets.iter().map(|t| (t.path.as_str(), t.extra)).collect();
+        let summary: Vec<(&str, &str, bool)> = targets.iter().map(|t| (t.work_path.as_str(), t.git_path.as_str(), t.extra)).collect();
         let (p1, p2, pwt, p3) = (p(&r1), p(&r2), p(&wt), p(&r3));
-        assert_eq!(summary, vec![(p1.as_str(), false), (p2.as_str(), true), (pwt.as_str(), true), (p3.as_str(), true)]);
+        assert_eq!(summary, vec![
+            (p1.as_str(), p1.as_str(), false),
+            (p2.as_str(), p2.as_str(), true),
+            (pwt.as_str(), pwt.as_str(), true),
+            (p3.as_str(), p3.as_str(), true),
+        ]);
+
+        // Worktree with a custom work_dir resolves work_path to subdir while preserving git_path at root.
+        let wt_sub = wt.join("services/pay");
+        std::fs::create_dir_all(&wt_sub).unwrap();
+        store.write(|d| {
+            d.set_worktree_work_dir(&pwt, Some("services/pay".into()));
+            Ok(())
+        }).unwrap();
+        let targets2 = session_targets(&store, &m);
+        let wt_t = targets2.iter().find(|t| t.git_path == pwt).unwrap();
+        assert_eq!(wt_t.work_path, p(&wt_sub));
+        assert_eq!(wt_t.git_path, pwt);
 
         // Running session rejects adding extra scopes.
         let (tx, _rx) = tokio::sync::oneshot::channel();
@@ -937,7 +981,7 @@ mod tests {
         agents.running.lock().remove(&s.id);
 
         // Prompt block lists paths clearly.
-        let block = extra_dirs_prompt_block(&[("repo2".into(), p2.clone())]);
+        let block = extra_dirs_prompt_block(&[("repo2".into(), p2.clone(), p2.clone())]);
         assert!(block.contains("<additional_working_directories>"));
         assert!(block.contains(&p2));
 

@@ -4,14 +4,14 @@ import { findWorktree, run, scopeKey, useStore } from "../lib/store";
 import { paneCount, useTerms } from "../lib/terminal";
 import { dirtyCount, useFiles } from "../lib/files";
 import type { Scope } from "../lib/types";
-import { baseName } from "../lib/util";
+import { baseName, effectiveWorkDir } from "../lib/util";
 import { MenuItem, openMenu } from "../components/ContextMenu";
 import { confirmDialog, promptDialog } from "../components/Dialogs";
 import { Icon } from "../components/Icon";
 import { Loading } from "../components/Loading";
 import { OpenWith } from "../components/OpenWith";
 import { RunButton, type RunTarget } from "../components/RunConfigs";
-import { AddToWorkspaceDialog } from "../components/WorktreeDialogs";
+import { AddToWorkspaceDialog, WorkDirDialog } from "../components/WorktreeDialogs";
 import { BranchesView } from "./BranchesView";
 import { ChangesView } from "./ChangesView";
 import { FilesView } from "./FilesView";
@@ -23,7 +23,8 @@ import { TerminalPanel } from "./TerminalPanel";
 
 /**
  * One linked worktree of an imported repository as a unit of work of its own:
- * AI sessions, files, terminal, history and changes all rooted at the worktree.
+ * AI sessions, files, terminal, history and changes all rooted at the worktree
+ * (or its configured working directory inside a monorepo).
  */
 export function WorktreeView({ path }: { path: string }) {
   const worktrees = useStore((s) => s.worktrees);
@@ -33,6 +34,7 @@ export function WorktreeView({ path }: { path: string }) {
   const allLoaded = repos.every((r) => worktrees[r.id]);
   const scope: Scope = { kind: "worktree", id: path };
   const [adopting, setAdopting] = useState(false);
+  const [editingWorkDir, setEditingWorkDir] = useState(false);
   const o = useOverview(found?.entry.exists ? path : "");
   const select = useStore((s) => s.select);
   const refresh = useStore((s) => s.refresh);
@@ -58,7 +60,9 @@ export function WorktreeView({ path }: { path: string }) {
 
   const w = found.entry;
   const name = baseName(w.path);
-  // Run configurations come from the repository and run in this worktree's folder.
+  const effectivePath = effectiveWorkDir(w.path, w.workDir);
+  const activeDir = w.workDirExists ? effectivePath : w.path;
+  // Run configurations come from the repository and run relative to the worktree root.
   const runs: RunTarget[] = w.exists ? [{ repo, base: w.path }] : [];
   const act = async (action: Parameters<typeof api.worktreeAction>[1]) => {
     const r = await run(() => api.worktreeAction(repo.path, action));
@@ -68,6 +72,14 @@ export function WorktreeView({ path }: { path: string }) {
     if (action.op === "remove") select({ kind: "repo", id: repo.id });
     else if (r.path) select({ kind: "worktree", id: r.path });
     bumpGit();
+  };
+
+  const saveWorkDir = async (wd: string | null) => {
+    const r = await api.worktreeAction(repo.path, { op: "setWorkDir", path: w.path, workDir: wd });
+    useStore.getState().toast(r.message, "success");
+    await Promise.all([refresh(), loadWorktrees(repo.id)]);
+    bumpGit();
+    return true;
   };
 
   const remove = async () => {
@@ -82,7 +94,10 @@ export function WorktreeView({ path }: { path: string }) {
   };
 
   const menu: MenuItem[] = [
-    { label: "复制路径", onClick: () => navigator.clipboard.writeText(w.path) },
+    { label: w.workDir ? "修改工作目录…" : "设置工作目录…", disabled: w.isMain || !w.exists, onClick: () => setEditingWorkDir(true) },
+    { separator: true },
+    { label: w.workDir ? "复制工作目录路径" : "复制路径", onClick: () => navigator.clipboard.writeText(effectivePath) },
+    ...(w.workDir ? [{ label: "复制工作树根路径", onClick: () => navigator.clipboard.writeText(w.path) }] : []),
     { label: `打开源仓库「${repo.name}」`, onClick: () => select({ kind: "repo", id: repo.id }) },
     ...w.workspaces.map((x) => ({ label: `前往工作区「${x.name}」`, onClick: () => select({ kind: "workspace", id: x.id }) })),
     { separator: true },
@@ -109,6 +124,13 @@ export function WorktreeView({ path }: { path: string }) {
     { label: w.exists ? "删除工作树…" : "删除失效记录", danger: true, disabled: w.isMain, onClick: remove },
   ];
 
+  const termPlaces = w.workDir && w.workDirExists
+    ? [
+        { path: effectivePath, label: w.workDir },
+        { path: w.path, label: `${name}（根目录）` },
+      ]
+    : [{ path: w.path, label: name }];
+
   return (
     <div className="view">
       <header className="view-head">
@@ -120,21 +142,51 @@ export function WorktreeView({ path }: { path: string }) {
             {!!o?.ahead && <span className="badge">↑{o.ahead}</span>}
             {!!o?.behind && <span className="badge">↓{o.behind}</span>}
           </span>
+          {w.workDir && (
+            <button
+              className={`pill pill-btn${w.workDirExists ? "" : " danger"}`}
+              title={w.workDirExists ? `当前工作目录：${effectivePath}\n点击修改` : `工作目录不存在：${effectivePath}\n点击修改或恢复为根目录`}
+              onClick={() => setEditingWorkDir(true)}
+            >
+              <Icon name="folder" size={12} /> {w.workDir}{!w.workDirExists && "（不存在）"}
+            </button>
+          )}
           {o && o.changes > 0 && <span className="pill warn">{o.changes} 处改动</span>}
           {w.locked && <span className="pill warn" title={w.lockReason ?? undefined}>已锁定</span>}
           {w.workspaces.map((x) => <span key={x.id} className="pill" title="所属工作区"><Icon name="workspace" size={12} /> {x.name}</span>)}
           {!w.exists && <span className="pill danger">目录不存在</span>}
         </div>
-        <div className="view-sub mono ellipsis" title={w.path}>
-          {w.path}  ·  {repo.name} 的工作树
+        <div
+          className="view-sub mono ellipsis"
+          title={w.workDir ? `工作目录：${effectivePath}\n工作树根目录：${w.path}\n源仓库：${repo.name}` : w.path}
+        >
+          {w.workDir ? `${effectivePath}  ·  ${repo.name} 的工作树` : `${w.path}  ·  ${repo.name} 的工作树`}
         </div>
         <div className="view-actions">
           <RunButton termKey={termKey} targets={runs} />
-          <OpenWith path={w.path} />
+          <OpenWith path={activeDir} />
+          {!w.isMain && w.exists && (
+            <button
+              className="btn sm"
+              title={w.workDir ? `修改工作目录（当前：${w.workDir}）` : "为该工作树指定子目录作为工作目录"}
+              onClick={() => setEditingWorkDir(true)}
+            >
+              <Icon name="folder" size={14} /> {w.workDir ? "工作目录" : "设置工作目录"}
+            </button>
+          )}
           <button className="btn sm" onClick={() => select({ kind: "repo", id: repo.id })}><Icon name="repo" size={14} /> 源仓库</button>
           <button className="icon-btn" onClick={(e) => openMenu(e, menu)}><Icon name="more" size={16} /></button>
         </div>
       </header>
+      {w.exists && w.workDir && !w.workDirExists && (
+        <div className="workdir-warn">
+          <span className="grow">
+            工作目录 <code className="mono">{w.workDir}</code> 在当前分支中不存在（文件与终端暂时回退到工作树根目录）
+          </span>
+          <button className="btn xs" onClick={() => setEditingWorkDir(true)}>修改工作目录…</button>
+          <button className="btn xs" onClick={() => act({ op: "setWorkDir", path: w.path, workDir: null })}>恢复为根目录</button>
+        </div>
+      )}
       {!w.exists ? (
         <div className="placeholder">
           <Icon name="folder" size={42} />
@@ -154,16 +206,24 @@ export function WorktreeView({ path }: { path: string }) {
             return (
               <>
                 {tab === "sessions" && <SessionsView scope={scope} />}
-                {tab === "files" && <FilesView scope={scope} root={w.path} rootName={name} onTerminal={openTerminal} />}
+                {tab === "files" && (
+                  <FilesView
+                    scope={scope}
+                    root={activeDir}
+                    rootName={w.workDir && w.workDirExists ? baseName(effectivePath) : name}
+                    onTerminal={openTerminal}
+                  />
+                )}
                 {tab === "history" && <BranchesView path={w.path} />}
                 {tab === "changes" && <ChangesView scope={scope} />}
-                {tab === "terminal" && <TerminalPanel scope={termKey} places={[{ path: w.path, label: name }]} runs={runs} />}
+                {tab === "terminal" && <TerminalPanel scope={termKey} places={termPlaces} runs={runs} />}
               </>
             );
           }}
         />
       )}
       {adopting && <AddToWorkspaceDialog wt={w} onClose={() => setAdopting(false)} onSubmit={(wsId) => act({ op: "addToWorkspace", path: w.path, workspaceId: wsId })} />}
+      {editingWorkDir && <WorkDirDialog wt={w} onClose={() => setEditingWorkDir(false)} onSubmit={saveWorkDir} />}
     </div>
   );
 }

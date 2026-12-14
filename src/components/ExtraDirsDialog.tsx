@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { api } from "../lib/api";
 import { findWorktree, linkedWorktrees, useStore } from "../lib/store";
 import type { Repo, Scope, SessionMeta, Workspace, WorktreeEntry } from "../lib/types";
-import { baseName, errMsg, samePath } from "../lib/util";
+import { baseName, effectiveWorkDir, errMsg, samePath } from "../lib/util";
 import { Icon } from "./Icon";
 import { Modal } from "./Modal";
 
@@ -33,7 +33,7 @@ export function describeExtraScope(
   if (scope.kind === "workspace") {
     const w = workspaces.find((x) => x.id === scope.id);
     if (!w) return { icon: "workspace", label: scope.id, title: "原工作区已移除", missing: true };
-    const lines = w.items.map((i) => `${i.name} (${i.branch}): ${i.path}`);
+    const lines = w.items.map((i) => `${i.name} (${i.branch}): ${effectiveWorkDir(i.path, i.workDir)}`);
     return {
       icon: "workspace",
       label: w.name,
@@ -47,11 +47,13 @@ export function describeExtraScope(
     const repo = repos.find((r) => r.id === found.repoId);
     const branch = found.entry.branch ?? (found.entry.shortHead ? `@${found.entry.shortHead}` : baseName(scope.id));
     const label = repo ? `${repo.name} · ${branch}` : branch;
-    const missing = !found.entry.exists;
+    const eff = effectiveWorkDir(found.entry.path, found.entry.workDir);
+    const missing = !found.entry.exists || !found.entry.workDirExists;
     return {
       icon: "branch",
       label,
-      title: `工作树：${scope.id}${repo ? `\n仓库：${repo.name}` : ""}\n分支：${branch}${missing ? "\n目录不存在" : ""}`,
+      sub: found.entry.workDir ?? undefined,
+      title: `工作树：${eff}${found.entry.workDir ? `\n工作目录：${found.entry.workDir}\n工作树根目录：${found.entry.path}` : ""}${repo ? `\n仓库：${repo.name}` : ""}\n分支：${branch}${missing ? "\n目录不存在" : ""}`,
       missing,
     };
   }
@@ -165,8 +167,8 @@ export function AddExtraDirsDialog({
           icon: "workspace",
           label: w.name,
           sub: members || "空工作区",
-          title: w.items.length ? w.items.map((i) => `${i.name} (${i.branch}): ${i.path}`).join("\n") : "空工作区",
-          searchText: `${w.name} ${members} ${w.items.map((i) => i.path).join(" ")}`.toLowerCase(),
+          title: w.items.length ? w.items.map((i) => `${i.name} (${i.branch}): ${effectiveWorkDir(i.path, i.workDir)}`).join("\n") : "空工作区",
+          searchText: `${w.name} ${members} ${w.items.map((i) => `${i.path} ${i.workDir ?? ""}`).join(" ")}`.toLowerCase(),
           disabledReason,
         };
       })
@@ -178,23 +180,26 @@ export function AddExtraDirsDialog({
           const sc: Scope = { kind: "worktree", id: w.path };
           if (sameScope(session.scope, sc)) return null;
           const branch = w.branch ?? (w.shortHead ? `@${w.shortHead}` : baseName(w.path));
+          const eff = effectiveWorkDir(w.path, w.workDir);
           const disabledReason = isAlreadyAdded(sc)
             ? "已添加"
             : !w.exists
               ? "目录不存在"
-              : inPrimary(w.path)
-                ? "已在当前目录"
-                : inAttached(w.path)
-                  ? "已包含"
-                  : undefined;
+              : !w.workDirExists
+                ? "工作目录不存在"
+                : inPrimary(w.path)
+                  ? "已在当前目录"
+                  : inAttached(w.path)
+                    ? "已包含"
+                    : undefined;
           return {
             key: `worktree:${w.path}`,
             scope: sc,
             icon: "branch",
             label: branch,
-            sub: `${r.name} · ${baseName(w.path)}`,
-            title: `${w.path}\n仓库：${r.name}\n分支：${branch}`,
-            searchText: `${branch} ${r.name} ${baseName(w.path)} ${w.path}`.toLowerCase(),
+            sub: w.workDir ? `${r.name} · ${w.workDir}` : `${r.name} · ${baseName(w.path)}`,
+            title: `${eff}${w.workDir ? `\n工作目录：${w.workDir}\n工作树根目录：${w.path}` : ""}\n仓库：${r.name}\n分支：${branch}`,
+            searchText: `${branch} ${r.name} ${baseName(w.path)} ${w.workDir ?? ""} ${w.path}`.toLowerCase(),
             disabledReason,
           };
         }),

@@ -41,6 +41,12 @@ export function relTo(root: string, p: string): string | null {
   return null;
 }
 
+/** Join a worktree root with its optional relative working directory. */
+export function effectiveWorkDir(root: string, workDir?: string | null): string {
+  const rel = workDir?.trim().replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+  return rel ? `${normPath(root)}/${rel}` : normPath(root);
+}
+
 export const GRAPH_COLORS = [
   "#7aa2ff", "#f7768e", "#9ece6a", "#e0af68", "#bb9af7", "#2ac3de", "#ff9e64", "#73daca", "#c0caf5", "#db4b4b",
 ];

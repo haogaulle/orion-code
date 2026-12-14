@@ -116,6 +116,14 @@ pub fn remove(store: &Store, id: &str) -> Result<()> {
             Some(l.into_iter().map(|w| w.path).filter(|p| !crate::worktrees::same_path(p, &rp)).collect())
         })
         .unwrap_or_default();
+    if !linked.is_empty() {
+        store.write(|d| {
+            for l in &linked {
+                d.remove_worktree_work_dir(l);
+            }
+            Ok(())
+        })?;
+    }
     store.drop_sessions(|s| matches!(s, crate::store::Scope::Worktree(p) if linked.iter().any(|l| crate::worktrees::same_path(l, p))))?;
     store.prune_extra_scopes(|s| {
         *s == crate::store::Scope::Repo(id.clone())

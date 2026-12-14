@@ -1,9 +1,9 @@
 import { create } from "zustand";
 import { Text, type EditorState } from "@codemirror/state";
 import { api } from "./api";
-import { useStore } from "./store";
+import { findWorktree, useStore } from "./store";
 import type { FileContent, Scope } from "./types";
-import { errMsg, relTo, uid } from "./util";
+import { effectiveWorkDir, errMsg, relTo, uid } from "./util";
 import { confirmDialog } from "../components/Dialogs";
 
 /** One file open in the editor of a repository / workspace. */
@@ -160,15 +160,19 @@ export const useFiles = create<FilesState>((set, get) => {
 
     ensure: (key, root) => {
       const cur = get().scopes[key];
-      if (cur) return cur;
-      const saved = loadPersisted(key);
+      if (cur && cur.root === root) return cur;
+      if (cur) {
+        for (const k of [...buffers.keys()]) if (k.startsWith(key + "\u0000")) buffers.delete(k);
+        for (const k of [...pendingReveal.keys()]) if (k.startsWith(key + "\u0000")) pendingReveal.delete(k);
+      }
+      const saved = cur ? null : loadPersisted(key);
       const open = (saved?.open ?? []).slice(0, MAX_RESTORE).map((rel) => newFile(rel, false));
       const s: ScopeFiles = {
         root,
         open,
         active: saved?.active && open.some((f) => f.rel === saved.active) ? saved.active : open[0]?.rel ?? null,
         expanded: saved?.expanded ?? [],
-        showReq: 0,
+        showReq: cur?.showReq ?? 0,
       };
       set({ scopes: { ...get().scopes, [key]: s } });
       // Restored tabs whose files are gone are dropped quietly.
@@ -377,7 +381,10 @@ export const isWsRoot = (root: string) => root.startsWith("orion-ws:");
 /** Root of the file tree of a repository / workspace / worktree scope. */
 export function scopeRoot(scope: Scope): string | undefined {
   const st = useStore.getState();
-  if (scope.kind === "worktree") return scope.id;
+  if (scope.kind === "worktree") {
+    const found = findWorktree(st.worktrees, scope.id);
+    return effectiveWorkDir(scope.id, found?.entry.workDir);
+  }
   if (scope.kind === "workspace") return st.workspaces.some((w) => w.id === scope.id) ? wsRoot(scope.id) : undefined;
   return st.repos.find((r) => r.id === scope.id)?.path;
 }
@@ -396,7 +403,7 @@ export function joinPath(root: string, rel: string): string {
   const [name, rest] = i < 0 ? [rel, ""] : [rel.slice(0, i), rel.slice(i + 1)];
   const m = ws.items.find((x) => x.name === name);
   // The tree's own root (and anything that is no member) stands for the workspace folder.
-  return m ? joinDir(m.path, rest) : ws.path;
+  return m ? joinDir(effectiveWorkDir(m.path, m.workDir), rest) : ws.path;
 }
 
 /** Path in the tree at `root` of the absolute path `abs`, or null if it is not in the tree. */
@@ -406,8 +413,9 @@ export function relOf(root: string, abs: string): string | null {
   // The deepest member wins (a worktree may sit inside another member's folder).
   let best: { name: string; rel: string; len: number } | null = null;
   for (const m of ws.items) {
-    const r = relTo(m.path, abs);
-    if (r !== null && (!best || m.path.length > best.len)) best = { name: m.name, rel: r, len: m.path.length };
+    const eff = effectiveWorkDir(m.path, m.workDir);
+    const r = relTo(eff, abs);
+    if (r !== null && (!best || eff.length > best.len)) best = { name: m.name, rel: r, len: eff.length };
   }
   return best ? (best.rel ? `${best.name}/${best.rel}` : best.name) : null;
 }

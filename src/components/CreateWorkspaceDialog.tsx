@@ -3,7 +3,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { api } from "../lib/api";
 import { linkedWorktrees, useStore } from "../lib/store";
 import type { ItemSpec, Repo, Workspace } from "../lib/types";
-import { baseName, errMsg, normPath, samePath } from "../lib/util";
+import { baseName, effectiveWorkDir, errMsg, normPath, relTo, samePath } from "../lib/util";
 import { BranchPicker } from "./BranchPicker";
 import { Icon } from "./Icon";
 import { Modal } from "./Modal";
@@ -27,12 +27,16 @@ export function CreateWorkspaceDialog({ onClose, preselect, workspace }: { onClo
   const bumpGit = useStore((s) => s.bumpGit);
   const members = workspace?.items ?? [];
   /** Working trees of a repo that can be used in place: the repository folder, then its linked worktrees. */
-  const usable = (r: Repo): { path: string; label: string }[] =>
+  const usable = (r: Repo): { path: string; label: string; workDir?: string | null }[] =>
     [
-      { path: r.path, label: `仓库目录 — ${r.path}` },
+      { path: r.path, label: `仓库目录 — ${r.path}`, workDir: null },
       ...linkedWorktrees(r, worktrees[r.id])
         .filter((w) => w.exists && !w.prunable)
-        .map((w) => ({ path: w.path, label: `${w.branch ?? `@${w.shortHead ?? ""}`} — ${w.path}` })),
+        .map((w) => ({
+          path: w.path,
+          label: `${w.branch ?? `@${w.shortHead ?? ""}`}${w.workDir ? ` [${w.workDir}]` : ""} — ${w.path}`,
+          workDir: w.workDir,
+        })),
     ].filter((o) => !members.some((m) => samePath(m.path, o.path)));
   const [name, setName] = useState(workspace?.name ?? "");
   const [specs, setSpecs] = useState<Record<string, ItemSpec>>(() =>
@@ -134,6 +138,7 @@ export function CreateWorkspaceDialog({ onClose, preselect, workspace }: { onClo
                   const spec = specs[r.id];
                   const own = usable(r);
                   const setSpec = (v: ItemSpec) => setSpecs((s) => ({ ...s, [r.id]: v }));
+                  const pickedExisting = spec.existing ? own.find((w) => samePath(w.path, spec.existing!)) : undefined;
                   return (
                     <>
                       {own.length > 0 && (
@@ -147,7 +152,11 @@ export function CreateWorkspaceDialog({ onClose, preselect, workspace }: { onClo
                           <select className="input" value={spec.existing} onChange={(e) => setSpec({ ...spec, existing: e.target.value })}>
                             {own.map((w) => <option key={w.path} value={w.path}>{w.label}</option>)}
                           </select>
-                          <div className="muted small">原地使用，不移动；分支、未提交的改动和它自己的 AI 会话都保持不变，也可以同时属于其他工作区。</div>
+                          <div className="muted small">
+                            {pickedExisting?.workDir
+                              ? `将自动继承工作目录：${pickedExisting.workDir}。原地使用，不移动，分支与已有会话保持不变。`
+                              : "原地使用，不移动；分支、未提交的改动和它自己的 AI 会话都保持不变，也可以同时属于其他工作区。"}
+                          </div>
                         </div>
                       ) : (
                         <>
@@ -162,6 +171,22 @@ export function CreateWorkspaceDialog({ onClose, preselect, workspace }: { onClo
                             <button className="btn" onClick={async () => {
                               const p = await open({ directory: true, defaultPath: parentDir(spec.path || defaultWorktreePath(r, spec.branch || "worktree")) });
                               if (typeof p === "string") setSpec({ ...spec, path: normPath(p) });
+                            }}>浏览…</button>
+                          </div>
+                          <div className="row ws-existing" style={{ marginTop: 6 }}>
+                            <input
+                              className="input mono"
+                              value={spec.workDir ?? ""}
+                              placeholder="工作目录（可选，相对工作树根目录，如 services/payment）"
+                              onChange={(e) => setSpec({ ...spec, workDir: e.target.value || null })}
+                            />
+                            <button className="btn" onClick={async () => {
+                              const start = spec.workDir ? effectiveWorkDir(r.path, spec.workDir) : r.path;
+                              const p = await open({ directory: true, defaultPath: start });
+                              if (typeof p !== "string") return;
+                              const rel = relTo(r.path, p);
+                              if (rel === null) setError(`所选工作目录不在仓库「${r.name}」目录内：${normPath(p)}`);
+                              else { setError(""); setSpec({ ...spec, workDir: rel || null }); }
                             }}>浏览…</button>
                           </div>
                         </>

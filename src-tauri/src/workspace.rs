@@ -27,6 +27,10 @@ pub struct ItemSpec {
     /// next to the repository.
     #[serde(default)]
     pub path: Option<String>,
+    /// Optional working directory relative to the new worktree root.
+    /// Ignored when `existing` is set (the existing worktree's working directory is inherited).
+    #[serde(default)]
+    pub work_dir: Option<String>,
 }
 
 #[derive(Deserialize, Debug)]
@@ -44,6 +48,24 @@ pub(crate) fn slug(name: &str) -> String {
         .collect();
     let s = s.trim_matches('-').to_string();
     if s.is_empty() { "workspace".into() } else { s }
+}
+
+/// Candidate top-level names for a workspace member. When a worktree targets a
+/// subdirectory of a monorepo, include its leaf folder name so multiple
+/// subprojects from the same repo are immediately distinguishable.
+fn member_name_bases(repo_name: &str, branch: &str, work_dir: Option<&str>, is_repo: bool) -> Vec<String> {
+    if let Some(rel) = work_dir.filter(|s| !s.is_empty()) {
+        let leaf = slug(rel.rsplit('/').next().unwrap_or(rel));
+        return vec![
+            format!("{repo_name}-{leaf}"),
+            format!("{repo_name}-{leaf}-{}", slug(&branch.replace('/', "-"))),
+        ];
+    }
+    let mut bases = vec![repo_name.to_string()];
+    if !is_repo {
+        bases.push(format!("{repo_name}-{}", slug(&branch.replace('/', "-"))));
+    }
+    bases
 }
 
 /// A member name not yet used in the workspace (compared case-insensitively,
@@ -97,11 +119,27 @@ fn make_item(store: &Store, ws: &[WorkspaceItem], spec: &ItemSpec) -> Result<Wor
         }
         let branch = git::current_branch(Path::new(&path)).or_else(|| tree.head.as_ref().map(|h| h.chars().take(8).collect())).unwrap_or_else(|| "HEAD".into());
         let is_repo = crate::worktrees::same_path(&path, &repo.path);
-        let mut bases = vec![repo.name.clone()];
-        if !is_repo {
-            bases.push(format!("{}-{}", repo.name, slug(&branch.replace('/', "-"))));
-        }
-        return Ok(WorkspaceItem { repo_id: repo.id, name: unique_name(&taken, &bases), path, branch, base: None, created_branch: false, created_worktree: false });
+        let work_dir = if is_repo { None } else { store.read(|d| d.worktree_work_dir(&path)) };
+        let bases = member_name_bases(&repo.name, &branch, work_dir.as_deref(), is_repo);
+        return Ok(WorkspaceItem {
+            repo_id: repo.id,
+            name: unique_name(&taken, &bases),
+            path,
+            branch,
+            base: None,
+            created_branch: false,
+            created_worktree: false,
+            work_dir,
+        });
+    }
+    let work_dir = crate::worktrees::resolve_work_dir_input(&repo.path, spec.work_dir.as_deref())?;
+    if let Some(rel) = &work_dir {
+        let start_ref = if spec.create_branch {
+            spec.base.as_deref().map(str::trim).filter(|b| !b.is_empty()).unwrap_or("HEAD")
+        } else {
+            spec.branch.trim()
+        };
+        crate::worktrees::validate_work_dir_in_ref(&repo_path, start_ref, rel)?;
     }
     let target = match spec.path.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
         Some(p) => crate::worktrees::check_target(p)?,
@@ -111,16 +149,32 @@ fn make_item(store: &Store, ws: &[WorkspaceItem], spec: &ItemSpec) -> Result<Wor
         std::fs::create_dir_all(parent)?;
     }
     let created_branch = crate::worktrees::git_add(&repo_path, &repo.name, &target, &spec.branch, spec.create_branch, spec.base.as_deref())?;
+    let norm_target = crate::proc::norm(&target);
+    if let Some(rel) = &work_dir {
+        let eff = crate::worktrees::join_work_dir(&norm_target, Some(rel));
+        if !Path::new(&eff).is_dir() {
+            let _ = git::git(&repo_path, &["worktree", "remove", "--force", &norm_target]);
+            if created_branch {
+                let _ = git::git(&repo_path, &["branch", "-D", spec.branch.trim()]);
+            }
+            bail!("新工作树中不存在工作目录: {rel}");
+        }
+        store.write(|d| {
+            d.set_worktree_work_dir(&norm_target, Some(rel.clone()));
+            Ok(())
+        })?;
+    }
     let branch = git::current_branch(&target).unwrap_or_else(|| spec.branch.trim().to_string());
-    let bases = vec![repo.name.clone(), format!("{}-{}", repo.name, slug(&branch.replace('/', "-")))];
+    let bases = member_name_bases(&repo.name, &branch, work_dir.as_deref(), false);
     Ok(WorkspaceItem {
         repo_id: repo.id,
         name: unique_name(&taken, &bases),
-        path: crate::proc::norm(&target),
+        path: norm_target,
         branch,
         base: spec.base.clone(),
         created_branch,
         created_worktree: true,
+        work_dir,
     })
 }
 
@@ -144,6 +198,10 @@ fn delete_worktree(store: &Store, item: &WorkspaceItem, delete_branch: bool) -> 
     if delete_branch && item.created_branch {
         let _ = git::git(rp, &["branch", "-D", &item.branch]);
     }
+    store.write(|d| {
+        d.remove_worktree_work_dir(&item.path);
+        Ok(())
+    })?;
     store.drop_sessions(|s| matches!(s, crate::store::Scope::Worktree(p) if crate::worktrees::same_path(&item.path, p)))?;
     store.prune_extra_scopes(|s| matches!(s, crate::store::Scope::Worktree(p) if crate::worktrees::same_path(&item.path, p)))
 }
@@ -152,7 +210,7 @@ fn delete_worktree(store: &Store, item: &WorkspaceItem, delete_branch: bool) -> 
 pub(crate) fn write_support_files(ws: &Workspace) {
     let dir = Path::new(&ws.path);
     let _ = std::fs::create_dir_all(dir);
-    let folders: Vec<serde_json::Value> = ws.items.iter().map(|i| serde_json::json!({ "name": i.name, "path": i.path })).collect();
+    let folders: Vec<serde_json::Value> = ws.items.iter().map(|i| serde_json::json!({ "name": i.name, "path": i.effective_path() })).collect();
     let code_ws = serde_json::json!({ "folders": folders, "settings": {} });
     let _ = std::fs::write(code_workspace_file(ws), serde_json::to_string_pretty(&code_ws).unwrap_or_default());
 
@@ -164,10 +222,10 @@ pub(crate) fn write_support_files(ws: &Workspace) {
         ws.name
     );
     for i in &ws.items {
-        md.push_str(&format!("| {} | `{}` | `{}` |\n", i.name, i.path, i.branch));
+        md.push_str(&format!("| {} | `{}` | `{}` |\n", i.name, i.effective_path(), i.branch));
     }
     md.push_str(
-        "\n- Each path is an independent git working tree with its own branch. Run git, build and test commands \
+        "\n- Each path is an independent git working tree (or a designated working directory inside one) with its own branch. Run git, build and test commands \
          inside the path they concern (for example `git -C <path> status`).\n\
          - Searching from this folder finds nothing: give search tools (Grep, Glob, rg, find) one of the paths above \
          explicitly, and search each path that may be relevant.\n\
@@ -258,7 +316,7 @@ pub(crate) fn push_item(store: &Store, ws_id: &str, item: WorkspaceItem) -> Resu
 /// Add an existing working tree (a linked worktree, or the repository folder)
 /// of an imported repository to a workspace, in place.
 pub fn add_existing(store: &Store, ws_id: &str, repo_id: &str, path: &str) -> Result<Workspace> {
-    let spec = ItemSpec { repo_id: repo_id.into(), branch: String::new(), create_branch: false, base: None, existing: Some(path.into()), path: None };
+    let spec = ItemSpec { repo_id: repo_id.into(), branch: String::new(), create_branch: false, base: None, existing: Some(path.into()), path: None, work_dir: None };
     add_item(store, ws_id, spec)
 }
 
@@ -392,8 +450,14 @@ pub fn code_workspace_file(ws: &Workspace) -> PathBuf {
 /// top-level folders are the members, by name.
 pub const VIRTUAL_ROOT: &str = "orion-ws:";
 
-/// (name, path) of each member of the workspace that `root` (`orion-ws:<id>`) names.
+/// (name, effective working directory) of each member of the workspace that `root` (`orion-ws:<id>`) names.
 pub fn mounts(store: &Store, root: &str) -> Option<Vec<(String, String)>> {
     let id = root.strip_prefix(VIRTUAL_ROOT)?;
-    Some(store.read(|d| d.workspaces.iter().find(|w| w.id == id).map(|w| w.items.iter().map(|i| (i.name.clone(), i.path.clone())).collect()).unwrap_or_default()))
+    Some(store.read(|d| {
+        d.workspaces
+            .iter()
+            .find(|w| w.id == id)
+            .map(|w| w.items.iter().map(|i| (i.name.clone(), i.effective_path())).collect())
+            .unwrap_or_default()
+    }))
 }

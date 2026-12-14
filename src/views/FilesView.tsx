@@ -272,6 +272,10 @@ function FileTree({ scopeKey: key, root, rootName, marks, repoDirs, onTerminal, 
   }, [key, loadDir]);
 
   useEffect(() => {
+    setChildren({});
+  }, [root]);
+
+  useEffect(() => {
     refresh();
     window.addEventListener("focus", refresh);
     return () => window.removeEventListener("focus", refresh);

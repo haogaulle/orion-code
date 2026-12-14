@@ -4,6 +4,7 @@
 use crate::error::Result;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -64,6 +65,17 @@ pub struct WorkspaceItem {
     /// repository folders are only ever detached.
     #[serde(default)]
     pub created_worktree: bool,
+    /// Working directory relative to `path` (`None` means the worktree root itself).
+    /// Inherited from the worktree and kept in sync when the worktree's working directory changes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work_dir: Option<String>,
+}
+
+impl WorkspaceItem {
+    /// Effective working directory on disk (`path/work_dir` when set, else `path`).
+    pub fn effective_path(&self) -> String {
+        crate::worktrees::join_work_dir(&self.path, self.work_dir.as_deref())
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -321,6 +333,45 @@ pub struct Data {
     pub workspaces: Vec<Workspace>,
     pub sessions: Vec<SessionMeta>,
     pub settings: Settings,
+    /// Per-worktree custom working directory (normalised worktree root path -> normalised relative subdir).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub worktree_dirs: BTreeMap<String, String>,
+}
+
+impl Data {
+    /// Custom relative working directory configured for `wt_path`, if any.
+    pub fn worktree_work_dir(&self, wt_path: &str) -> Option<String> {
+        self.worktree_dirs
+            .iter()
+            .find(|(k, _)| crate::worktrees::same_path(k, wt_path))
+            .map(|(_, v)| v.clone())
+            .filter(|v| !v.is_empty())
+    }
+
+    /// Set or clear (`None` / empty) the custom working directory of `wt_path`.
+    pub fn set_worktree_work_dir(&mut self, wt_path: &str, work_dir: Option<String>) {
+        self.worktree_dirs.retain(|k, _| !crate::worktrees::same_path(k, wt_path));
+        if let Some(rel) = work_dir.filter(|s| !s.is_empty()) {
+            self.worktree_dirs.insert(crate::proc::norm(wt_path), rel);
+        }
+    }
+
+    /// Move a worktree's working directory entry from `from` to `to`, returning the value if present.
+    pub fn move_worktree_work_dir(&mut self, from: &str, to: &str) -> Option<String> {
+        let cur = self.worktree_work_dir(from);
+        self.worktree_dirs.retain(|k, _| !crate::worktrees::same_path(k, from) && !crate::worktrees::same_path(k, to));
+        if let Some(rel) = &cur {
+            self.worktree_dirs.insert(crate::proc::norm(to), rel.clone());
+        }
+        cur
+    }
+
+    /// Remove any custom working directory entry for `wt_path`.
+    pub fn remove_worktree_work_dir(&mut self, wt_path: &str) -> bool {
+        let before = self.worktree_dirs.len();
+        self.worktree_dirs.retain(|k, _| !crate::worktrees::same_path(k, wt_path));
+        self.worktree_dirs.len() != before
+    }
 }
 
 pub struct Store {
@@ -346,6 +397,17 @@ impl Store {
                 s.status = "idle".into();
             }
             s.waiting = false;
+        }
+        // Keep workspace member work_dirs in sync with the worktree source of truth.
+        let dirs = data.worktree_dirs.clone();
+        for w in &mut data.workspaces {
+            for i in &mut w.items {
+                i.work_dir = dirs
+                    .iter()
+                    .find(|(k, _)| crate::worktrees::same_path(k, &i.path))
+                    .map(|(_, v)| v.clone())
+                    .filter(|v| !v.is_empty());
+            }
         }
         // The built-in ChatGPT opener was removed; drop it from older settings.
         data.settings.openers.retain(|o| o.id != "chatgpt");

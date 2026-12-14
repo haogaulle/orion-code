@@ -177,7 +177,11 @@ pub async fn worktree_add(app: AppHandle, path: String, input: worktrees::AddWor
 
 #[tauri::command]
 pub async fn worktree_action(app: AppHandle, path: String, action: worktrees::WorktreeAction) -> Result<worktrees::ActionResult> {
-    blocking(move || worktrees::run(&store(&app), &path, action)).await
+    blocking(move || {
+        let agents = app.state::<Arc<Agents>>();
+        worktrees::run(&store(&app), &agents, &path, action)
+    })
+    .await
 }
 
 // ---------- open with ----------
@@ -289,28 +293,31 @@ pub struct RepoChanges {
 #[tauri::command]
 pub async fn scope_changes(app: AppHandle, scope: Scope, session_id: Option<String>) -> Result<Vec<RepoChanges>> {
     let st = store(&app);
-    let targets: Vec<agent::SessionTarget> = match session_id
+    let raw_targets: Vec<agent::SessionTarget> = match session_id
         .as_deref()
         .and_then(|sid| st.read(|d| d.sessions.iter().find(|s| s.id == sid).cloned()))
     {
         Some(meta) => agent::session_targets(&st, &meta),
-        None => agent::scope_targets(&st, &scope)
-            .into_iter()
-            .map(|(name, path)| agent::SessionTarget { name, path, extra: false })
-            .collect(),
+        None => agent::scope_targets(&st, &scope),
     };
+    let mut targets: Vec<agent::SessionTarget> = Vec::new();
+    for t in raw_targets {
+        if !targets.iter().any(|x| worktrees::same_path(&x.git_path, &t.git_path)) {
+            targets.push(t);
+        }
+    }
     blocking(move || {
         let handles: Vec<_> = targets
             .into_iter()
             .map(|t| {
                 std::thread::spawn(move || {
-                    let p = PathBuf::from(&t.path);
+                    let p = PathBuf::from(&t.git_path);
                     let (files, error) = match git::status::status(&p) {
                         Ok(f) => (f, None),
                         Err(e) => (vec![], Some(e.to_string())),
                     };
                     let op = git::op::detect(&p).ok().flatten();
-                    RepoChanges { branch: git::current_branch(&p), name: t.name, path: t.path, files, error, op, extra: t.extra }
+                    RepoChanges { branch: git::current_branch(&p), name: t.name, path: t.git_path, files, error, op, extra: t.extra }
                 })
             })
             .collect();

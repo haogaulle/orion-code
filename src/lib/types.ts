@@ -32,6 +32,8 @@ export interface WorkspaceItem {
   createdBranch: boolean;
   /** The worktree was created for this workspace (so it may be deleted with it). */
   createdWorktree?: boolean;
+  /** Working directory relative to `path` (inherited from the worktree; null/undefined means root). */
+  workDir?: string | null;
 }
 
 export interface Workspace {
@@ -258,6 +260,10 @@ export interface WorktreeEntry extends WorktreeInfo {
   /** Workspaces this worktree is a member of. */
   workspaces: { id: string; name: string }[];
   repoId?: string | null;
+  /** Custom working directory relative to this worktree root (null/undefined = root). */
+  workDir?: string | null;
+  /** Whether the effective working directory currently exists on disk. */
+  workDirExists: boolean;
 }
 
 export type WorktreeAction =
@@ -267,7 +273,8 @@ export type WorktreeAction =
   | { op: "move"; path: string; newPath: string }
   | { op: "prune" }
   | { op: "repair" }
-  | { op: "addToWorkspace"; path: string; workspaceId: string };
+  | { op: "addToWorkspace"; path: string; workspaceId: string }
+  | { op: "setWorkDir"; path: string; workDir?: string | null };
 
 export interface RepoOverview {
   path: string;
@@ -480,6 +487,8 @@ export interface ItemSpec {
   existing?: string | null;
   /** Where to create the new worktree; empty picks `<repo>.worktrees/<branch>` next to the repository. */
   path?: string | null;
+  /** Optional working directory relative to the new worktree root. */
+  workDir?: string | null;
 }
 
 export type TermEvent = { type: "data"; data: string } | { type: "exit"; code: number | null };

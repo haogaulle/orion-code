@@ -34,7 +34,7 @@ export const api = {
 
   /** `path`: any worktree of the repository. */
   worktreeList: (path: string) => invoke<T.WorktreeEntry[]>("worktree_list", { path }),
-  worktreeAdd: (path: string, input: { path: string; branch: string; createBranch: boolean; base?: string | null }) =>
+  worktreeAdd: (path: string, input: { path: string; branch: string; createBranch: boolean; base?: string | null; workDir?: string | null }) =>
     invoke<string>("worktree_add", { path, input }),
   worktreeAction: (path: string, action: T.WorktreeAction) =>
     invoke<{ message: string; path?: string | null }>("worktree_action", { path, action }),
