@@ -15,6 +15,8 @@ export interface Toast {
 
 interface State {
   loaded: boolean;
+  botOpen: boolean;
+  showBot: () => void;
   repos: Repo[];
   workspaces: Workspace[];
   sessions: SessionMeta[];
@@ -81,6 +83,8 @@ function loadPinned(): string[] {
 
 export const useStore = create<State>((set, get) => ({
   loaded: false,
+  botOpen: false,
+  showBot: () => set({ botOpen: true }),
   repos: [],
   workspaces: [],
   sessions: [],
@@ -127,6 +131,9 @@ export const useStore = create<State>((set, get) => ({
       const next = i >= 0 ? cur.map((x, j) => (j === i ? item : x)) : [...cur, item];
       set({ transcripts: { ...get().transcripts, [sessionId]: next } });
     });
+    listen("bot-inbox", () => {
+      if (!get().botOpen) get().toast("主 Bot 收到新的私聊消息，可在任务面板查看。");
+    });
     listen<SessionMeta>("session-meta", (e) => {
       const prev = get().sessions.find((s) => s.id === e.payload.id);
       get().upsertSession(e.payload);
@@ -146,7 +153,7 @@ export const useStore = create<State>((set, get) => ({
   },
 
   select: (s) => {
-    set({ selection: s });
+    set({ selection: s, botOpen: false });
     localStorageSet("orion.selection", JSON.stringify(s));
   },
 

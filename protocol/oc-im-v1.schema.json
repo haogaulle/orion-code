@@ -1,0 +1,791 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Orion Code IM Plugin Protocol v1",
+  "description": "One UTF-8 JSON object per line. The host binds installationId to the authenticated transport. Semantic checks and direction rules are specified in OC-Bot-RFC.md.",
+  "$defs": {
+    "route": {
+      "type": "object",
+      "properties": {
+        "tenantId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "chatId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "chatType": {
+          "enum": [
+            "direct",
+            "group"
+          ]
+        },
+        "threadId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "required": [
+        "tenantId",
+        "chatId",
+        "chatType"
+      ],
+      "additionalProperties": false
+    },
+    "features": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9_.-]{0,63}$"
+      },
+      "uniqueItems": true,
+      "minItems": 0,
+      "maxItems": 32
+    },
+    "action": {
+      "type": "object",
+      "properties": {
+        "handle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        }
+      },
+      "required": [
+        "handle",
+        "label"
+      ],
+      "additionalProperties": false
+    },
+    "answer": {
+      "type": "object",
+      "properties": {
+        "questionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "values": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2000
+          },
+          "uniqueItems": true,
+          "minItems": 1,
+          "maxItems": 16
+        }
+      },
+      "required": [
+        "questionId",
+        "values"
+      ],
+      "additionalProperties": false
+    },
+    "hello": {
+      "type": "object",
+      "properties": {
+        "pluginId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "pluginVersion": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "features": {
+          "$ref": "#/$defs/features"
+        },
+        "maxTextBytes": {
+          "type": "integer",
+          "minimum": 128,
+          "maximum": 1048576
+        }
+      },
+      "required": [
+        "pluginId",
+        "pluginVersion",
+        "features",
+        "maxTextBytes"
+      ],
+      "additionalProperties": false
+    },
+    "welcome": {
+      "type": "object",
+      "properties": {
+        "features": {
+          "$ref": "#/$defs/features"
+        },
+        "maxTextBytes": {
+          "type": "integer",
+          "minimum": 128,
+          "maximum": 1048576
+        }
+      },
+      "required": [
+        "features",
+        "maxTextBytes"
+      ],
+      "additionalProperties": false
+    },
+    "message": {
+      "type": "object",
+      "properties": {
+        "route": {
+          "$ref": "#/$defs/route"
+        },
+        "senderId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "messageId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32768
+        },
+        "replyTo": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "mentioned": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "route",
+        "senderId",
+        "messageId",
+        "text"
+      ],
+      "additionalProperties": false
+    },
+    "interaction": {
+      "type": "object",
+      "properties": {
+        "route": {
+          "$ref": "#/$defs/route"
+        },
+        "senderId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "messageId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "handle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "answers": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/answer"
+          },
+          "uniqueItems": true,
+          "minItems": 1,
+          "maxItems": 32
+        }
+      },
+      "required": [
+        "route",
+        "senderId",
+        "messageId",
+        "handle"
+      ],
+      "additionalProperties": false
+    },
+    "send": {
+      "type": "object",
+      "properties": {
+        "route": {
+          "$ref": "#/$defs/route"
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32768
+        },
+        "replyTo": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "actions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/action"
+          },
+          "uniqueItems": true,
+          "minItems": 1,
+          "maxItems": 16
+        }
+      },
+      "required": [
+        "route",
+        "text"
+      ],
+      "additionalProperties": false
+    },
+    "edit": {
+      "type": "object",
+      "properties": {
+        "route": {
+          "$ref": "#/$defs/route"
+        },
+        "messageId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32768
+        }
+      },
+      "required": [
+        "route",
+        "messageId",
+        "text"
+      ],
+      "additionalProperties": false
+    },
+    "ack": {
+      "type": "object",
+      "properties": {
+        "forId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "status": {
+          "enum": [
+            "accepted",
+            "duplicate"
+          ]
+        }
+      },
+      "required": [
+        "forId",
+        "status"
+      ],
+      "additionalProperties": false
+    },
+    "delivery": {
+      "type": "object",
+      "properties": {
+        "forId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "messageId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "required": [
+        "forId",
+        "messageId"
+      ],
+      "additionalProperties": false
+    },
+    "error": {
+      "type": "object",
+      "properties": {
+        "forId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "code": {
+          "enum": [
+            "unsupported_version",
+            "invalid_event",
+            "not_bound",
+            "forbidden",
+            "stale",
+            "busy",
+            "rate_limited",
+            "unavailable",
+            "delivery_unknown",
+            "unsupported_feature"
+          ]
+        },
+        "retryAfterMs": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 86400000
+        }
+      },
+      "required": [
+        "forId",
+        "code"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "oneOf": [
+    {
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "type": {
+          "const": "plugin.hello"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "installationId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "body": {
+          "$ref": "#/$defs/hello"
+        }
+      },
+      "required": [
+        "v",
+        "type",
+        "id",
+        "installationId",
+        "body"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "type": {
+          "const": "host.welcome"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "installationId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "body": {
+          "$ref": "#/$defs/welcome"
+        }
+      },
+      "required": [
+        "v",
+        "type",
+        "id",
+        "installationId",
+        "body"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "type": {
+          "const": "message.received"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "installationId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "body": {
+          "$ref": "#/$defs/message"
+        }
+      },
+      "required": [
+        "v",
+        "type",
+        "id",
+        "installationId",
+        "body"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "type": {
+          "const": "interaction.received"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "installationId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "body": {
+          "$ref": "#/$defs/interaction"
+        }
+      },
+      "required": [
+        "v",
+        "type",
+        "id",
+        "installationId",
+        "body"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "type": {
+          "const": "message.send"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "installationId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "body": {
+          "$ref": "#/$defs/send"
+        }
+      },
+      "required": [
+        "v",
+        "type",
+        "id",
+        "installationId",
+        "body"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "type": {
+          "const": "message.edit"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "installationId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "body": {
+          "$ref": "#/$defs/edit"
+        }
+      },
+      "required": [
+        "v",
+        "type",
+        "id",
+        "installationId",
+        "body"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "type": {
+          "const": "event.ack"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "installationId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "body": {
+          "$ref": "#/$defs/ack"
+        }
+      },
+      "required": [
+        "v",
+        "type",
+        "id",
+        "installationId",
+        "body"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "type": {
+          "const": "delivery.ok"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "installationId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "body": {
+          "$ref": "#/$defs/delivery"
+        }
+      },
+      "required": [
+        "v",
+        "type",
+        "id",
+        "installationId",
+        "body"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "type": {
+          "const": "event.error"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "installationId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "body": {
+          "$ref": "#/$defs/error"
+        }
+      },
+      "required": [
+        "v",
+        "type",
+        "id",
+        "installationId",
+        "body"
+      ],
+      "additionalProperties": false
+    }
+  ],
+  "examples": [
+    {
+      "v": 1,
+      "type": "plugin.hello",
+      "id": "p0",
+      "installationId": "im1",
+      "body": {
+        "pluginId": "demo",
+        "pluginVersion": "0.1.0",
+        "features": [
+          "actions",
+          "edit",
+          "reply"
+        ],
+        "maxTextBytes": 4096
+      }
+    },
+    {
+      "v": 1,
+      "type": "host.welcome",
+      "id": "h0",
+      "installationId": "im1",
+      "body": {
+        "features": [
+          "actions",
+          "edit",
+          "reply"
+        ],
+        "maxTextBytes": 4096
+      }
+    },
+    {
+      "v": 1,
+      "type": "message.received",
+      "id": "p1",
+      "installationId": "im1",
+      "body": {
+        "route": {
+          "tenantId": "org1",
+          "chatId": "dm5",
+          "chatType": "direct"
+        },
+        "senderId": "u7",
+        "messageId": "m8",
+        "text": "支付工作区还有哪些任务在等我？"
+      }
+    },
+    {
+      "v": 1,
+      "type": "event.ack",
+      "id": "h1",
+      "installationId": "im1",
+      "body": {
+        "forId": "p1",
+        "status": "accepted"
+      }
+    },
+    {
+      "v": 1,
+      "type": "message.send",
+      "id": "h2",
+      "installationId": "im1",
+      "body": {
+        "route": {
+          "tenantId": "org1",
+          "chatId": "dm5",
+          "chatType": "direct"
+        },
+        "text": "T42 等你选择超时策略。",
+        "replyTo": "m8",
+        "actions": [
+          {
+            "handle": "choice_demo_1",
+            "label": "保留一次重试"
+          }
+        ]
+      }
+    },
+    {
+      "v": 1,
+      "type": "delivery.ok",
+      "id": "p2",
+      "installationId": "im1",
+      "body": {
+        "forId": "h2",
+        "messageId": "m9"
+      }
+    },
+    {
+      "v": 1,
+      "type": "interaction.received",
+      "id": "p3",
+      "installationId": "im1",
+      "body": {
+        "route": {
+          "tenantId": "org1",
+          "chatId": "dm5",
+          "chatType": "direct"
+        },
+        "senderId": "u7",
+        "messageId": "m9",
+        "handle": "choice_demo_1"
+      }
+    },
+    {
+      "v": 1,
+      "type": "event.ack",
+      "id": "h3",
+      "installationId": "im1",
+      "body": {
+        "forId": "p3",
+        "status": "accepted"
+      }
+    },
+    {
+      "v": 1,
+      "type": "message.edit",
+      "id": "h4",
+      "installationId": "im1",
+      "body": {
+        "route": {
+          "tenantId": "org1",
+          "chatId": "dm5",
+          "chatType": "direct"
+        },
+        "messageId": "m9",
+        "text": "T42 已收到选择，继续执行。"
+      }
+    },
+    {
+      "v": 1,
+      "type": "delivery.ok",
+      "id": "p4",
+      "installationId": "im1",
+      "body": {
+        "forId": "h4",
+        "messageId": "m9"
+      }
+    },
+    {
+      "v": 1,
+      "type": "event.error",
+      "id": "h5",
+      "installationId": "im1",
+      "body": {
+        "forId": "p4_invalid",
+        "code": "invalid_event"
+      }
+    }
+  ]
+}

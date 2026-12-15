@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
+import { bot } from "../lib/bot";
 import { api } from "../lib/api";
 import { run, scopeKey, useStore } from "../lib/store";
 import { errMsg, uid } from "../lib/util";
@@ -437,6 +438,10 @@ export function ChatView({ session }: { session: SessionMeta }) {
           {session.title}
         </span>
         <div className="grow" />
+        <button className="btn sm ghost" title="在主 Bot 中跟进，保留原会话" onClick={() => run(async () => {
+          await bot({ op: "follow", sid: session.id });
+          useStore.getState().showBot();
+        })}>交给主 Bot</button>
         <button
           type="button"
           className="btn sm ghost chat-add-dir"

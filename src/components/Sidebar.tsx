@@ -160,10 +160,12 @@ function ThemeToggleButton({ size = 15, className = "icon-btn side-theme" }: { s
 }
 
 export function Sidebar() {
+  const botOpen = useStore((s) => s.botOpen);
+  const showBot = useStore((s) => s.showBot);
   const repos = useStore((s) => s.repos);
   const workspaces = useStore((s) => s.workspaces);
   const sessions = useStore((s) => s.sessions);
-  const selection = useStore((s) => s.selection);
+  const selection = useStore((s) => s.botOpen ? null : s.selection);
   const select = useStore((s) => s.select);
   const pinned = useStore((s) => s.pinned);
   const togglePin = useStore((s) => s.togglePin);
@@ -231,6 +233,7 @@ export function Sidebar() {
         <button className="icon-btn" title={`展开侧边栏 (${TOGGLE_HINT})`} onClick={toggleCollapsed}>
           <Icon name="sidebar" size={16} />
         </button>
+        <button className="icon-btn" title="主 Bot" onClick={showBot}><Icon name="chat" size={16} /></button>
         <div className="grow" />
         <ThemeToggleButton size={16} className="icon-btn" />
         <button className="icon-btn" title="设置" onClick={() => setDialog("settings")}>
@@ -250,6 +253,7 @@ export function Sidebar() {
           <Icon name="sidebar" size={15} />
         </button>
       </div>
+      <button className={`side-item bot-link${botOpen ? " active" : ""}`} onClick={showBot}><Icon name="chat" size={15} />主 Bot</button>
       <div className="side-search">
         <Icon name="search" size={13} />
         <input placeholder="搜索工作区 / 工作树 / 仓库" value={filter} onChange={(e) => setFilter(e.target.value)} />
@@ -358,7 +362,7 @@ function WorktreeSection({ filter, onAdd }: { filter: string; onAdd: (r: Repo) =
   const repos = useStore((s) => s.repos);
   const worktrees = useStore((s) => s.worktrees);
   const sessions = useStore((s) => s.sessions);
-  const selection = useStore((s) => s.selection);
+  const selection = useStore((s) => s.botOpen ? null : s.selection);
   const select = useStore((s) => s.select);
   const loadWorktrees = useStore((s) => s.loadWorktrees);
   const refresh = useStore((s) => s.refresh);

@@ -28,6 +28,7 @@ ureq = "2"
 toml = "0.8"
 portable-pty = "0.9"
 encoding_rs = "0.8"
+rusqlite = { version = "0.32", features = ["bundled"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

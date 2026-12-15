@@ -1,4 +1,5 @@
 mod agent;
+mod bot;
 mod commands;
 mod error;
 mod files;
@@ -199,7 +200,8 @@ pub fn run() {
                 let _ = proc::path_env();
             });
             let dir = app.path().app_data_dir()?;
-            let store = store::Store::load(dir)?;
+            let store = store::Store::load(dir.clone())?;
+            app.manage(bot::Bot::open(&dir));
             let theme = store.read(|d| d.settings.theme.clone());
             apply_window_theme(app.handle(), &theme);
             app.manage(store);
@@ -208,6 +210,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            bot::bot_command,
             commands::app_snapshot,
             commands::settings_update,
             commands::window_set_theme,
@@ -277,6 +280,7 @@ pub fn run() {
         .expect("error while running Orion Code")
         .run(|app, event| {
             if let tauri::RunEvent::Exit = event {
+                app.state::<bot::Bot>().close();
                 // Don't leave shells (and whatever they started) running after the app quits.
                 app.state::<Arc<terminal::Terminals>>().close_all();
             }

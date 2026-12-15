@@ -5,6 +5,8 @@ pub enum AppError {
     #[error("{0}")]
     Msg(String),
     #[error(transparent)]
+    Database(#[from] rusqlite::Error),
+    #[error(transparent)]
     Io(#[from] std::io::Error),
     #[error(transparent)]
     Json(#[from] serde_json::Error),

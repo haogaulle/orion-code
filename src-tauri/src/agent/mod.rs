@@ -38,11 +38,14 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 #[derive(Default)]
 pub struct Agents {
     running: Mutex<HashMap<String, Running>>,
+    starting: Mutex<std::collections::HashSet<String>>,
 }
 
 /// A turn in progress: how to stop it and how to hand it answers.
 struct Running {
-    cancel: tokio::sync::oneshot::Sender<()>,
+    cancel: Option<tokio::sync::oneshot::Sender<()>>,
+    turn: String,
+    pending: std::collections::HashSet<String>,
     answers: tokio::sync::mpsc::UnboundedSender<(String, Answers)>,
 }
 
@@ -438,8 +441,26 @@ fn scope_skills(store: &Store, meta: &SessionMeta) -> Vec<skills::Skill> {
 use crate::proc::inside;
 
 pub async fn send(app: AppHandle, session_id: String, text: String, attachments: Vec<Attachment>) -> Result<()> {
+    dispatch(app, session_id, text, attachments, false).await
+}
+
+pub(crate) async fn send_managed(app: AppHandle, session_id: String, text: String) -> Result<()> {
+    dispatch(app, session_id, text, vec![], true).await
+}
+
+// Reserve before any await, including skill discovery and filesystem snapshots.
+struct Reservation<'a>(&'a Agents, &'a str);
+impl Drop for Reservation<'_> {
+    fn drop(&mut self) { self.0.starting.lock().remove(self.1); }
+}
+
+async fn dispatch(app: AppHandle, session_id: String, text: String, attachments: Vec<Attachment>, managed: bool) -> Result<()> {
     let store = app.state::<Store>();
     let agents = app.state::<Arc<Agents>>();
+    if !agents.starting.lock().insert(session_id.clone()) {
+        bail!("会话正在启动");
+    }
+    let reservation = Reservation(&agents, &session_id);
     if text.trim().is_empty() && attachments.is_empty() {
         bail!("消息不能为空");
     }
@@ -452,6 +473,9 @@ pub async fn send(app: AppHandle, session_id: String, text: String, attachments:
         bail!("会话正在运行中");
     }
     let meta = store.read(|d| d.sessions.iter().find(|s| s.id == session_id).cloned()).ok_or("会话不存在")?;
+    if managed && (meta.access != "readonly" || !meta.extra_scopes.is_empty() || meta.agent_session_id.is_some()) {
+        bail!("主 Bot 需要新的只读会话");
+    }
     // Sessions from before effort was tracked take the default from Settings.
     // Likewise fast mode.
     let meta = if meta.effort.is_some() && meta.fast.is_some() {
@@ -494,7 +518,7 @@ pub async fn send(app: AppHandle, session_id: String, text: String, attachments:
     }
     // A leading `/name` invokes a skill or prompt command.
     let mut prompt = text.trim().to_string();
-    if prompt.starts_with('/') {
+    if !managed && prompt.starts_with('/') {
         let m = meta.clone();
         let st = app.clone();
         let found = tauri::async_runtime::spawn_blocking(move || scope_skills(&st.state::<Store>(), &m)).await.unwrap_or_default();
@@ -574,6 +598,11 @@ pub async fn send(app: AppHandle, session_id: String, text: String, attachments:
         let t = targets.clone();
         tauri::async_runtime::spawn_blocking(move || snapshot(&t)).await.unwrap_or_default()
     };
+    if managed && (meta.access != "readonly" || !meta.extra_scopes.is_empty() || !crate::bot::can_start(&app, &meta)) {
+        let m = update_meta(&store, &session_id, |m| m.status = "error".into())?;
+        emit_meta(&app, &m);
+        bail!("主 Bot 会话范围变化，已取消启动");
+    }
     let mut cmd = build_command(&meta, &bin, &extras);
     cmd.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).kill_on_drop(true);
     // Own process group, so stopping can kill what the CLI started too.
@@ -590,7 +619,10 @@ pub async fn send(app: AppHandle, session_id: String, text: String, attachments:
     };
     let (cancel, rx) = tokio::sync::oneshot::channel();
     let (answers, answers_rx) = tokio::sync::mpsc::unbounded_channel();
-    agents.running.lock().insert(session_id.clone(), Running { cancel, answers });
+    let turn = uuid::Uuid::new_v4().to_string();
+    agents.running.lock().insert(session_id.clone(), Running { cancel: Some(cancel), answers, turn: turn.clone(), pending: Default::default() });
+    drop(reservation);
+    crate::bot::record(&app, &session_id, &turn, "running", managed);
     let parser: Box<dyn Parser> = match meta.agent.as_str() {
         "claude" => Box::new(claude::ClaudeParser::new(meta.cwd.clone(), prompt)),
         "antigravity" => Box::new(antigravity::AntigravityParser::new(antigravity_turn(&meta, prompt, &extras))),
@@ -598,13 +630,14 @@ pub async fn send(app: AppHandle, session_id: String, text: String, attachments:
     };
     let app2 = app.clone();
     tauri::async_runtime::spawn(async move {
-        run_turn(app2, session_id, child, parser, Channels { cancel: rx, answers: answers_rx }, targets, before).await;
+        run_turn(app2, session_id, child, parser, Channels { cancel: rx, answers: answers_rx, turn }, targets, before).await;
     });
     Ok(())
 }
 
 /// What reaches a running turn from the UI.
 struct Channels {
+    turn: String,
     cancel: tokio::sync::oneshot::Receiver<()>,
     answers: tokio::sync::mpsc::UnboundedReceiver<(String, Answers)>,
 }
@@ -621,7 +654,7 @@ async fn run_turn(
     targets: Vec<String>,
     before: Fingerprint,
 ) {
-    let Channels { mut cancel, mut answers } = channels;
+    let Channels { mut cancel, mut answers, turn } = channels;
     let store = app.state::<Store>();
     let mut stdin = child.stdin.take();
     let stdout = child.stdout.take().unwrap();
@@ -636,6 +669,7 @@ async fn run_turn(
     let mut lines = BufReader::new(stdout).lines();
     let mut cancelled = false;
     let mut resume_missing = false;
+    let mut unsuccessful = false;
     // Lines for stdin, and whether to close it, as the parser asks.
     let mut to_send: Vec<String> = Vec::new();
     let mut close_input = false;
@@ -650,7 +684,17 @@ async fn run_turn(
                         emit_meta(&app, &m);
                     }
                 }
-                Out::Item(item) => emit_item(&app, &store, &session_id, &item),
+                Out::Item(item) => {
+                    if let Some(q) = &item.question {
+                        if let Some(r) = app.state::<Arc<Agents>>().running.lock().get_mut(&session_id) {
+                            if q.status == "pending" { r.pending.insert(q.request_id.clone()); }
+                            else { r.pending.remove(&q.request_id); }
+                        }
+                        crate::bot::question(&app, &session_id, &turn, &item);
+                    }
+                    unsuccessful |= item.stats.as_ref().is_some_and(|s| !s.ok);
+                    emit_item(&app, &store, &session_id, &item);
+                }
                 Out::SessionId(id) => {
                     if let Ok(m) = update_meta(&store, &session_id, |m| m.agent_session_id = Some(id)) {
                         emit_meta(&app, &m);
@@ -685,6 +729,7 @@ async fn run_turn(
                     }
                 }
                 Out::Stats(s) => {
+                    unsuccessful |= !s.ok;
                     if let Ok(m) = update_meta(&store, &session_id, |m| {
                         m.cost_usd += s.cost_usd.unwrap_or(0.0);
                         m.input_tokens += s.input_tokens;
@@ -784,7 +829,6 @@ async fn run_turn(
         }
         emit_item(&app, &store, &session_id, &Item::notice("warn", "Agent 端找不到要续接的会话，已重置。请重新发送这条消息，Agent 将从新会话开始（不记得之前的上下文）"));
     }
-    app.state::<Arc<Agents>>().running.lock().remove(&session_id);
     if let Ok(m) = update_meta(&store, &session_id, |m| {
         m.status = if failed && !parser.completed() { "error" } else { "idle" }.into();
         m.waiting = false;
@@ -795,6 +839,9 @@ async fn run_turn(
     }) {
         emit_meta(&app, &m);
     }
+    let result = if cancelled { "stopped" } else if failed || unsuccessful || resume_missing { "failed" } else { "done" };
+    crate::bot::record(&app, &session_id, &turn, result, false);
+    app.state::<Arc<Agents>>().running.lock().remove(&session_id);
 }
 
 #[cfg(test)]
@@ -976,7 +1023,7 @@ mod tests {
         // Running session rejects adding extra scopes.
         let (tx, _rx) = tokio::sync::oneshot::channel();
         let (atx, _arx) = tokio::sync::mpsc::unbounded_channel();
-        agents.running.lock().insert(s.id.clone(), Running { cancel: tx, answers: atx });
+        agents.running.lock().insert(s.id.clone(), Running { cancel: Some(tx), answers: atx, turn: new_id(), pending: Default::default() });
         assert!(add_extra_scopes(&store, &agents, &s.id, vec![Scope::Repo("r3".into())]).is_err());
         agents.running.lock().remove(&s.id);
 
@@ -990,10 +1037,25 @@ mod tests {
 }
 
 pub fn stop(agents: &Agents, session_id: &str) -> bool {
-    match agents.running.lock().remove(session_id) {
-        Some(r) => r.cancel.send(()).is_ok(),
-        None => false,
+    stop_turn(agents, session_id, None)
+}
+
+pub fn active_turn(agents: &Agents, sid: &str) -> Option<String> {
+    agents.running.lock().get(sid).map(|r| r.turn.clone())
+}
+
+pub fn stop_turn(agents: &Agents, sid: &str, expected: Option<&str>) -> bool {
+    agents.running.lock().get_mut(sid).filter(|r| expected.is_none_or(|t| t == r.turn))
+        .and_then(|r| r.cancel.take()).is_some_and(|tx| tx.send(()).is_ok())
+}
+
+pub fn answer_turn(agents: &Agents, sid: &str, expected: Option<&str>, request: String, answers: Answers) -> Result<()> {
+    let mut running = agents.running.lock();
+    let r = running.get_mut(sid).ok_or("该轮次已结束")?;
+    if expected.is_some_and(|t| t != r.turn) || r.cancel.is_none() || !r.pending.remove(&request) {
+        bail!("问题已处理或过期");
     }
+    r.answers.send((request, answers)).map_err(|_| "该轮次已结束".into())
 }
 
 /// Hands the user's answers to a question the agent asked: to the running
@@ -1001,12 +1063,8 @@ pub fn stop(agents: &Agents, session_id: &str) -> bool {
 pub async fn answer(app: AppHandle, session_id: String, request_id: String, answers: Answers) -> Result<()> {
     {
         let agents = app.state::<Arc<Agents>>();
-        let running = agents.running.lock();
-        if let Some(r) = running.get(&session_id) {
-            if r.answers.send((request_id, answers)).is_err() {
-                bail!("这一轮已经结束，无法再回答");
-            }
-            return Ok(());
+        if is_running(&agents, &session_id) {
+            return answer_turn(&agents, &session_id, None, request_id, answers);
         }
     }
     let store = app.state::<Store>();
@@ -1034,7 +1092,7 @@ pub async fn answer(app: AppHandle, session_id: String, request_id: String, answ
 }
 
 pub fn is_running(agents: &Agents, session_id: &str) -> bool {
-    agents.running.lock().contains_key(session_id)
+    agents.starting.lock().contains(session_id) || agents.running.lock().contains_key(session_id)
 }
 
 pub fn detail(store: &Store, id: &str) -> Result<SessionDetail> {
@@ -1205,4 +1263,27 @@ pub fn check(bin: &str, agent: &str) -> AgentStatus {
             .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
     });
     AgentStatus { agent: agent.into(), path: path.map(|p| p.to_string_lossy().into_owned()), version }
+}
+
+#[cfg(test)]
+mod routing_tests {
+    use super::*;
+
+    #[test]
+    fn answers_and_stops_are_consumed_only_by_the_matching_turn() {
+        let agents = Agents::default();
+        let (cancel, _rx) = tokio::sync::oneshot::channel();
+        let (answers, mut received) = tokio::sync::mpsc::unbounded_channel();
+        agents.running.lock().insert("s".into(), Running {
+            turn: "new".into(), cancel: Some(cancel), answers, pending: ["q".into()].into(),
+        });
+        assert!(answer_turn(&agents, "s", Some("old"), "q".into(), Answers::new()).is_err());
+        assert!(answer_turn(&agents, "s", Some("new"), "q".into(), Answers::new()).is_ok());
+        assert!(answer_turn(&agents, "s", None, "q".into(), Answers::new()).is_err());
+        assert!(received.try_recv().is_ok() && received.try_recv().is_err());
+        assert!(!stop_turn(&agents, "s", Some("old")));
+        assert!(stop_turn(&agents, "s", Some("new")));
+        assert!(!stop(&agents, "s"));
+        assert!(is_running(&agents, "s"));
+    }
 }

@@ -2,6 +2,7 @@ import { useEffect } from "react";
 import { useStore } from "./lib/store";
 import { useTerms } from "./lib/terminal";
 import { useFiles } from "./lib/files";
+import { BotView } from "./views/BotView";
 import { Sidebar } from "./components/Sidebar";
 import { Toasts } from "./components/Toasts";
 import { DialogHost } from "./components/Dialogs";
@@ -16,6 +17,7 @@ import { Icon } from "./components/Icon";
 import { Loading } from "./components/Loading";
 
 export default function App() {
+  const botOpen = useStore((s) => s.botOpen);
   const loaded = useStore((s) => s.loaded);
   const init = useStore((s) => s.init);
   const selection = useStore((s) => s.selection);
@@ -54,6 +56,8 @@ export default function App() {
       <main className="main">
         {!loaded ? (
           <Loading className="fill" />
+        ) : botOpen ? (
+          <BotView />
         ) : repo ? (
           <RepoView key={repo.id} repo={repo} />
         ) : ws ? (

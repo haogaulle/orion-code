@@ -1,0 +1,206 @@
+.bot-link {
+  flex: none;
+  margin-bottom: 9px;
+  font-weight: 600;
+}
+.bot-page {
+  min-height: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+}
+.bot-page header,
+.bot-row,
+.bot-actions {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+}
+.bot-page header {
+  height: 56px;
+  flex: none;
+  padding: 0 22px;
+  border-bottom: 1px solid var(--line);
+}
+.bot-page header h2 {
+  margin: 0 14px 0 0;
+  font-size: 16px;
+}
+.bot-page header button {
+  padding: 5px 12px;
+  color: var(--fg2);
+  border-radius: 6px;
+}
+.bot-page header button.on {
+  color: var(--accent);
+  background: var(--accent-bg);
+}
+.bot-page header button:hover,
+.bot-card:hover {
+  background: var(--bg3);
+}
+.bot-page form {
+  display: grid;
+  gap: 10px;
+  padding: 14px;
+  background: var(--bg2);
+  border: 1px solid var(--line2);
+  border-radius: 12px;
+}
+.bot-page form:focus-within {
+  border-color: var(--accent);
+}
+.bot-page form > button {
+  justify-self: start;
+}
+.bot-page form.bot-start {
+  margin: 18px 22px;
+}
+.bot-page input:not([type="checkbox"]),
+.bot-page select,
+.bot-page textarea {
+  border: 1px solid var(--line2);
+  background: var(--bg);
+  border-radius: 6px;
+  padding: 7px 10px;
+  min-width: 0;
+  width: 100%;
+}
+.bot-page select {
+  max-width: 46%;
+  width: auto;
+}
+.bot-page .bot-start textarea {
+  border: none;
+  outline: none;
+  resize: vertical;
+  max-height: 150px;
+  font-size: 14px;
+  background: transparent;
+}
+.bot-columns {
+  display: grid;
+  min-height: 0;
+  grid-template-columns: clamp(235px, 30%, 350px) minmax(0, 1fr);
+  flex: 1;
+  border-top: 1px solid var(--line);
+}
+.bot-columns aside {
+  padding: 16px;
+  overflow: auto;
+  border-right: 1px solid var(--line);
+}
+.bot-page article {
+  overflow: auto;
+  padding: 0 24px 32px;
+  user-select: text;
+  overflow-wrap: anywhere;
+}
+.bot-page .bot-settings {
+  width: min(800px, 100%);
+  margin: 12px auto;
+}
+.bot-page h3 {
+  font-size: 16px;
+  margin: 12px 0;
+  white-space: pre-wrap;
+}
+.bot-page h4 {
+  color: var(--fg2);
+  font-size: 12px;
+  margin: 18px 6px 8px;
+}
+.bot-card {
+  width: 100%;
+  padding: 10px 12px;
+  margin-bottom: 3px;
+  border-radius: 8px;
+  text-align: left;
+  display: grid;
+  gap: 5px;
+  overflow-wrap: anywhere;
+}
+.bot-card.active {
+  background: var(--accent-bg);
+}
+.bot-card b {
+  font: 12px var(--mono);
+  color: var(--accent);
+}
+.bot-card .state {
+  font-size: 11px;
+  color: var(--fg2);
+}
+.bot-card .waiting,
+.bot-card .interrupted {
+  color: var(--yellow);
+}
+.bot-card .running {
+  color: var(--green);
+}
+.bot-card .failed,
+.bot-page .bot-error {
+  color: var(--red);
+}
+.bot-title {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.bot-page section {
+  padding: 18px 0;
+  border-bottom: 1px solid var(--line);
+}
+.bot-page .bot-request {
+  padding: 12px 16px;
+  border: 1px solid var(--yellow);
+  border-radius: 8px;
+  margin-top: 16px;
+}
+.bot-row {
+  justify-content: space-between;
+}
+.bot-row + .bot-row,
+.bot-page section > .check {
+  margin: 8px 0;
+}
+.bot-row button {
+  flex: none;
+}
+.bot-actions {
+  flex-wrap: wrap;
+}
+.bot-page p {
+  color: var(--fg2);
+  white-space: pre-wrap;
+  line-height: 1.7;
+}
+.bot-page small {
+  font-size: 11px;
+  color: var(--fg2);
+}
+.sidebar .bot-link,
+.bot-card,
+.bot-page header button {
+  border: 1px solid transparent;
+  background-color: transparent;
+  cursor: pointer;
+}
+.sidebar .bot-link:hover,
+.bot-card:hover,
+.bot-page header button:hover {
+  background-color: var(--bg3);
+}
+.sidebar .bot-link.active,
+.bot-card.active,
+.bot-page header button.on {
+  background-color: var(--accent-bg);
+  color: var(--fg);
+}
+.bot-card.active {
+  border-color: var(--accent);
+}
+.bot-page header button.on {
+  color: var(--accent);
+}
