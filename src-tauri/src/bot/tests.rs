@@ -273,11 +273,11 @@ fn delivery_is_bounded_deduplicated_and_unknown_is_not_retried() {
     let store = Store::load(root.clone()).unwrap();
     let db = paired();
     protocol::enqueue(&db, "c", None, &"中".repeat(60)).unwrap();
-    let first = channel::next(&db, &store, "c", 128, false)
+    let first = channel::next(&db, &store, "c", 128, false, false)
         .unwrap()
         .unwrap();
     assert!(first["body"]["text"].as_str().unwrap().len() <= 128);
-    assert!(channel::next(&db, &store, "c", 128, false)
+    assert!(channel::next(&db, &store, "c", 128, false, false)
         .unwrap()
         .is_none());
     channel::receipt(
@@ -287,7 +287,7 @@ fn delivery_is_bounded_deduplicated_and_unknown_is_not_retried() {
         &json!({"forId":first["id"],"code":"delivery_unknown"}),
     )
     .unwrap();
-    let rest = channel::next(&db, &store, "c", 128, false)
+    let rest = channel::next(&db, &store, "c", 128, false, false)
         .unwrap()
         .unwrap();
     assert_ne!(first["id"], rest["id"]);
@@ -298,7 +298,7 @@ fn delivery_is_bounded_deduplicated_and_unknown_is_not_retried() {
         &json!({"forId":rest["id"],"messageId":"m1"}),
     )
     .unwrap();
-    assert!(channel::next(&db, &store, "c", 128, false)
+    assert!(channel::next(&db, &store, "c", 128, false, false)
         .unwrap()
         .is_none());
     assert_eq!(
@@ -339,4 +339,189 @@ fn unpaired_or_other_channels_cannot_reuse_focus_or_grants() {
     assert!(list(&db, "SELECT * FROM installs WHERE focus IS NOT NULL")
         .unwrap()
         .is_empty());
+}
+
+fn project() -> Result<(Db, Store, std::path::PathBuf)> {
+    let root = std::env::temp_dir().join(new());
+    let store = Store::load(root.clone())?;
+    store.write(|d| {
+        d.repos.push(Repo {
+            id: "r".into(),
+            name: "repo".into(),
+            path: root.to_string_lossy().into_owned(),
+            origin_url: None,
+            added_at: 0,
+            run_configs: vec![],
+        });
+        Ok(())
+    })?;
+    let db = paired();
+    prepare(
+        &db,
+        &store,
+        Command::Start {
+            agent: "codex".into(),
+            goal: "private".into(),
+            scope: Scope::Repo("r".into()),
+        },
+    )?;
+    db.execute_batch("UPDATE tasks SET state='done',note='confidential'; INSERT INTO grants VALUES('c',1); DELETE FROM outbox;")?;
+    Ok((db, store, root))
+}
+
+#[test]
+fn group_only_gets_explicit_status_and_revocation_cancels_delivery() -> Result<()> {
+    let (db, store, root) = project()?;
+    let group = |id: &str, text: &str| json!({"route":{"tenantId":"org","chatId":"room1","chatType":"group"},"senderId":"alice","messageId":id,"text":text,"mentioned":true});
+    db.execute(
+        "INSERT INTO rooms(channel,code,expires) VALUES('c','code',?)",
+        [now_ms() + 60000],
+    )?;
+    for path in ["/senderId", "/route/tenantId", "/mentioned"] {
+        let mut bad = group("3", "/oc group code");
+        *bad.pointer_mut(path).unwrap() = if path == "/mentioned" {
+            json!(false)
+        } else {
+            json!("another")
+        };
+        assert_eq!(receive(&db, "c", "3", bad), "forbidden");
+    }
+    assert_eq!(
+        receive(&db, "c", "3", group("3", "/oc group code")),
+        "accepted"
+    );
+    assert_eq!(receive(&db, "c", "4", group("4", "/oc inbox")), "not_bound");
+    db.execute("UPDATE rooms SET confirmed=1", [])?;
+    assert_eq!(receive(&db, "c", "5", group("5", "/oc inbox")), "accepted");
+    assert!(list(&db, "SELECT * FROM outbox")?.is_empty());
+    db.execute("INSERT INTO room_tasks VALUES('c',1)", [])?;
+    assert_eq!(
+        receive(&db, "c", "6", group("6", "/oc new private")),
+        "forbidden"
+    );
+    assert!(list(&db, "SELECT * FROM requests")?.is_empty());
+    let mut wrong = group("7", "/oc inbox");
+    wrong["route"]["chatId"] = json!("another");
+    assert_eq!(receive(&db, "c", "7", wrong), "not_bound");
+    assert_eq!(
+        receive(&db, "c", "8", group("8", "/oc status T1")),
+        "accepted"
+    );
+    assert_eq!(
+        receive(&db, "c", "9", group("8", "/oc status T1")),
+        "duplicate"
+    );
+    assert!(channel::next(&db, &store, "c", 128, true, false)?.is_none());
+    let msg = channel::next(&db, &store, "c", 128, true, true)?.unwrap();
+    assert_eq!(msg["body"]["route"]["chatId"], "room1");
+    assert_eq!(msg["body"]["text"], "T1 · 本轮已结束");
+    assert!(msg["body"].get("actions").is_none());
+    db.execute("DELETE FROM outbox", [])?;
+    rooms::notify(&db, 1)?;
+    protocol::notify(&db, 1, "private")?;
+    assert_eq!(list(&db, "SELECT * FROM outbox")?.len(), 2);
+    db.execute("DELETE FROM room_tasks", [])?;
+    let msg = channel::next(&db, &store, "c", 128, true, true)?.unwrap();
+    assert_eq!(msg["body"]["route"]["chatType"], "direct");
+    assert_eq!(msg["body"]["text"], "private");
+    db.execute_batch("INSERT INTO room_tasks VALUES('c',1); DELETE FROM outbox;")?;
+    rooms::notify(&db, 1)?;
+    db.execute("DELETE FROM grants", [])?;
+    assert!(list(&db, "SELECT * FROM outbox")?.is_empty());
+    std::fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[test]
+fn knowledge_needs_review_respects_scope_and_manual_overrides() -> Result<()> {
+    let (db, store, root) = project()?;
+    let scope = Scope::Repo("r".into());
+    let recall = || knowledge::recall(&db, &store, &scope);
+    knowledge::collect(&db, &store, 1, "架构：第一版")?;
+    assert!(recall()?.is_empty());
+    knowledge::review(&db, &store, 1, true)?;
+    assert!(recall()?.contains("第一版"));
+    assert!(knowledge::recall(&db, &store, &Scope::Repo("other".into()))?.is_empty());
+    knowledge::collect(&db, &store, 1, "架构：第二版")?;
+    knowledge::review(&db, &store, 2, true)?;
+    assert!(!recall()?.contains("第一版") && recall()?.contains("第二版"));
+    assert_eq!(
+        list(&db, "SELECT id FROM knowledge WHERE state='superseded'")?.len(),
+        1
+    );
+    db.execute(
+        "INSERT INTO memory(scope,name,value,updated) VALUES(?,'架构','手工',0)",
+        [serde_json::to_string(&scope)?],
+    )?;
+    assert!(recall()?.is_empty());
+    db.execute("DELETE FROM memory", [])?;
+    knowledge::review(&db, &store, 2, false)?;
+    assert!(recall()?.is_empty());
+    store.write(|d| {
+        d.sessions.clear();
+        Ok(())
+    })?;
+    knowledge::prune(&db, &store)?;
+    assert!(list(&db, "SELECT * FROM knowledge")?.is_empty());
+    std::fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[test]
+fn migrate_v1_without_dropping_user_preferences() -> Result<()> {
+    let db = Db::open_in_memory()?;
+    db.execute_batch(
+        include_str!("schema.sql")
+            .split("-- Additive migration")
+            .next()
+            .unwrap(),
+    )?;
+    db.execute_batch(
+        "INSERT INTO memory VALUES(1,'','lang','zh',0); PRAGMA user_version=1; COMMIT;",
+    )?;
+    let db = initialize(db)?;
+    assert_eq!(list(&db, "SELECT value FROM memory")?[0]["value"], "zh");
+    assert!(!resident::enabled(&db)?);
+    assert!(list(&db, "PRAGMA foreign_key_check")?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn ten_workspace_deliveries_across_restart_create_once() -> Result<()> {
+    let (db, store, root) = project()?;
+    crate::git::git(&root, &["init", "-b", "main"])?;
+    let mut bot = Bot::open(&root);
+    *bot.db.get_mut() = Ok(db);
+    for i in 0..10 {
+        if i == 5 {
+            let db = std::mem::replace(bot.db.get_mut(), Err("restarting".into())).unwrap();
+            *bot.db.get_mut() = Ok(initialize(db)?);
+        }
+        bot.with(|db| {
+            assert_eq!(
+                receive(
+                    db,
+                    "c",
+                    &format!("e{i}"),
+                    input("stable", "/oc workspace demo")
+                ),
+                if i == 0 { "accepted" } else { "duplicate" }
+            );
+            Ok(())
+        })?;
+        if i == 0 || i == 9 {
+            let input = serde_json::from_value(
+                json!({"name":"demo","items":[{"repoId":"r","existing":root,"branch":"","createBranch":false}]}),
+            )?;
+            let result = changes::create_workspace(&bot, &store, 1, input);
+            if i == 0 {
+                result?;
+            } else {
+                assert!(result.is_err());
+            }
+        }
+    }
+    assert_eq!(store.read(|d| d.workspaces.len()), 1);
+    std::fs::remove_dir_all(root)?;
+    Ok(())
 }

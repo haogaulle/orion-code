@@ -5,6 +5,9 @@ import { useStore, run } from "../lib/store";
 import { errMsg } from "../lib/util";
 import type { SessionMeta, Scope, RepoChanges } from "../lib/types";
 import { confirmDialog, promptDialog } from "../components/Dialogs";
+import { BotChanges, type ChangeProps } from "./BotChanges";
+import { ChannelControls, Knowledge } from "./BotControls";
+import { CreateWorkspaceDialog } from "../components/CreateWorkspaceDialog";
 import "../styles/bot.css";
 
 const states: Record<string, string> = {
@@ -40,7 +43,7 @@ function jump(session: SessionMeta) {
   s.select(scope);
 }
 
-function Changes({ session }: { session: SessionMeta }) {
+function Changes({ session, ...props }: { session: SessionMeta } & ChangeProps) {
   const [rows, setRows] = useState<RepoChanges[]>();
   const [error, setError] = useState("");
   const [tick, setTick] = useState(0);
@@ -61,23 +64,26 @@ function Changes({ session }: { session: SessionMeta }) {
     };
   }, [session.id, session.status, tick]); // eslint-disable-line react-hooks/exhaustive-deps
   return (
-    <section>
-      <div className="bot-row">
-        <b>当前工作目录</b>
-        <button className="btn ghost sm" onClick={() => setTick((t) => t + 1)}>
-          刷新 Git
-        </button>
-      </div>
-      {error || (!rows && "正在读取…")}
-      {rows?.map((r) => (
-        <div key={r.path} className="bot-row" title={r.path}>
-          <span>
-            {r.name} · {r.branch || "游离 HEAD"} {r.extra && " · 附加"}
-          </span>
-          <span>{r.error || (r.files.length ? r.files.length + " 处改动" : "干净")}</span>
+    <>
+      <section>
+        <div className="bot-row">
+          <b>当前工作目录</b>
+          <button className="btn ghost sm" onClick={() => setTick((t) => t + 1)}>
+            刷新 Git
+          </button>
         </div>
-      ))}
-    </section>
+        {error || (!rows && "正在读取…")}
+        {rows?.map((r) => (
+          <div key={r.path} className="bot-row" title={r.path}>
+            <span>
+              {r.name} · {r.branch || "游离 HEAD"} {r.extra && " · 附加"}
+            </span>
+            <span>{r.error || (r.files.length ? r.files.length + " 处改动" : "干净")}</span>
+          </div>
+        ))}
+      </section>
+      <BotChanges {...props} rows={rows ?? []} />
+    </>
   );
 }
 
@@ -88,6 +94,7 @@ function peerLabel(peer?: string) {
 }
 
 export function BotView() {
+  const [creating, setCreating] = useState<boolean | { id: number; prompt: string }>(false);
   const [data, setData] = useState<Board>();
   const [error, setError] = useState("");
   const seq = useRef(0);
@@ -180,8 +187,18 @@ export function BotView() {
           </button>
         ))}
         <div className="grow" />
+        <button onClick={() => setCreating(true)}>新建工作区</button>
         <button onClick={refresh}>刷新</button>
       </header>
+      {creating && (
+        <CreateWorkspaceDialog
+          request={typeof creating === "object" ? creating : undefined}
+          onClose={() => {
+            setCreating(false);
+            void refresh();
+          }}
+        />
+      )}
       {error && <p className="bot-error">{error}</p>}
       {data && tab === "任务" && (
         <>
@@ -260,7 +277,30 @@ export function BotView() {
             </aside>
             <article>
               {data.requests
-                .filter((r) => r.task === null)
+                .filter((r) => r.workspace)
+                .map((r) => (
+                  <section key={r.id} className="bot-request">
+                    <b>新建工作区 · {peerLabel(data.channels.find((c) => c.id === r.channel)?.peer)}</b>
+                    <p>{r.prompt}</p>
+                    {r.workspace === "review" && <p>上次操作未确认成功。请核对工作区和分支，不会自动重试。</p>}
+                    <div className="bot-actions">
+                      {r.workspace === "pending" && (
+                        <button className="btn primary" onClick={() => setCreating(r)}>
+                          选择成员与分支
+                        </button>
+                      )}
+                      {r.workspace === "running" ? (
+                        <span>正在创建…</span>
+                      ) : (
+                        <button className="btn" onClick={() => act({ op: "reject", id: r.id })}>
+                          {r.workspace === "review" ? "核对后关闭" : "拒绝"}
+                        </button>
+                      )}
+                    </div>
+                  </section>
+                ))}
+              {data.requests
+                .filter((r) => r.task === null && !r.workspace)
                 .map((r) => (
                   <section key={r.id} className="bot-request">
                     <b>新任务 · {peerLabel(data.channels.find((c) => c.id === r.channel)?.peer)}</b>
@@ -378,7 +418,9 @@ export function BotView() {
                         编辑
                       </button>
                     </div>
-                    <p>{task.note || "可在这里记下结论、阻塞事项和下一步。"}</p>
+                    <p>
+                      {task.note || "可在这里记下结论和下一步。以「约定：」或「架构：」开头的行会在记忆页生成待审核的项目知识。"}
+                    </p>
                     <div className="bot-actions">
                       {current && (
                         <button
@@ -430,7 +472,7 @@ export function BotView() {
                           ))}
                     </div>
                   </section>
-                  {current && <Changes session={current} />}
+                  {current && <Changes key={current.id} session={current} data={data} task={task} refresh={refresh} />}
                   <section>
                     <b>执行记录</b>
                     {data.history
@@ -478,8 +520,17 @@ export function BotView() {
       )}
       {data && tab === "记忆" && (
         <article className="bot-settings">
+          <Knowledge
+            data={data}
+            act={act}
+            label={label}
+            open={(sid) => {
+              const s = find(sid);
+              if (s) jump(s);
+            }}
+          />
           <h3>明确保存的偏好</h3>
-          <p>仅用于主 Bot 新建的会话。同名项目偏好优先。删除会停止后续注入，原会话仍保留历史。请勿填写密钥。</p>
+          <p>用于主 Bot 新会话和补丁草稿。同名项目偏好优先。删除会停止后续注入，原会话仍保留历史。请勿填写密钥。</p>
           <form
             onSubmit={(e) => {
               e.preventDefault();
@@ -545,9 +596,19 @@ export function BotView() {
       {data && tab === "IM 接入" && (
         <article className="bot-settings">
           <h3>本机插件 · OC IM v1</h3>
+          <label className="check">
+            <input
+              type="checkbox"
+              disabled={!data.tray && !data.background}
+              checked={data.background}
+              onChange={(e) => act({ op: "background", enabled: e.target.checked })}
+            />
+            关闭主窗口后继续运行
+          </label>
+          <small>{data.tray ? "从托盘恢复或退出。Linux 下关闭时最小化，关闭此选项后可退出。" : "当前环境不支持后台运行。"}</small>
           <p>
-            仅连接可信程序。插件以你的系统账号运行。可直接指定可执行文件，或填写 Python 解释器与插件脚本的绝对路径。重启 OC
-            后需手动连接。
+            仅连接可信程序。插件以你的系统账号运行。可直接指定可执行文件，或填写 Python
+            解释器与插件脚本的绝对路径。可在配对后启用自动连接。Slack 请用 oc 代替 /oc。
           </p>
           <form
             onSubmit={(e) => {
@@ -567,7 +628,7 @@ export function BotView() {
             <input
               value={script}
               onChange={(e) => setScript(e.target.value)}
-              placeholder="可选 · telegram.py 或 mock.py 绝对路径"
+              placeholder="可选 · telegram.py、slack_adapter.py 或 mock.py 绝对路径"
             />
             <button className="btn primary" disabled={busy}>
               添加插件
@@ -621,6 +682,7 @@ export function BotView() {
                     解绑并移除
                   </button>
                 </div>
+                {!!c.approved && <ChannelControls data={data} act={act} channel={c.id} />}
               </section>
             );
           })}

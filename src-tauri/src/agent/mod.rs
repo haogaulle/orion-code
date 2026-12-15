@@ -105,7 +105,7 @@ pub fn scope_cwd(store: &Store, scope: &Scope) -> Result<String> {
         .ok_or_else(|| "仓库或工作区不存在".into())
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct SessionTarget {
     pub name: String,
     /// Effective working directory (for agent `--add-dir` / `writableRoots`, prompts, and skills).
@@ -498,6 +498,9 @@ async fn dispatch(app: AppHandle, session_id: String, text: String, attachments:
     }
 
     let all_targets = session_targets(&store, &meta);
+    let write_lease = if meta.access == "readonly" { None } else {
+        Some(crate::activity::Lease::take(all_targets.iter().map(|t| &t.git_path))?)
+    };
     let mut extras = TurnExtras::default();
     let mut extra_prompt_dirs: Vec<(String, String, String)> = Vec::new();
     let mut missing_extra_dirs: Vec<String> = Vec::new();
@@ -588,6 +591,11 @@ async fn dispatch(app: AppHandle, session_id: String, text: String, attachments:
     })?;
     emit_meta(&app, &meta);
 
+    if (write_lease.is_none() && meta.access != "readonly") || session_targets(&store, &meta) != all_targets {
+        let m = update_meta(&store, &session_id, |m| m.status = "error".into())?;
+        emit_meta(&app, &m);
+        bail!("工作范围或写入权限已变化，请重新发送");
+    }
     let mut targets: Vec<String> = Vec::new();
     for t in all_targets {
         if Path::new(&t.git_path).is_dir() && !targets.iter().any(|p| crate::worktrees::same_path(p, &t.git_path)) {
@@ -630,6 +638,7 @@ async fn dispatch(app: AppHandle, session_id: String, text: String, attachments:
     };
     let app2 = app.clone();
     tauri::async_runtime::spawn(async move {
+        let _write_lease = write_lease;
         run_turn(app2, session_id, child, parser, Channels { cancel: rx, answers: answers_rx, turn }, targets, before).await;
     });
     Ok(())

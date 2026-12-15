@@ -3,22 +3,22 @@ use super::*;
 #[derive(Deserialize, serde::Serialize, Debug, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Route {
-    tenant_id: String,
-    chat_id: String,
-    chat_type: String,
+    pub(super) tenant_id: String,
+    pub(super) chat_id: String,
+    pub(super) chat_type: String,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Message {
-    route: Route,
-    sender_id: String,
-    message_id: String,
-    text: String,
+    pub(super) route: Route,
+    pub(super) sender_id: String,
+    pub(super) message_id: String,
+    pub(super) text: String,
     #[serde(rename = "replyTo")]
     _reply: Option<String>,
     #[serde(rename = "mentioned")]
-    _mentioned: Option<bool>,
+    pub(super) mentioned: Option<bool>,
 }
 
 pub(super) fn enqueue(db: &Db, c: &str, task: Option<i64>, text: &str) -> Result<()> {
@@ -32,7 +32,10 @@ pub(super) fn enqueue(db: &Db, c: &str, task: Option<i64>, text: &str) -> Result
 pub(super) fn notify(db: &Db, id: i64, text: &str) -> Result<()> {
     let mut stmt = db.prepare("SELECT channel FROM grants WHERE task=?")?;
     for c in stmt.query_map([id], |r| r.get::<_, String>(0))? {
-        enqueue(db, &c?, Some(id), text)?;
+        let c = c?;
+        if !rooms::quiet(db, &c)? {
+            enqueue(db, &c, Some(id), text)?;
+        }
     }
     Ok(())
 }
@@ -96,7 +99,7 @@ fn summary(db: &Db, c: &str, task: Option<i64>) -> Result<()> {
     Ok(())
 }
 
-const HELP:&str="/oc new 任务描述（需桌面选择范围）\n/oc inbox 查看任务\n/oc status T1 查看进度\n/oc use T1 选中任务后可直接发追加请求\n/oc ask T1 追加请求（需桌面确认）\n/oc answer Q1 2 选择答案\n/oc stop T1 停止本轮";
+const HELP:&str="/oc workspace 工作区名称（需桌面选择成员）\n/oc new 任务描述（需桌面选择范围）\n/oc inbox 查看任务\n/oc status T1 查看进度\n/oc use T1 选中任务后可直接发追加请求\n/oc ask T1 追加请求（需桌面确认）\n/oc answer Q1 2 选择答案\n/oc stop T1 停止本轮";
 
 fn route(db: &Db, agents: &Agents, c: &str, text: &str) -> Result<()> {
     let text = text.trim();
@@ -112,13 +115,16 @@ fn route(db: &Db, agents: &Agents, c: &str, text: &str) -> Result<()> {
     ) {
         return summary(db, c, None);
     }
-    if op == "new" {
+    if matches!(op, "new" | "workspace") {
         let prompt = command
             .unwrap_or("")
             .trim_start()
-            .strip_prefix("new")
+            .strip_prefix(op)
             .unwrap_or("")
             .trim();
+        if op == "workspace" && (field(prompt, 80).is_err() || prompt.contains(['\n', '\r'])) {
+            return enqueue(db, c, None, "请输入 1 至 80 字的工作区名称。");
+        }
         if field(prompt, 1500).is_err() {
             return enqueue(db, c, None, "请输入 1 至 1500 字的任务请求。");
         }
@@ -132,6 +138,18 @@ fn route(db: &Db, agents: &Agents, c: &str, text: &str) -> Result<()> {
             "INSERT INTO requests(channel,task,prompt,at) VALUES(?,NULL,?,?)",
             params![c, prompt, now_ms()],
         )?;
+        if op == "workspace" {
+            db.execute(
+                "INSERT INTO workspace_requests(request) VALUES(?)",
+                [db.last_insert_rowid()],
+            )?;
+            return enqueue(
+                db,
+                c,
+                None,
+                "已请求新建工作区，请在桌面选择成员和分支并确认。",
+            );
+        }
         return enqueue(db, c, None, "请求已送到 OC，等待桌面选择工作范围并确认。");
     }
     if op == "answer" && !extra {
@@ -248,6 +266,9 @@ pub(super) fn receive(
     event: &str,
     m: Message,
 ) -> Result<&'static str> {
+    if m.route.chat_type == "group" {
+        return rooms::receive(db, c, event, m);
+    }
     if m.route.chat_type != "direct"
         || [
             &m.route.tenant_id,
@@ -338,9 +359,9 @@ pub(super) fn buttons(db: &Db, c: &str, delivery: &str) -> Result<Option<Value>>
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Tap {
-    route: Route,
-    sender_id: String,
-    message_id: String,
+    pub(super) route: Route,
+    pub(super) sender_id: String,
+    pub(super) message_id: String,
     handle: String,
 }
 

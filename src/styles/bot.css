@@ -204,3 +204,43 @@
 .bot-page header button.on {
   color: var(--accent);
 }
+.bot-workbench fieldset,
+.bot-channel {
+  min-width: 0;
+  display: grid;
+  gap: 12px;
+  padding: 0;
+  margin: 12px 0;
+  border: none;
+}
+.bot-workbench textarea,
+.bot-output {
+  font: 12px/1.6 var(--mono);
+  tab-size: 4;
+}
+.bot-workbench textarea {
+  resize: vertical;
+}
+.bot-output {
+  max-height: 250px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+  background: var(--bg2);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 12px;
+}
+.bot-preview {
+  max-height: 55vh;
+  white-space: pre;
+}
+.bot-page summary {
+  cursor: pointer;
+  color: var(--accent);
+  margin: 6px 0;
+}
+.bot-channel .check {
+  margin-top: 8px;
+}

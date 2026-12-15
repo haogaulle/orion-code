@@ -17,7 +17,7 @@ const defaultWorktreePath = (repo: Repo, branch: string) => `${parentDir(repo.pa
  * to its members: a new worktree is created wherever chosen, and existing worktrees or the
  * repository folder itself are used where they are.
  */
-export function CreateWorkspaceDialog({ onClose, preselect, workspace }: { onClose: () => void; preselect?: string[]; workspace?: Workspace }) {
+export function CreateWorkspaceDialog({ onClose, preselect, workspace, request }: { request?: { id: number; prompt: string }; onClose: () => void; preselect?: string[]; workspace?: Workspace }) {
   const repos = useStore((s) => s.repos);
   const refresh = useStore((s) => s.refresh);
   const select = useStore((s) => s.select);
@@ -38,7 +38,7 @@ export function CreateWorkspaceDialog({ onClose, preselect, workspace }: { onClo
           workDir: w.workDir,
         })),
     ].filter((o) => !members.some((m) => samePath(m.path, o.path)));
-  const [name, setName] = useState(workspace?.name ?? "");
+  const [name, setName] = useState(workspace?.name ?? request?.prompt ?? "");
   const [specs, setSpecs] = useState<Record<string, ItemSpec>>(() =>
     Object.fromEntries((preselect ?? []).map((id) => [id, { repoId: id, branch: "ws/workspace", createBranch: true, base: null }])),
   );
@@ -76,7 +76,7 @@ export function CreateWorkspaceDialog({ onClose, preselect, workspace }: { onClo
         await refresh();
         toast(`已添加 ${chosen.length} 个成员`, "success");
       } else {
-        const ws = await api.workspaceCreate({ name, items: chosen });
+        const ws = await api.workspaceCreate({ name, items: chosen }, request?.id);
         await refresh();
         select({ kind: "workspace", id: ws.id });
         toast(`工作区「${ws.name}」已创建`, "success");

@@ -221,7 +221,21 @@ fn dispatch(
     }))
 }
 
-fn handle(app: &AppHandle, c: &str, f: Frame, actions: bool) -> Result<Option<Value>> {
+fn handle(
+    app: &AppHandle,
+    c: &str,
+    f: Frame,
+    actions: bool,
+    groups: bool,
+) -> Result<Option<Value>> {
+    if !groups && f.body["route"]["chatType"] == "group" {
+        return Ok(Some(frame(
+            c,
+            "event.error",
+            &new(),
+            json!({"forId":f.id,"code":"unsupported_feature"}),
+        )));
+    }
     let bot = app.state::<Bot>();
     let inbound = f.kind == "message.received";
     let response = bot.with(|db| {
@@ -253,6 +267,7 @@ pub(super) fn next(
     c: &str,
     max: usize,
     actions: bool,
+    groups: bool,
 ) -> Result<Option<Value>> {
     db.execute(
         "UPDATE outbox SET state='unknown' WHERE channel=? AND state='sending' AND at<?",
@@ -260,11 +275,14 @@ pub(super) fn next(
     )?;
     let row = db
         .query_row(
-            "SELECT o.id,o.task,o.text,i.peer FROM outbox o JOIN installs i ON o.channel=i.id
-        WHERE i.id=?1 AND i.approved=1 AND o.state='ready' AND o.at<=?2
+            "SELECT o.id,o.task,o.text,CASE WHEN rd.delivery IS NULL THEN i.peer ELSE rm.peer END
+        FROM outbox o JOIN installs i ON o.channel=i.id
+        LEFT JOIN room_delivery rd ON rd.delivery=o.id AND rd.channel=o.channel
+        LEFT JOIN rooms rm ON rm.channel=rd.channel AND rm.confirmed=1
+        WHERE i.id=?1 AND i.approved=1 AND o.state='ready' AND o.at<=?2 AND (rd.delivery IS NULL OR ?3)
         AND NOT EXISTS(SELECT 1 FROM outbox WHERE channel=?1 AND state='sending')
         ORDER BY o.rowid LIMIT 1",
-            params![c, now_ms()],
+            params![c, now_ms(),groups],
             |r| {
                 Ok((
                     r.get::<_, String>(0)?,
@@ -285,6 +303,10 @@ pub(super) fn next(
             return Ok(None);
         }
     }
+    let (route, _): (protocol::Route, String) = serde_json::from_str(&peer)?;
+    if route.chat_type == "group" && text.len() > max {
+        bail!("群聊状态超出协商上限")
+    }
     if text.len() > max {
         let mut cut = max;
         while !text.is_char_boundary(cut) {
@@ -293,13 +315,12 @@ pub(super) fn next(
         let rest = text.split_off(cut);
         protocol::enqueue(db, c, task, &rest)?;
     }
-    let (route, _): (protocol::Route, String) = serde_json::from_str(&peer)?;
     db.execute(
         "UPDATE outbox SET text=?,state='sending',at=?,attempt=attempt+1 WHERE id=?",
         params![text, now_ms(), id],
     )?;
     let mut body = json!({"route":route,"text":text});
-    if actions {
+    if actions && body["route"]["chatType"] == "direct" {
         if let Some(buttons) = protocol::buttons(db, c, &id)? {
             body["actions"] = buttons;
         }
@@ -329,7 +350,13 @@ async fn serve(app: &AppHandle, c: &str, mut stdin: ChildStdin, stdout: ChildStd
     let actions = b["features"]
         .as_array()
         .is_some_and(|fs| fs.iter().any(|v| v == "actions"));
-    let features = if actions { vec!["actions"] } else { vec![] };
+    let mut features = if actions { vec!["actions"] } else { vec![] };
+    let groups = b["features"]
+        .as_array()
+        .is_some_and(|fs| fs.iter().any(|v| v == "groups"));
+    if groups {
+        features.push("groups");
+    }
     write(
         &mut stdin,
         frame(
@@ -349,11 +376,11 @@ async fn serve(app: &AppHandle, c: &str, mut stdin: ChildStdin, stdout: ChildStd
         loop {
             tokio::select! {
                 msg=&mut incoming=>{
-                    if let Some(reply)=handle(app,c,msg?,actions)?{write(&mut stdin,reply).await?;}
+                    if let Some(reply)=handle(app,c,msg?,actions,groups)?{write(&mut stdin,reply).await?;}
                     break
                 }
                 _=tick.tick()=>{
-                    let outgoing=bot.with(|db|transact(db,|db|next(db,&app.state::<Store>(),c,max,actions)))?;
+                    let outgoing=bot.with(|db|transact(db,|db|next(db,&app.state::<Store>(),c,max,actions,groups)))?;
                     if let Some(m)=outgoing{write(&mut stdin,m).await?;}
                 }
             }

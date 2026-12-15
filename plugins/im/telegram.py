@@ -1,4 +1,4 @@
-"""Private chats only. Run 'python telegram.py configure' once before connecting."""
+"""Direct chats and explicitly addressed groups. Run 'python telegram.py configure' once before connecting."""
 import getpass
 import json
 import sys
@@ -11,25 +11,35 @@ from bridge import DeliveryError, run
 SERVICE = "orion-code.telegram"
 
 
-def inbound(update, tenant):
+def inbound(update, tenant, username=""):
     message = update.get("message", {})
     chat = message.get("chat", {})
     sender = message.get("from", {})
     text = message.get("text", "")
-    if (chat.get("type") != "private" or sender.get("is_bot", True) or not text.strip()
-            or chat.get("id") != sender.get("id") or "forward_origin" in message):
+    group = chat.get("type") in ("group", "supergroup")
+    if (sender.get("is_bot", True) or not text.strip() or "forward_origin" in message
+            or "sender_chat" in message or not chat.get("id") or not sender.get("id")):
         return None
-    return dict(route=dict(tenantId=tenant, chatType="direct", chatId=str(chat["id"])),
-                senderId=str(sender["id"]), messageId=str(message["message_id"]), text=text)
+    if group:
+        first, _, rest = text.strip().partition(" ")
+        mention = "@" + username.lower()
+        if not username or first.lower() not in (mention, "/oc" + mention) or not rest.strip():
+            return None
+        text = ("/oc " if first.startswith("/") else "") + rest.strip()
+    elif chat.get("type") != "private" or chat["id"] != sender["id"]:
+        return None
+    return dict(route=dict(tenantId=tenant, chatType="group" if group else "direct", chatId=str(chat["id"])),
+                senderId=str(sender["id"]), messageId=str(message["message_id"]), text=text, mentioned=group)
 
 
 class Telegram:
     name = "telegram"
-    features = ["actions"]
+    features = ["actions", "groups"]
 
     def __init__(self, token):
         self.url = "https://api.telegram.org/bot" + token + "/"
-        self.tenant = str(self.call("getMe")["id"])
+        me = self.call("getMe")
+        self.tenant, self.username = str(me["id"]), me["username"]
 
     def call(self, method, **params):
         req = urllib.request.Request(self.url + method, data=json.dumps(params).encode(),
@@ -76,13 +86,14 @@ class Telegram:
                                             senderId=str(user["id"]), messageId=str(msg["message_id"]),
                                             handle=tap["data"]), "interaction.received")
                 else:
-                    body = inbound(update, self.tenant)
+                    body = inbound(update, self.tenant, self.username)
                     if body:
                         receive(event, body)
                 offset = update["update_id"] + 1
 
     def send(self, route, text, actions):
-        if route["tenantId"] != self.tenant or route["chatType"] != "direct":
+        if (route["tenantId"] != self.tenant or route["chatType"] not in ("direct", "group")
+                or (route["chatType"] == "group" and actions)):
             raise DeliveryError("forbidden")
         options = {}
         if actions:

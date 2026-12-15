@@ -1,3 +1,4 @@
+mod activity;
 mod agent;
 mod bot;
 mod commands;
@@ -182,9 +183,18 @@ pub fn apply_window_theme(app: &tauri::AppHandle, theme: &str) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let mut context = tauri::generate_context!();
+    if bot::resident::background_launch() {
+        context.config_mut().app.windows[0].create = false;
+    }
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                if bot::resident::on_close(window) {
+                    api.prevent_close();
+                }
+            }
             #[cfg(windows)]
             if let tauri::WindowEvent::ThemeChanged(theme) = event {
                 if let Ok(hwnd) = window.hwnd() {
@@ -200,6 +210,7 @@ pub fn run() {
                 let _ = proc::path_env();
             });
             let dir = app.path().app_data_dir()?;
+            app.manage(bot::resident::acquire(&dir)?);
             let store = store::Store::load(dir.clone())?;
             app.manage(bot::Bot::open(&dir));
             let theme = store.read(|d| d.settings.theme.clone());
@@ -207,10 +218,14 @@ pub fn run() {
             app.manage(store);
             app.manage(Arc::new(agent::Agents::default()));
             app.manage(Arc::new(terminal::Terminals::default()));
+            bot::resident::start(app.handle(), &dir)?;
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             bot::bot_command,
+            bot::changes::bot_preview,
+            bot::changes::bot_execute,
+            bot::changes::bot_draft,
             commands::app_snapshot,
             commands::settings_update,
             commands::window_set_theme,
@@ -276,7 +291,7 @@ pub fn run() {
             commands::fs_delete,
             commands::fs_index,
         ])
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("error while running Orion Code")
         .run(|app, event| {
             if let tauri::RunEvent::Exit = event {

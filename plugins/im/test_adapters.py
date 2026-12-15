@@ -69,3 +69,47 @@ class AdapterTest(unittest.TestCase):
                 finally:
                     proc.terminate()
                     proc.wait(timeout=5)
+
+    def test_telegram_group_mentions(self):
+        msg = {"message_id": 8, "chat": {"type": "supergroup", "id": -9},
+               "from": {"id": 42, "is_bot": False}, "text": "/oc@MyBot inbox"}
+        body = inbound({"message": msg}, "bot1", "mybot")
+        self.assertEqual((body["route"]["chatType"], body["text"], body["mentioned"]), ("group", "/oc inbox", True))
+        for text in ["@other /oc inbox", "/oc inbox", "@mybot2 /oc inbox"]:
+            self.assertIsNone(inbound({"message": dict(msg, text=text)}, "bot1", "mybot"))
+
+    def test_slack_routes(self):
+        from slack_adapter import inbound as parse
+        msg = dict(ts="9.8", type="message", channel="D9", channel_type="im", user="U7", text="oc inbox")
+
+        def event(**kwargs):
+            return dict(team_id="T1", event_id="Ev1", event=dict(msg, **kwargs))
+
+        dm = parse(event(), "T1", "U1")
+        self.assertEqual(dm["route"], dict(chatType="direct", tenantId="T1:U1", chatId="D9"))
+        self.assertEqual(dm["text"], "/oc inbox")
+        self.assertIsNone(parse(event(), "T2", "U1"))
+        for change in [dict(user="U1"), dict(bot_id="B"), dict(subtype="message_changed"),
+                       dict(channel="G2"), dict(type="app_mention", channel="C7", text="<@other> oc inbox")]:
+            self.assertIsNone(parse(event(**change), "T1", "U1"))
+        group = parse(event(type="app_mention", channel="C7", text="<@U1> oc inbox"), "T1", "U1")
+        self.assertTrue(group["mentioned"])
+        self.assertEqual((group["route"]["chatType"], group["text"]), ("group", "/oc inbox"))
+
+    def test_slack_delivery_offline(self):
+        from unittest.mock import Mock
+        from slack_adapter import Slack
+        from bridge import DeliveryError
+        try:
+            import slack_sdk
+        except ImportError:
+            self.skipTest("requires slack_sdk")
+        adapter = Slack.__new__(Slack)
+        adapter.team, adapter.bot, adapter.web = "T1", "U1", Mock()
+        adapter.web.chat_postMessage.return_value = {"ts": "9.7"}
+        route = dict(tenantId="T1:U1", chatId="D9", chatType="direct")
+        self.assertEqual(adapter.send(route, "task", []), "9.7")
+        self.assertFalse(adapter.web.chat_postMessage.call_args.kwargs["mrkdwn"])
+        with self.assertRaises(DeliveryError):
+            adapter.send(dict(route, chatType="group"), "task", [])
+        self.assertEqual(adapter.web.chat_postMessage.call_count, 1)

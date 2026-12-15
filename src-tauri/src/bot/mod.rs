@@ -1,6 +1,10 @@
 //! Local task ledger. No plugin is given a Tauri handle or a direct command dispatcher.
+pub mod changes;
 mod channel;
+mod knowledge;
 mod protocol;
+pub mod resident;
+mod rooms;
 
 use crate::{
     agent::{
@@ -21,13 +25,15 @@ use tauri::{AppHandle, Emitter, Manager};
 
 type Db = Connection;
 pub struct Bot {
+    tray: std::sync::atomic::AtomicBool,
     db: Mutex<std::result::Result<Db, String>>,
+    approvals: Mutex<HashMap<String, changes::Ticket>>,
     workers: Mutex<HashMap<String, tokio::sync::oneshot::Sender<()>>>,
     status: Mutex<HashMap<String, String>>,
 }
 
 fn initialize(db: Db) -> Result<Db> {
-    if db.pragma_query_value(None, "user_version", |r| r.get::<_, i32>(0))? > 1 {
+    if db.pragma_query_value(None, "user_version", |r| r.get::<_, i32>(0))? > 2 {
         bail!("主 Bot 数据库版本较新，请升级 OC");
     }
     db.execute_batch(include_str!("schema.sql"))?;
@@ -40,7 +46,9 @@ impl Bot {
             .map_err(AppError::from)
             .and_then(initialize);
         Self {
+            tray: Default::default(),
             db: Mutex::new(db.map_err(|e| e.to_string())),
+            approvals: Mutex::default(),
             workers: Mutex::default(),
             status: Mutex::default(),
         }
@@ -122,6 +130,7 @@ fn transition(db: &Db, sid: &str, turn: &str, state: &str, managed: bool) -> Res
                 params![state, turn],
             )?;
             db.execute("DELETE FROM questions WHERE task=?", [id])?;
+            rooms::notify(db, id)?;
             protocol::notify(
                 db,
                 id,
@@ -253,6 +262,7 @@ fn audit(db: &Db, store: &Store) -> Result<()> {
             db.execute("UPDATE tasks SET managed=0 WHERE id=?", [id])?;
         }
     }
+    knowledge::prune(db, store)?;
     let now = now_ms();
     db.execute("DELETE FROM requests WHERE at<?", [now - 86_400_000])?;
     db.execute("DELETE FROM inbox WHERE at<?", [now - 30 * 86_400_000i64])?;
@@ -281,12 +291,21 @@ fn list(db: &Db, sql: &str) -> Result<Vec<Value>> {
 fn snapshot(db: &Db, bot: &Bot, store: &Store) -> Result<Value> {
     audit(db, store)?;
     Ok(json!({
+        "branches":list(db,"SELECT id,task,path,source,branch,repo,base FROM branches ORDER BY id DESC")?,
+        "operations":list(db,"SELECT * FROM operations ORDER BY at DESC LIMIT 200")?,
+        "rooms":list(db,"SELECT * FROM rooms")?,
+        "roomTasks":list(db,"SELECT * FROM room_tasks")?,
+        "quiet":list(db,"SELECT * FROM quiet")?,
+        "auto":list(db,"SELECT channel FROM autoconnect")?,
+        "background":resident::enabled(db)?,
+        "tray":bot.tray.load(std::sync::atomic::Ordering::Relaxed),
+        "knowledge":list(db,"SELECT id,task,sid,scope,name,value,state,at FROM knowledge ORDER BY at DESC")?,
         "tasks":list(db,"SELECT id,sid,goal,note,state,updated,managed FROM tasks ORDER BY updated DESC")?,
         "history":list(db,"SELECT * FROM history ORDER BY at DESC LIMIT 300")?,
         "memory":list(db,"SELECT * FROM memory ORDER BY updated DESC")?,
         "channels":list(db,"SELECT id,exe,script,peer,approved,code,expires,(SELECT count(*) FROM outbox WHERE channel=installs.id AND state='unknown') AS uncertain FROM installs")?,
         "grants":list(db,"SELECT * FROM grants")?,
-        "requests":list(db,"SELECT * FROM requests ORDER BY at")?,
+        "requests":list(db,"SELECT r.*,w.state AS workspace FROM requests r LEFT JOIN workspace_requests w ON w.request=r.id ORDER BY at")?,
         "status":bot.status.lock().clone()
     }))
 }
@@ -295,6 +314,37 @@ fn snapshot(db: &Db, bot: &Bot, store: &Store) -> Result<Value> {
 #[serde(tag = "op", rename_all = "camelCase")]
 pub enum Command {
     Snapshot,
+    Knowledge {
+        id: i64,
+        accept: bool,
+    },
+    RoomCode {
+        channel: String,
+    },
+    RoomConfirm {
+        channel: String,
+        peer: String,
+    },
+    RoomRemove {
+        channel: String,
+    },
+    RoomGrant {
+        channel: String,
+        task: i64,
+        enabled: bool,
+    },
+    Quiet {
+        channel: String,
+        start: i64,
+        end: i64,
+    },
+    Auto {
+        channel: String,
+        enabled: bool,
+    },
+    Background {
+        enabled: bool,
+    },
     Follow {
         sid: String,
     },
@@ -392,6 +442,33 @@ fn local(app: &AppHandle, bot: &Bot, db: &Db, cmd: Command) -> Result<Value> {
     let store = app.state::<Store>();
     match cmd {
         Snapshot => return snapshot(db, bot, &store),
+        Knowledge{id,accept}=>knowledge::review(db,&store,id,accept)?,
+        Background{enabled}=>{
+            if enabled && !bot.tray.load(std::sync::atomic::Ordering::Relaxed){bail!("系统托盘不可用")}
+            db.execute("INSERT OR REPLACE INTO settings VALUES('background',?)",[if enabled{"1"}else{"0"}])?;
+        }
+        Auto{channel,enabled}=>{
+            if enabled{db.execute("INSERT OR IGNORE INTO autoconnect VALUES(?)",[channel])?;}
+            else{db.execute("DELETE FROM autoconnect WHERE channel=?",[channel])?;}
+        }
+        RoomCode{channel}=>{
+            if db.execute("INSERT INTO rooms(channel,code,expires) SELECT id,?,? FROM installs WHERE approved=1 AND id=? ON CONFLICT(channel) DO UPDATE SET code=excluded.code,expires=excluded.expires,peer=NULL WHERE rooms.confirmed=0",params![&new()[..12],now_ms()+300_000,channel])?==0{bail!("请先配对私聊或移除当前群聊")}
+        }
+        RoomConfirm{channel,peer}=>{
+            if db.execute("UPDATE rooms SET confirmed=1,expires=NULL WHERE channel=? AND peer=? AND expires>? AND confirmed=0",params![channel,peer,now_ms()])?==0{bail!("群聊配对信息已过期或变化")}
+        }
+        RoomRemove{channel}=>{db.execute("DELETE FROM rooms WHERE channel=?",[channel])?;}
+        RoomGrant{channel,task,enabled}=>{
+            audit(db,&store)?;
+            if enabled{
+                if db.execute("INSERT OR IGNORE INTO room_tasks SELECT channel,? FROM rooms WHERE channel=? AND confirmed=1",params![task,channel])?!=1{bail!("群聊未配对或任务已授权")}
+            }else{db.execute("DELETE FROM room_tasks WHERE channel=? AND task=?",params![channel,task])?;}
+        }
+        Quiet{channel,start,end}=>{
+            if !(0..24).contains(&start)||!(0..24).contains(&end){bail!("请输入 0 到 23 之间的小时")}
+            if start==end{db.execute("DELETE FROM quiet WHERE channel=?",[channel])?;}
+            else{db.execute("INSERT OR REPLACE INTO quiet VALUES(?,?,?)",params![channel,start,end])?;}
+        }
         Follow { sid } => {
             let m = store
                 .read(|d| d.sessions.iter().find(|s| s.id == sid).cloned())
@@ -423,6 +500,8 @@ fn local(app: &AppHandle, bot: &Bot, db: &Db, cmd: Command) -> Result<Value> {
             }
         }
         ForgetTask { id } => {
+            if db.query_row("SELECT EXISTS(SELECT 1 FROM operations WHERE task=? AND state='running')",[id],|r|r.get::<_,bool>(0))?{bail!("有操作正在执行") }
+
             db.execute("DELETE FROM tasks WHERE id=?", [id])?;
         }
         Note { id, text } => {
@@ -433,6 +512,7 @@ fn local(app: &AppHandle, bot: &Bot, db: &Db, cmd: Command) -> Result<Value> {
                 "UPDATE tasks SET note=?,updated=? WHERE id=?",
                 params![text, now_ms(), id],
             )?;
+            knowledge::collect(db,&store,id,&text)?;
         }
         Remember { scope, name, value } => {
             if matches!(scope, Some(Scope::Worktree(_))) {
@@ -448,7 +528,8 @@ fn local(app: &AppHandle, bot: &Bot, db: &Db, cmd: Command) -> Result<Value> {
             db.execute("DELETE FROM memory WHERE id=?", [id])?;
         }
         Reject { id } => {
-            db.execute("INSERT INTO outbox SELECT ?,channel,task,'此请求已在桌面拒绝',?,'ready',0 FROM requests WHERE id=?",params![new(),now_ms(),id])?;
+            if db.query_row("SELECT EXISTS(SELECT 1 FROM workspace_requests WHERE request=? AND state='running')",[id],|r|r.get::<_,bool>(0))?{bail!("正在创建工作区")}
+            db.execute("INSERT INTO outbox SELECT ?,channel,task,CASE WHEN w.state='review' THEN '工作区请求已关闭，执行结果请在桌面核对' ELSE '此请求已在桌面拒绝' END,?,'ready',0 FROM requests r LEFT JOIN workspace_requests w ON w.request=r.id WHERE r.id=?",params![new(),now_ms(),id])?;
             db.execute("DELETE FROM requests WHERE id=?", [id])?;
         }
         Install { exe, script } => channel::install(db, &exe, &script)?,
@@ -526,7 +607,7 @@ fn prepare(db: &Db, store: &Store, cmd: Command) -> Result<(SessionMeta, String)
     let mut assign = None;
     let (scope, agent, goal, note, follow) = match cmd {
         Command::Assign { id, scope, agent } => {
-            let (goal,channel)=db.query_row("SELECT prompt,channel FROM requests r JOIN installs i ON r.channel=i.id WHERE r.id=? AND r.task IS NULL AND i.approved=1 AND r.at>?",params![id,now_ms()-86_400_000],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?))).optional()?.ok_or("请求已失效")?;
+            let (goal,channel)=db.query_row("SELECT prompt,channel FROM requests r JOIN installs i ON r.channel=i.id WHERE r.id=? AND r.task IS NULL AND NOT EXISTS(SELECT 1 FROM workspace_requests w WHERE w.request=r.id) AND i.approved=1 AND r.at>?",params![id,now_ms()-86_400_000],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?))).optional()?.ok_or("请求已失效")?;
             assign = Some((id, channel));
             (scope, agent, goal, String::new(), None)
         }
@@ -541,7 +622,7 @@ fn prepare(db: &Db, store: &Store, cmd: Command) -> Result<(SessionMeta, String)
             audit(db, store)?;
             let (task,sid,goal,note,prompt,old)=db.query_row(
              "SELECT t.id,t.sid,t.goal,t.note,r.prompt,t.roots FROM requests r JOIN tasks t ON t.id=r.task JOIN grants g ON g.task=t.id AND g.channel=r.channel
-              WHERE r.id=? AND t.managed=1 AND t.state NOT IN ('running','starting','waiting')",
+              WHERE r.id=? AND t.managed=1 AND NOT EXISTS(SELECT 1 FROM operations o WHERE o.task=t.id AND o.state='running') AND t.state NOT IN ('running','starting','waiting')",
              [id],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?,r.get::<_,String>(4)?,r.get::<_,String>(5)?))).optional()?.ok_or("任务忙、授权变化或请求已失效")?;
             let m = store
                 .read(|d| d.sessions.iter().find(|s| s.id == sid).cloned())
@@ -550,7 +631,7 @@ fn prepare(db: &Db, store: &Store, cmd: Command) -> Result<(SessionMeta, String)
         }
         _ => bail!("无效的任务指令"),
     };
-    let prefs = preferences(db, &scope)?;
+    let prefs = preferences(db, &scope)? + &knowledge::recall(db, store, &scope)?;
     let m = agent::create(
         store,
         agent::CreateSession {

@@ -137,8 +137,11 @@ pub fn run_config_cancel(task_id: String) -> bool {
 // ---------- workspaces ----------
 
 #[tauri::command]
-pub async fn workspace_create(app: AppHandle, input: workspace::CreateWorkspace) -> Result<Workspace> {
-    blocking(move || workspace::create(&store(&app), input)).await
+pub async fn workspace_create(app: AppHandle, input: workspace::CreateWorkspace, request: Option<i64>) -> Result<Workspace> {
+    blocking(move || match request {
+        Some(id) => crate::bot::changes::create_workspace(&app.state::<crate::bot::Bot>(), &store(&app), id, input),
+        None => workspace::create(&store(&app), input),
+    }).await
 }
 
 #[tauri::command]
@@ -149,13 +152,22 @@ pub async fn workspace_add_item(app: AppHandle, id: String, item: workspace::Ite
 /// Take a member out of a workspace; `delete_worktree` also deletes a worktree that was created for it.
 #[tauri::command]
 pub async fn workspace_remove_item(app: AppHandle, id: String, path: String, delete_worktree: bool, delete_branch: bool) -> Result<Workspace> {
-    blocking(move || workspace::remove_item(&store(&app), &id, &path, delete_worktree, delete_branch)).await
+    blocking(move || {
+        let _lease = crate::activity::Lease::take([&path])?;
+        workspace::remove_item(&store(&app), &id, &path, delete_worktree, delete_branch)
+    }).await
 }
 
 /// `delete_worktrees`: also delete the worktrees (and branches) created for the workspace.
 #[tauri::command]
 pub async fn workspace_delete(app: AppHandle, id: String, delete_worktrees: bool) -> Result<()> {
-    blocking(move || workspace::delete(&store(&app), &id, delete_worktrees)).await
+    blocking(move || {
+        let store = store(&app);
+        let paths = store.read(|d| d.workspaces.iter().filter(|w| w.id == id)
+            .flat_map(|w| w.items.iter().map(|i| i.path.clone())).collect::<Vec<_>>());
+        let _lease = crate::activity::Lease::take(paths)?;
+        workspace::delete(&store, &id, delete_worktrees)
+    }).await
 }
 
 #[tauri::command]
@@ -179,6 +191,11 @@ pub async fn worktree_add(app: AppHandle, path: String, input: worktrees::AddWor
 pub async fn worktree_action(app: AppHandle, path: String, action: worktrees::WorktreeAction) -> Result<worktrees::ActionResult> {
     blocking(move || {
         let agents = app.state::<Arc<Agents>>();
+        use worktrees::WorktreeAction::*;
+        let _lease = match &action {
+            Remove { path, .. } | Move { path, .. } | SetWorkDir { path, .. } => Some(crate::activity::Lease::take([path])?),
+            _ => None,
+        };
         worktrees::run(&store(&app), &agents, &path, action)
     })
     .await
@@ -271,7 +288,10 @@ pub async fn git_op_state(path: String) -> Result<Option<git::op::RepoOp>> {
 
 #[tauri::command]
 pub async fn git_action(path: String, action: GitAction) -> Result<String> {
-    blocking(move || git::branches::run(&PathBuf::from(path), action)).await
+    blocking(move || {
+        let _lease = crate::activity::Lease::take([&path])?;
+        git::branches::run(&PathBuf::from(path), action)
+    }).await
 }
 
 #[derive(Serialize)]
@@ -558,6 +578,7 @@ pub async fn fs_read_file(app: AppHandle, root: String, rel: String) -> Result<f
 pub async fn fs_write_file(app: AppHandle, root: String, rel: String, text: String, encoding: String, expected_mtime: Option<u64>, force: bool) -> Result<u64> {
     blocking(move || {
         let (root, rel, _) = locate(&app, &root, &rel)?;
+        let _lease = crate::activity::Lease::take([&root])?;
         files::write(&root, &rel, &text, &encoding, expected_mtime, force)
     })
     .await
@@ -578,6 +599,7 @@ pub async fn fs_stat(app: AppHandle, root: String, rels: Vec<String>) -> Result<
 pub async fn fs_create(app: AppHandle, root: String, rel: String, dir: bool) -> Result<String> {
     blocking(move || {
         let (root, rel, prefix) = locate(&app, &root, &rel)?;
+        let _lease = crate::activity::Lease::take([&root])?;
         Ok(format!("{prefix}{}", files::create(&root, &rel, dir)?))
     })
     .await
@@ -591,6 +613,7 @@ pub async fn fs_rename(app: AppHandle, root: String, from: String, to: String) -
         if src_root != dst_root {
             crate::bail!("不能在工作区的不同仓库或工作树之间移动文件");
         }
+        let _lease = crate::activity::Lease::take([&src_root])?;
         Ok(format!("{prefix}{}", files::rename(&src_root, &from, &to)?))
     })
     .await
@@ -600,6 +623,7 @@ pub async fn fs_rename(app: AppHandle, root: String, from: String, to: String) -
 pub async fn fs_delete(app: AppHandle, root: String, rel: String) -> Result<()> {
     blocking(move || {
         let (root, rel, _) = locate(&app, &root, &rel)?;
+        let _lease = crate::activity::Lease::take([&root])?;
         files::delete(&root, &rel)
     })
     .await

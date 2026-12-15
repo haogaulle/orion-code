@@ -3,6 +3,13 @@ import type { Scope } from "./types";
 
 export type BotCommand =
   | { op: "snapshot" }
+  | { op: "knowledge"; id: number; accept: boolean }
+  | { op: "roomCode" | "roomRemove"; channel: string }
+  | { op: "roomConfirm"; channel: string; peer: string }
+  | { op: "roomGrant"; channel: string; task: number; enabled: boolean }
+  | { op: "quiet"; channel: string; start: number; end: number }
+  | { op: "auto"; channel: string; enabled: boolean }
+  | { op: "background"; enabled: boolean }
   | { op: "follow"; sid: string }
   | { op: "assign"; id: number; scope: Scope; agent: string }
   | { op: "start"; agent: string; goal: string; scope: Scope }
@@ -25,6 +32,33 @@ export interface Task {
   managed: number;
 }
 export interface Board {
+  branches: { id: number; task: number; path: string; source: string; branch: string; repo: string; base: string }[];
+  operations: {
+    id: string;
+    task: number;
+    path: string;
+    kind: string;
+    state: string;
+    summary: string;
+    at: number;
+    fingerprint: string;
+  }[];
+  rooms: { channel: string; peer?: string; confirmed: number; code?: string; expires?: number }[];
+  roomTasks: { channel: string; task: number }[];
+  quiet: { channel: string; start: number; end: number }[];
+  auto: { channel: string }[];
+  background: boolean;
+  tray: boolean;
+  knowledge: {
+    id: number;
+    task: number;
+    sid: string;
+    scope: string;
+    name: string;
+    value: string;
+    state: "pending" | "active" | "superseded";
+    at: number;
+  }[];
   tasks: Task[];
   history: { task: number; turn: string; sid: string; state: string; at: number }[];
   memory: { id: number; scope: string; name: string; value: string; updated: number }[];
@@ -40,7 +74,14 @@ export interface Board {
   }[];
   status: Record<string, string>;
   grants: { channel: string; task: number }[];
-  requests: { id: number; task: number | null; channel: string; prompt: string; at: number }[];
+  requests: {
+    workspace?: "pending" | "running" | "review";
+    id: number;
+    task: number | null;
+    channel: string;
+    prompt: string;
+    at: number;
+  }[];
 }
 
 export const bot = <T = void>(cmd: BotCommand) => invoke<T>("bot_command", { cmd });
