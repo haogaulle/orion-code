@@ -8,20 +8,11 @@ import { localStorageGet, localStorageSet, run, useStore } from "../lib/store";
 import type { AgentKind, Scope, SessionMeta } from "../lib/types";
 import { useModelList } from "../lib/useModelList";
 import { errMsg } from "../lib/util";
-
-export const states: Record<string, string> = {
-  waiting: "等你回答",
-  interrupted: "已中断",
-  review: "待核对",
-  failed: "执行失败",
-  stopped: "已停止",
-  done: "本轮结束",
-  running: "执行中",
-  starting: "启动中",
-};
+import { BotTasks, states } from "./BotTasks";
 
 type Props = {
   data: Board;
+  showTasks: boolean;
   label: (scope: Scope) => string;
   jump: (session: SessionMeta) => void;
   details: (task: Task) => ReactNode;
@@ -32,28 +23,36 @@ function Progress({ task, label, jump, details }: Pick<Props, "label" | "jump" |
   const session = useStore((s) => s.sessions.find((m) => m.id === task.sid));
   const [expanded, setExpanded] = useState(false);
   const [answer, setAnswer] = useState("");
+  const card = useRef<HTMLDivElement>(null);
   useEffect(() => {
     setAnswer("");
-    if (task.state !== "done") return;
+    if (task.state !== "done" || !card.current) return;
+    // Locating an old task can mount many cards. Only read transcripts near the viewport.
     let live = true;
-    api
-      .sessionDetail(task.sid)
-      .then(({ items }) => {
-        const text = items.reverse().find((i) => i.kind === "assistant" && i.text)?.text;
-        if (live && text) setAnswer(text.length > 480 ? text.slice(0, 480) + "…" : text);
-      })
-      .catch(() => {});
+    const observer = new IntersectionObserver(([entry]) => {
+      if (!live || !entry.isIntersecting) return;
+      observer.disconnect();
+      api
+        .sessionDetail(task.sid)
+        .then(({ items }) => {
+          const text = items.reverse().find((i) => i.kind === "assistant" && i.text)?.text;
+          if (live && text) setAnswer(text.length > 480 ? text.slice(0, 480) + "…" : text);
+        })
+        .catch(() => {});
+    }, { root: card.current.closest(".bot-log"), rootMargin: "200px" });
+    observer.observe(card.current);
     return () => {
       live = false;
+      observer.disconnect();
     };
   }, [task.sid, task.state, task.updated]);
   return (
-    <div className="bot-progress">
+    <div ref={card} className="bot-progress" data-task={task.id} tabIndex={-1}>
       <div className="bot-row">
         <strong>
           T{task.id} · {session ? label(session.scope) : "正在同步会话…"}
         </strong>
-        <span className={"bot-state " + task.state}>{states[task.state]}</span>
+        <span className={"bot-state " + task.state}>{states[task.state] ?? "待处理"}</span>
       </div>
       <p>{task.goal}</p>
       {answer && <p className="bot-result">{answer}</p>}
@@ -110,7 +109,11 @@ function timeline(data: Board) {
   return [...turns.values(), ...events].sort((a, b) => a.at - b.at);
 }
 
-export function BotConversation({ data, refresh, ...props }: Props) {
+function setDraft(botDraft: string) {
+  useStore.setState({ botDraft });
+}
+
+export function BotConversation({ data, refresh, showTasks, ...props }: Props) {
   const settings = useStore((s) => s.settings);
   const count = useStore((s) => s.workspaces.length);
   const [agent, setAgent] = useState<AgentKind>(
@@ -119,17 +122,45 @@ export function BotConversation({ data, refresh, ...props }: Props) {
   const [model, setModel] = useState(() => localStorageGet("bot.model." + agent) ?? "");
   const { list } = useModelList(agent);
   const [edit, setEdit] = useState(false);
-  const [draft, setDraft] = useState("");
+  const draft = useStore((s) => s.botDraft);
   const [sending, setSending] = useState("");
   const input = useRef<HTMLTextAreaElement>(null);
   const log = useRef<HTMLElement>(null);
+  const atBottom = useRef(true);
   const turns = timeline(data);
   const last = data.chat[data.chat.length - 1];
   const pending = last?.reply === null;
   const busy = !!sending || pending;
   const [limit, setLimit] = useState(20);
+  const [target, setTarget] = useState<{ id: number }>();
+  function locate(id: number) {
+    // A task may appear in several progress replies, including outside the current page.
+    for (let i = turns.length - 1; i >= 0; i--) {
+      if (turns[i].jobs.some((t) => t.id === id)) {
+        setLimit(Math.max(limit, turns.length - i));
+        setTarget({ id });
+        return;
+      }
+    }
+  }
   useLayoutEffect(() => {
-    if (log.current) log.current.scrollTop = log.current.scrollHeight;
+    if (!target) return;
+    const cards = log.current?.querySelectorAll<HTMLElement>(`[data-task="${target.id}"]`);
+    const card = cards?.[cards.length - 1];
+    card?.focus({ preventScroll: true });
+    card?.scrollIntoView({ block: "center" });
+  }, [target]);
+  useLayoutEffect(() => {
+    const el = log.current;
+    if (!el) return;
+    const observer = new ResizeObserver(() => {
+      if (atBottom.current) el.scrollTop = el.scrollHeight;
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+  useLayoutEffect(() => {
+    if (log.current && (sending || atBottom.current)) log.current.scrollTop = log.current.scrollHeight;
   }, [last?.id, last?.reply, sending, data.links.length]);
 
   async function submit() {
@@ -140,7 +171,7 @@ export function BotConversation({ data, refresh, ...props }: Props) {
     try {
       await bot({ op: "chat", message, agent, model: model.trim(), edit });
     } catch (e) {
-      setDraft(message);
+      if (!useStore.getState().botDraft) setDraft(message);
       useStore.getState().toast(errMsg(e), "error");
     } finally {
       await refresh();
@@ -150,142 +181,160 @@ export function BotConversation({ data, refresh, ...props }: Props) {
   }
 
   return (
-    <>
-      <article className="bot-log" ref={log} role="log" aria-label="全局对话消息">
-        {!turns.length && !sending && (
-          <div className="bot-greeting">
-            <BotAvatar size={52} />
-            <h3>今天要推进什么工作？</h3>
-            <p>
-              {count
-                ? "我会在已有工作区启动 AI 会话，跨区需求会拆分执行。你可以随时回来查看进展。"
-                : "还没有工作区。请先在侧栏手动创建工作区，我就可以帮你分派工作。"}
-            </p>
-            {!!count && (
-              <button
-                className="btn ghost"
-                onClick={() => {
-                  setDraft("哪些会话需要我处理？");
-                  input.current?.focus();
-                }}
-              >
-                哪些会话需要我处理？
-              </button>
-            )}
-          </div>
-        )}
-        {turns.length > limit && (
-          <button className="btn ghost sm" onClick={() => setLimit(limit + 20)}>
-            查看更早的消息
-          </button>
-        )}
-        {turns.slice(-limit).map((turn) => (
-          <div key={turn.id} className="bot-turn">
-            {turn.message && <div className="bot-bubble">{turn.message}</div>}
-            <div className="bot-reply">
-              <BotAvatar />
-              <div className="grow">
-                <small>
-                  主 Bot ·{" "}
-                  {new Date(turn.at).toLocaleString([], { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })}
-                </small>
-                <p>{turn.reply ?? "正在分析需求和工作区…"}</p>
-                {turn.jobs.length > 1 && (
+    <div className="bot-split">
+      <div className="bot-chat">
+        <article
+          className="bot-log"
+          ref={log}
+          role="log"
+          aria-label="全局对话消息"
+          onScroll={({ currentTarget: el }) => {
+            atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+          }}
+        >
+          {!turns.length && !sending && (
+            <div className="bot-greeting">
+              <BotAvatar size={56} />
+              <h3>今天想推进什么工作？</h3>
+              <p>
+                {count
+                  ? "我会在合适的工作区分派任务，跟进每个会话的进度。"
+                  : "还没有工作区。请先在侧栏手动创建工作区，我就可以帮你分派工作。"}
+              </p>
+              {!!count && (
+                <div className="bot-suggestions">
+                  {["哪些会话需要我处理？", "汇总各工作区的任务进度"].map((text) => (
+                    <button
+                      className="btn sm"
+                      key={text}
+                      disabled={!!draft}
+                      onClick={() => {
+                        setDraft(text);
+                        input.current?.focus();
+                      }}
+                    >
+                      {text}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+          {turns.length > limit && (
+            <button className="btn ghost sm" onClick={() => setLimit(limit + 20)}>
+              查看更早的消息
+            </button>
+          )}
+          {turns.slice(-limit).map((turn) => (
+            <div key={turn.id} className="bot-turn">
+              {turn.message && <div className="bot-bubble">{turn.message}</div>}
+              <div className="bot-reply">
+                <BotAvatar />
+                <div className="grow">
                   <small>
-                    共 {turn.jobs.length} 个会话 · {turn.jobs.filter((t) => t.state === "done").length} 个已结束
+                    Nova ·{" "}
+                    {new Date(turn.at).toLocaleString([], { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })}
                   </small>
-                )}
-                {turn.jobs.map((task) => (
-                  <Progress key={task.id} task={task} {...props} />
-                ))}
+                  <p>{turn.reply ?? "正在分析需求和工作区…"}</p>
+                  {turn.jobs.length > 1 && (
+                    <small>
+                      共 {turn.jobs.length} 个会话 · {turn.jobs.filter((t) => t.state === "done").length} 个已结束
+                    </small>
+                  )}
+                  {turn.jobs.map((task) => (
+                    <Progress key={task.id} task={task} {...props} />
+                  ))}
+                </div>
               </div>
             </div>
-          </div>
-        ))}
-        {sending && !pending && last?.message !== sending && (
-          <div className="bot-turn">
-            <div className="bot-bubble">{sending}</div>
-            <p>正在分析需求和工作区…</p>
-          </div>
-        )}
-      </article>
-      <form
-        className="bot-start"
-        onSubmit={(e) => {
-          e.preventDefault();
-          void submit();
-        }}
-      >
-        <textarea
-          ref={input}
-          autoFocus
-          rows={2}
-          aria-label="给主 Bot 发消息"
-          maxLength={6000}
-          placeholder="描述需求，或询问进度…  Shift + Enter 换行"
-          value={draft}
-          readOnly={busy}
-          onChange={(e) => setDraft(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229) {
-              e.preventDefault();
-              void submit();
-            }
+          ))}
+          {sending && !pending && last?.message !== sending && (
+            <div className="bot-turn">
+              <div className="bot-bubble">{sending}</div>
+              <p>正在分析需求和工作区…</p>
+            </div>
+          )}
+        </article>
+        <form
+          className="bot-start"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void submit();
           }}
-        />
-        <div className="bot-actions">
-          <select
-            aria-label="Bot Agent"
-            value={agent}
-            disabled={busy}
-            onChange={(e) => {
-              const next = e.target.value as AgentKind;
-              localStorageSet("bot.agent", next);
-              setAgent(next);
-              setModel(localStorageGet("bot.model." + next) ?? "");
-            }}
-          >
-            {AGENT_KINDS.map((a) => (
-              <option key={a} value={a}>
-                {AGENT_LABEL[a]}
-              </option>
-            ))}
-          </select>
-          <input
-            aria-label="Bot 模型"
-            list="bot-models"
-            value={model}
-            disabled={busy}
-            maxLength={128}
-            placeholder={settings?.[AGENT_MODEL_KEY[agent]] || "默认模型"}
-            title="选择或输入模型 ID，留空跟随 Agent 默认模型"
-            onChange={(e) => {
-              setModel(e.target.value);
-              localStorageSet("bot.model." + agent, e.target.value);
+        >
+          <textarea
+            ref={input}
+            autoFocus
+            rows={2}
+            aria-label="给 Nova 发消息"
+            maxLength={6000}
+            placeholder="向 Nova 描述需求，或询问任务进度…"
+            title="Enter 发送，Shift + Enter 换行"
+            value={draft}
+            readOnly={busy}
+            onChange={(e) => setDraft(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229) {
+                e.preventDefault();
+                void submit();
+              }
             }}
           />
-          <datalist id="bot-models">
-            {list?.models.map((m) => (
-              <option key={m.id} value={m.id}>
-                {m.label}
-              </option>
-            ))}
-          </datalist>
-          <select
-            aria-label="执行权限"
-            value={edit ? "edit" : "readonly"}
-            disabled={busy}
-            onChange={(e) => setEdit(e.target.value === "edit")}
-          >
-            <option value="readonly">只读</option>
-            <option value="edit">允许编辑</option>
-          </select>
-          <button className="btn primary" disabled={busy || !draft.trim()}>
-            <Icon name="send" size={14} />
-            {busy ? "处理中" : "发送"}
-          </button>
-        </div>
-      </form>
-    </>
+          <div className="bot-actions">
+            <select
+              aria-label="Nova Agent"
+              value={agent}
+              disabled={busy}
+              onChange={(e) => {
+                const next = e.target.value as AgentKind;
+                localStorageSet("bot.agent", next);
+                setAgent(next);
+                setModel(localStorageGet("bot.model." + next) ?? "");
+              }}
+            >
+              {AGENT_KINDS.map((a) => (
+                <option key={a} value={a}>
+                  {AGENT_LABEL[a]}
+                </option>
+              ))}
+            </select>
+            <input
+              aria-label="Nova 模型"
+              list="bot-models"
+              value={model}
+              disabled={busy}
+              maxLength={128}
+              placeholder={settings?.[AGENT_MODEL_KEY[agent]] || "默认模型"}
+              title="选择或输入模型 ID，留空跟随 Agent 默认模型"
+              onChange={(e) => {
+                setModel(e.target.value);
+                localStorageSet("bot.model." + agent, e.target.value);
+              }}
+            />
+            <datalist id="bot-models">
+              {list?.models.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.label}
+                </option>
+              ))}
+            </datalist>
+            <select
+              aria-label="执行权限"
+              value={edit ? "edit" : "readonly"}
+              disabled={busy}
+              onChange={(e) => setEdit(e.target.value === "edit")}
+            >
+              <option value="readonly">只读</option>
+              <option value="edit">允许编辑</option>
+            </select>
+            <button className="btn primary" disabled={busy || !draft.trim()}>
+              <Icon name="send" size={14} />
+              {busy ? "处理中" : "发送"}
+            </button>
+          </div>
+        </form>
+      </div>
+      {showTasks && <BotTasks tasks={data.tasks} label={props.label} jump={props.jump} locate={locate} />}
+    </div>
   );
 }

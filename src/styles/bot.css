@@ -5,20 +5,26 @@
   border: 1px solid var(--line);
   background: var(--bg);
 }
-.sidebar .bot-link:hover,
-.bot-heading button:hover {
+.sidebar .bot-link:hover {
   background: var(--bg3);
 }
-.sidebar .bot-link.active,
-.bot-heading button.on {
+.sidebar .bot-link.active {
   background: var(--accent-bg);
   color: var(--accent);
 }
-.bot-link small,
-.bot-heading span {
+.bot-link small {
   color: var(--fg3);
   font-size: 12px;
   font-weight: normal;
+}
+.sidebar.collapsed .bot-icon {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+}
+.bot-icon[aria-pressed="true"] {
+  background: var(--accent-bg);
+  box-shadow: inset 0 0 0 1px var(--accent);
 }
 .bot-avatar {
   flex: none;
@@ -32,37 +38,85 @@
   align-items: center;
 }
 .bot-heading {
-  margin-right: 12px;
-  gap: 7px;
+  flex: none;
+  padding: 12px 18px 12px 12px;
+  border-bottom: 1px solid var(--line);
 }
-.bot-heading button {
+.bot-back {
+  transform: rotate(180deg);
+}
+.bot-heading strong {
+  font-size: 16px;
+  letter-spacing: .2px;
+}
+.bot-heading small {
+  display: block;
+}
+.bot-heading nav {
+  display: flex;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 9px;
+  background: var(--bg2);
+}
+.bot-heading nav button {
   border: none;
   background: transparent;
   cursor: pointer;
-  padding: 5px 10px;
+  padding: 5px 15px;
   color: var(--fg2);
   border-radius: 6px;
-  font-size: 13px;
 }
-.bot-page {
-  height: min(700px, calc(90vh - 98px));
+.bot-heading nav button:hover {
+  background: var(--bg3);
+}
+.bot-heading nav [aria-current="page"] {
+  color: var(--accent);
+  background: var(--bg);
+  box-shadow: var(--shadow-sm);
+  font-weight: 600;
+}
+.bot-split,
+.bot-chat {
   display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+.bot-chat {
   flex-direction: column;
+  container-type: inline-size;
 }
 .bot-page article.bot-log {
   flex: 1;
-  padding: 0 10px;
+  padding: 12px max(18px, (100% - 800px) / 2);
   scrollbar-gutter: stable both-edges;
+}
+.bot-suggestions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 14px;
 }
 .bot-greeting {
   text-align: center;
-  max-width: 360px;
+  max-width: 380px;
   margin: 0 auto;
   min-height: 100%;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
+}
+.bot-greeting .bot-avatar {
+  box-shadow: 0 0 0 8px var(--accent-bg);
+  border-radius: 50%;
+  margin: 12px;
+}
+.bot-page .bot-greeting h3 {
+  font-size: 21px;
+  margin-bottom: 0;
 }
 .bot-turn {
   padding: 10px 0 16px;
@@ -93,6 +147,10 @@
   border: 1px solid var(--line);
   margin: 8px 0;
 }
+.bot-progress:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
 .bot-page .bot-progress p {
   color: var(--fg2);
   font-size: 13px;
@@ -102,14 +160,28 @@
   border-left: 2px solid var(--accent);
 }
 .bot-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   font-size: 12px;
   flex: none;
   color: var(--fg2);
 }
-.bot-state.running,
+.bot-state::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.bot-state.starting,
+.bot-state.running {
+  color: var(--accent);
+}
 .bot-state.done {
   color: var(--green);
 }
+.bot-state.review,
 .bot-state.waiting,
 .bot-state.interrupted {
   color: var(--yellow);
@@ -126,18 +198,6 @@
 .bot-page .bot-start .bot-actions {
   gap: 7px;
 }
-@media (max-width: 550px) {
-  .bot-heading span {
-    display: none;
-  }
-  .bot-heading button {
-    padding-inline: 4px;
-  }
-  .bot-page article.bot-log {
-    padding: 0;
-    scrollbar-gutter: auto;
-  }
-}
 .bot-page form {
   display: grid;
   gap: 10px;
@@ -153,8 +213,11 @@
   justify-self: start;
 }
 .bot-page form.bot-start {
-  margin-top: 12px;
+  margin: 10px auto 18px;
+  width: min(820px, 100% - 36px);
   padding: 10px 12px;
+  background: var(--bg);
+  box-shadow: 0 3px 12px color-mix(in srgb, var(--fg) 6%, transparent);
 }
 .bot-page input:not([type="checkbox"]),
 .bot-page select,
@@ -177,6 +240,29 @@
   max-height: 150px;
   font-size: 14px;
   background: transparent;
+}
+.bot-page .bot-start select,
+.bot-page .bot-start input[list] {
+  background: var(--bg2);
+  border-color: var(--line);
+  padding: 5px 8px;
+  height: 31px;
+  font-size: 12px;
+}
+@container (max-width: 540px) {
+  .bot-page article.bot-log {
+    padding-inline: 14px;
+    scrollbar-gutter: auto;
+  }
+  .bot-progress .bot-actions .grow {
+    display: none;
+  }
+  .bot-progress .bot-actions small {
+    width: 100%;
+  }
+  .bot-page .bot-start input[list] {
+    min-width: 70px;
+  }
 }
 .bot-page article {
   overflow: auto;
@@ -269,4 +355,92 @@
 }
 .bot-channel .check {
   margin-top: 8px;
+}
+
+/* The task list scrolls independently of the conversation and its composer. */
+.bot-tasks {
+  flex: none;
+  width: clamp(254px, 27%, 360px);
+  display: flex;
+  flex-direction: column;
+  background: var(--bg2);
+  border-left: 1px solid var(--line);
+}
+.bot-task-heading {
+  font-weight: 600;
+  padding: 16px 16px 12px;
+}
+.bot-task-heading svg {
+  color: var(--fg2);
+}
+.bot-task-scroll {
+  overflow-y: auto;
+  padding: 0 12px 20px;
+}
+.bot-task-scroll h4 {
+  margin: 10px 4px 8px;
+}
+.bot-task-scroll ul {
+  list-style: none;
+  padding: 0;
+  margin: 0 0 18px;
+}
+.bot-task {
+  display: flex;
+  align-items: center;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  margin-bottom: 8px;
+  padding-right: 6px;
+}
+.bot-task:hover,
+.bot-task:focus-within {
+  border-color: var(--accent);
+}
+.bot-task .icon-btn {
+  flex: none;
+  color: var(--fg2);
+}
+.bot-locate {
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+  padding: 11px 4px 11px 12px;
+  background: none;
+  border: none;
+  cursor: pointer;
+  border-radius: inherit;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+}
+.bot-goal {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow-wrap: anywhere;
+  overflow: hidden;
+  font-weight: 500;
+}
+.bot-task-scroll details {
+  border-top: 1px solid var(--line);
+}
+.bot-task-scroll summary {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--fg2);
+  padding: 6px 4px;
+}
+.bot-tasks-empty {
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+  padding: 40px 18px;
+  text-align: center;
+  line-height: 1.7;
+  color: var(--fg2);
+}
+.bot-tasks-empty span {
+  font-size: 12px;
 }

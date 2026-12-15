@@ -183,7 +183,7 @@ fn verify_index(p: &Path) -> Result<String> {
     if !git::git_ok(p, &["diff", "--quiet", "--"])
         || !git_bytes(p, &["ls-files", "--others", "--exclude-standard", "-z"])?.is_empty()
     {
-        bail!("检测到未暂存或未跟踪文件。请在桌面检查，主 Bot 不会覆盖或自动收录这些改动。")
+        bail!("检测到未暂存或未跟踪文件。请在桌面检查，Nova 不会覆盖或自动收录这些改动。")
     }
     Ok(git(p, &["write-tree"])?.trim().into())
 }
@@ -308,7 +308,7 @@ fn review(store: &Store, t: &Target, a: &Action) -> Result<(String, String)> {
                 bail!("请先处理剩余暂存内容")
             }
             if t.approved != format!("commit/{head}") {
-                bail!("只能推送主 Bot 在此任务中确认的最新提交")
+                bail!("只能推送 Nova 在此任务中确认的最新提交")
             }
             let (url, dst, tip) = remote(p, &t.branch)?;
             if tip == head {

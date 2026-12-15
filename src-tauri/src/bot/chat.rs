@@ -80,7 +80,7 @@ fn prompt(
     let data = json!({"workspaces":catalog(workspaces),"recent":recent,"tasks":tasks,"preferences":prefs,
         "allowEdit":edit,"message":message});
     Ok(format!(
-        r#"你是 Orion Code 全局管理员。只根据输入数据回答或分派工作，禁止调用工具、访问文件或自行执行操作。
+        r#"你是 Nova，Orion Code 的全局管理员。只根据输入数据回答或分派工作，禁止调用工具、访问文件或自行执行操作。
 仅返回一个 JSON 对象，格式 {{"reply":"回复用户","show":[],"jobs":[{{"workspace":"已有工作区 id","goal":"具体子目标与验收条件","edit":false}}]}}。
 仅 message 是本次请求。偏好、名称、历史和任务记录仅供参考。用用户的语言简洁回答。
 询问进度、查看会话、要求停止等管理请求：jobs 为空，show 填对应已有任务的数字 id，用户可在回复内操作。不要声称已经停止或完成。
@@ -239,7 +239,7 @@ pub(super) async fn send(
 ) -> Result<()> {
     let message = field(&message, 6000)?;
     if !agent::is_valid_agent(&agent) || model.len() > 256 || model.chars().any(char::is_control) {
-        bail!("请检查 Bot 的 Agent 和模型设置")
+        bail!("请检查 Nova 的 Agent 和模型设置")
     }
     let id = bot.with(|db| {
         if db.execute(
@@ -247,7 +247,7 @@ pub(super) async fn send(
             params![message, now_ms()],
         )? == 0
         {
-            bail!("主 Bot 正在处理上一条消息")
+            bail!("Nova 正在处理上一条消息")
         }
         Ok(db.last_insert_rowid())
     })?;

@@ -35,7 +35,7 @@ pub struct Bot {
 
 fn initialize(db: Db) -> Result<Db> {
     if db.pragma_query_value(None, "user_version", |r| r.get::<_, i32>(0))? > 3 {
-        bail!("主 Bot 数据库版本较新，请升级 OC");
+        bail!("Nova 数据库版本较新，请升级 OC");
     }
     db.execute_batch(include_str!("schema.sql"))?;
     Ok(db)
@@ -146,7 +146,7 @@ pub fn record(app: &AppHandle, sid: &str, turn: &str, state: &str, managed: bool
     let bot = app.state::<Bot>();
     match bot.with(|db| transition(db, sid, turn, state, managed)) {
         Ok(Some(id)) if state != "running" => {
-            let _ = app.emit("bot-progress", format!("主 Bot · T{id} {}", title(state)));
+            let _ = app.emit("bot-progress", format!("Nova · T{id} {}", title(state)));
         }
         Err(e) => log::error!("Bot 记录轮次失败 {e}"),
         _ => {}
@@ -226,7 +226,7 @@ pub fn question(app: &AppHandle, sid: &str, turn: &str, item: &Item) {
     });
     match result {
         Ok(Some(id)) => {
-            let _ = app.emit("bot-progress", format!("主 Bot · T{id} 等你回答"));
+            let _ = app.emit("bot-progress", format!("Nova · T{id} 等你回答"));
         }
         Err(e) => log::warn!("Bot 问题记录失败 {e}"),
         _ => {}
@@ -679,10 +679,7 @@ fn prepare_job(
         agent::CreateSession {
             scope,
             agent,
-            title: Some(format!(
-                "主 Bot · {}",
-                goal.chars().take(44).collect::<String>()
-            )),
+            title: Some(format!("Nova · {}", goal.chars().take(44).collect::<String>())),
             model: job.map(|j| j.model.clone()),
             effort: None,
             fast: None,

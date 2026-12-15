@@ -16,6 +16,7 @@ export interface Toast {
 interface State {
   loaded: boolean;
   botOpen: boolean;
+  botDraft: string;
   showBot: () => void;
   hideBot: () => void;
   repos: Repo[];
@@ -85,6 +86,7 @@ function loadPinned(): string[] {
 export const useStore = create<State>((set, get) => ({
   loaded: false,
   botOpen: false,
+  botDraft: "",
   showBot: () => set({ botOpen: true }),
   hideBot: () => set({ botOpen: false }),
   repos: [],
@@ -137,7 +139,7 @@ export const useStore = create<State>((set, get) => ({
       if (!get().botOpen) get().toast(e.payload);
     });
     listen("bot-inbox", () => {
-      if (!get().botOpen) get().toast("主 Bot 收到新的私聊消息，可在「IM 接入」查看。");
+      if (!get().botOpen) get().toast("Nova 收到新的私聊消息，可在「IM 接入」查看。");
     });
     listen<SessionMeta>("session-meta", (e) => {
       const prev = get().sessions.find((s) => s.id === e.payload.id);

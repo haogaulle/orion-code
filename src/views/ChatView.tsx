@@ -17,6 +17,7 @@ import { ChatItemView } from "../components/ChatItemView";
 import { promptDialog } from "../components/Dialogs";
 import { Loading } from "../components/Loading";
 import { Icon } from "../components/Icon";
+import { BotAvatar } from "../components/BotAvatar";
 import { AddExtraDirsDialog, ExtraDirsBar } from "../components/ExtraDirsDialog";
 import { Picker, type PickerOption } from "../components/Picker";
 import { defaultEffortOf, defaultFastOf, effortName, useEffortList } from "../lib/effort";
@@ -412,18 +413,27 @@ export function ChatView({ session }: { session: SessionMeta }) {
           {session.title}
         </span>
         <div className="grow" />
-        <button className="btn sm ghost" title="在主 Bot 中跟进，保留原会话" onClick={() => run(async () => {
-          await bot({ op: "follow", sid: session.id });
-          useStore.getState().showBot();
-        })}>交给主 Bot</button>
+        <button
+          className="btn sm ghost chat-follow"
+          aria-label="交给 Nova"
+          title="由 Nova 跟进，保留原会话"
+          onClick={() => run(async () => {
+            await bot({ op: "follow", sid: session.id });
+            useStore.getState().showBot();
+          })}
+        >
+          <BotAvatar size={17} />
+          <span>交给 Nova</span>
+        </button>
         <button
           type="button"
           className="btn sm ghost chat-add-dir"
+          aria-label="添加工作目录"
           disabled={running}
           title={running ? "会话运行中，完成后可添加工作目录" : "添加已有仓库、工作树或工作区作为本会话的工作目录（添加后不可移除）"}
           onClick={() => setAddingDirs(true)}
         >
-          <Icon name="folder" size={13} /> 添加工作目录
+          <Icon name="folder" size={13} /> <span>添加工作目录</span>
         </button>
       </div>
       <ExtraDirsBar scopes={session.extraScopes ?? []} />

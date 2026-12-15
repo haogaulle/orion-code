@@ -527,7 +527,7 @@ async fn dispatch(app: AppHandle, session_id: String, text: String, attachments:
         if !matches!(initial.access.as_str(), "readonly" | "edit") || meta.access != initial.access
             || meta.model != initial.model || meta.scope != initial.scope || !meta.extra_scopes.is_empty() || meta.agent_session_id.is_some()
         {
-            bail!("主 Bot 会话配置已变化，请重新分派");
+            bail!("Nova 会话配置已变化，请重新分派");
         }
     }
     // Sessions from before effort was tracked take the default from Settings.
@@ -700,7 +700,7 @@ async fn dispatch(app: AppHandle, session_id: String, text: String, attachments:
     if expected.is_some_and(|initial| !crate::bot::can_start(&app, initial)) {
         let m = update_meta(&store, &session_id, |m| m.status = "error".into())?;
         emit_meta(&app, &m);
-        bail!("主 Bot 会话范围变化，已取消启动");
+        bail!("Nova 会话范围变化，已取消启动");
     }
     let mut cmd = build_command(&meta, &bin, &extras);
     cmd.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).kill_on_drop(true);

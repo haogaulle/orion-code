@@ -7,9 +7,11 @@ import type { SessionMeta, Scope, RepoChanges } from "../lib/types";
 import { confirmDialog, promptDialog } from "../components/Dialogs";
 import { BotChanges, type ChangeProps } from "./BotChanges";
 import { ChannelControls, Knowledge } from "./BotControls";
-import { Modal } from "../components/Modal";
+import { Icon } from "../components/Icon";
+import { isSideToggleKey, SIDE_TOGGLE_HINT } from "../lib/keys";
 import { BotAvatar } from "../components/BotAvatar";
-import { BotConversation, states } from "./BotConversation";
+import { BotConversation } from "./BotConversation";
+import { states } from "./BotTasks";
 import "../styles/bot.css";
 
 const when = (t: number) =>
@@ -26,7 +28,6 @@ function jump(session: SessionMeta) {
   }
   const s = useStore.getState();
   s.setActiveSession(scope, session.id);
-  if (s.selection?.kind === scope.kind && s.selection.id === scope.id) window.dispatchEvent(new Event("oc-show-session"));
   s.select(scope);
 }
 
@@ -80,12 +81,23 @@ function peerLabel(peer?: string) {
   return `租户 ${r.tenantId} · 账号 ${id} · 私聊 ${r.chatId}`;
 }
 
-export function BotDialog() {
+export function BotView() {
   const hide = useStore((s) => s.hideBot);
   const [data, setData] = useState<Board>();
   const [error, setError] = useState("");
   const seq = useRef(0);
   const [tab, setTab] = useState("对话");
+  const [showTasks, setShowTasks] = useState(true);
+  useEffect(() => {
+    if (tab !== "对话") return;
+    const toggle = (e: KeyboardEvent) => {
+      if (!isSideToggleKey(e)) return;
+      e.preventDefault();
+      setShowTasks((open) => !open);
+    };
+    window.addEventListener("keydown", toggle);
+    return () => window.removeEventListener("keydown", toggle);
+  }, [tab]);
   const [target, setTarget] = useState("");
   const [agent, setAgent] = useState<string>(useStore.getState().settings?.defaultAgent || "codex");
   const [busy, setBusy] = useState(false);
@@ -148,7 +160,8 @@ export function BotDialog() {
       {o.name}
     </option>
   ));
-  const label = (s: Scope) => options.find((o) => o.id === JSON.stringify(s))?.name ?? s.id;
+  const names = new Map(options.map((o) => [o.id, o.name]));
+  const label = ({ kind, id }: Scope) => names.get(JSON.stringify({ kind, id })) ?? id;
   const find = (sid: string) => sessions.find((s) => s.id === sid);
   function details(task: Task) {
     if (!data) return null;
@@ -203,7 +216,7 @@ export function BotDialog() {
                     if (!answer) throw new Error("此会话还没有可摘录的回复");
                     const text = await promptDialog({
                       title: "确认摘录到交接记录",
-                      label: "仅保留必要的结论，后续主 Bot 续接时会使用这段内容。",
+                      label: "仅保留必要的结论，后续 Nova 续接时会使用这段内容。",
                       initial: answer.slice(0, 2000),
                       multiline: true,
                     });
@@ -262,7 +275,7 @@ export function BotDialog() {
           <b>私聊授权</b>
           <p>
             {!task.managed
-              ? "此会话仅在桌面跟进。请从主 Bot 新建只读任务以启用 IM。"
+              ? "此会话仅在桌面跟进。请从 Nova 新建只读任务以启用 IM。"
               : "授权后可见目标、状态、普通单选问题，可回答、停止本轮或请求续接。原文与代码留在桌面。手动续聊会撤销共享。"}
           </p>
           {!!task.managed &&
@@ -286,28 +299,41 @@ export function BotDialog() {
     );
   }
   return (
-    <Modal
-      width={780}
-      onClose={hide}
-      title={
-        <div className="bot-heading">
-          <BotAvatar />
-          <strong>主 Bot</strong>
-          <span>Orion Code 管理员</span>
-          <div className="grow" />
+    <div className="view bot-page">
+      <header className="bot-heading">
+        <button className="icon-btn" title="返回上一页" onClick={hide}>
+          <Icon name="chevron" className="bot-back" />
+        </button>
+        <BotAvatar size={32} />
+        <div className="grow">
+          <strong>Nova</strong>
+          <small>Orion Code 全局管理员</small>
+        </div>
+        <nav aria-label="Nova 导航">
           {["对话", "记忆", "IM 接入"].map((name) => (
-            <button key={name} className={tab === name ? "on" : ""} onClick={() => setTab(name)}>
+            <button key={name} aria-current={tab === name ? "page" : undefined} onClick={() => setTab(name)}>
               {name}
-              {name === "IM 接入" && !!data?.requests.length && " · " + data.requests.length}
+              {name === "IM 接入" && !!data?.requests.length && <span className="badge">{data.requests.length}</span>}
             </button>
           ))}
-        </div>
-      }
-    >
-      <div className="bot-page" role="dialog" aria-label="主 Bot 全局对话">
-        {error && <p className="bot-error">{error}</p>}
-        {!data && !error && <p>正在加载对话…</p>}
-        {data && tab === "对话" && <BotConversation data={data} refresh={refresh} details={details} jump={jump} label={label} />}
+        </nav>
+        {tab === "对话" && (
+          <button
+            className={`icon-btn${showTasks ? " on" : ""}`}
+            title={`${showTasks ? "收起" : "展开"}跟进任务 (${SIDE_TOGGLE_HINT})`}
+            aria-expanded={showTasks}
+            onClick={() => setShowTasks(!showTasks)}
+          >
+            <Icon name="splitRight" size={17} />
+          </button>
+        )}
+      </header>
+      <div className="col fill">
+        {error && <div role="alert" className="error-box small">{error}</div>}
+        {!data && !error && <p className="pad">正在加载对话…</p>}
+        {data && tab === "对话" && (
+          <BotConversation data={data} refresh={refresh} details={details} jump={jump} label={label} showTasks={showTasks} />
+        )}
         {data && tab === "记忆" && (
           <article className="bot-settings">
             <Knowledge
@@ -320,7 +346,7 @@ export function BotDialog() {
               }}
             />
             <h3>明确保存的偏好</h3>
-            <p>用于主 Bot 新会话和补丁草稿。同名项目偏好优先。删除会停止后续注入，原会话仍保留历史。请勿填写密钥。</p>
+            <p>用于 Nova 新会话和补丁草稿。同名项目偏好优先。删除会停止后续注入，原会话仍保留历史。请勿填写密钥。</p>
             <form
               onSubmit={(e) => {
                 e.preventDefault();
@@ -538,6 +564,6 @@ export function BotDialog() {
           </article>
         )}
       </div>
-    </Modal>
+    </div>
   );
 }

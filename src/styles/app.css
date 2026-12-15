@@ -356,7 +356,7 @@ textarea.input { height: auto; padding: 8px 10px; resize: vertical; }
 .agent-tag.claude, .agent-badge.claude { color: var(--agent-claude); }
 .agent-tag.codex, .agent-badge.codex { color: var(--agent-codex); }
 .agent-tag.antigravity, .agent-badge.antigravity { color: var(--accent); }
-.session-main { position: relative; min-width: 0; min-height: 0; display: flex; }
+.session-main { container: session / inline-size; position: relative; min-width: 0; min-height: 0; display: flex; }
 .session-main > .chat, .session-main > .placeholder { flex: 1; min-width: 0; }
 .panel-toggle { position: absolute; right: 0; top: 50%; width: 14px; height: 40px; border: 1px solid var(--line); border-right: none; border-radius: 6px 0 0 6px; background: var(--bg2); color: var(--fg3); cursor: pointer; display: grid; place-items: center; padding: 0; z-index: 2; }
 
@@ -975,7 +975,12 @@ body.resizing-row .xterm, body.resizing-col .xterm { pointer-events: none; }
 .shortcut-keys kbd { font-family: var(--mono); font-size: 11px; padding: 1px 5px; border: 1px solid var(--line2); border-bottom-width: 2px; border-radius: 4px; background: var(--bg3); color: var(--fg); }
 
 /* Session extra working directories */
-.chat-add-dir { flex: none; white-space: nowrap; }
+.chat-add-dir, .chat-follow { flex: none; white-space: nowrap; }
+@container session (max-width: 440px) {
+  .chat-head { gap: 4px; padding-inline: 8px; }
+  .chat-head .btn { padding-inline: 5px; }
+  .chat-add-dir span, .chat-follow span { display: none; }
+}
 .session-extra { font-size: 10px; padding: 0 5px; border-radius: 4px; background: var(--bg4); color: var(--fg2); }
 .extra-dirs-bar { display: flex; align-items: center; gap: 8px; padding: 5px 16px; border-bottom: 1px solid var(--line); background: var(--bg2); }
 .extra-dirs-label { font-size: 11px; color: var(--fg3); flex: none; white-space: nowrap; }

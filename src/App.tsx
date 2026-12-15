@@ -2,7 +2,7 @@ import { useEffect } from "react";
 import { useStore } from "./lib/store";
 import { useTerms } from "./lib/terminal";
 import { useFiles } from "./lib/files";
-import { BotDialog } from "./views/BotDialog";
+import { BotView } from "./views/BotView";
 import { Sidebar } from "./components/Sidebar";
 import { Toasts } from "./components/Toasts";
 import { DialogHost } from "./components/Dialogs";
@@ -56,6 +56,8 @@ export default function App() {
       <main className="main">
         {!loaded ? (
           <Loading className="fill" />
+        ) : botOpen ? (
+          <BotView />
         ) : repo ? (
           <RepoView key={repo.id} repo={repo} />
         ) : ws ? (
@@ -71,7 +73,6 @@ export default function App() {
           </div>
         )}
       </main>
-      {loaded && botOpen && <BotDialog />}
       <Toasts />
       <DialogHost />
       <CommitDialogHost />
