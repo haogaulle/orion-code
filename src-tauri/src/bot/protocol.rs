@@ -1,4 +1,5 @@
 use super::*;
+use chrono::Timelike;
 
 #[derive(Deserialize, serde::Serialize, Debug, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -17,8 +18,6 @@ pub(super) struct Message {
     pub(super) text: String,
     #[serde(rename = "replyTo")]
     _reply: Option<String>,
-    #[serde(rename = "mentioned")]
-    pub(super) mentioned: Option<bool>,
 }
 
 pub(super) fn enqueue(db: &Db, c: &str, task: Option<i64>, text: &str) -> Result<()> {
@@ -29,11 +28,29 @@ pub(super) fn enqueue(db: &Db, c: &str, task: Option<i64>, text: &str) -> Result
     Ok(())
 }
 
+fn hour_in(hour: i64, start: i64, end: i64) -> bool {
+    if start <= end {
+        hour >= start && hour < end
+    } else {
+        hour >= start || hour < end
+    }
+}
+
+fn quiet(db: &Db, c: &str) -> Result<bool> {
+    let now = chrono::Local::now().hour() as i64;
+    Ok(db
+        .query_row("SELECT start,end FROM quiet WHERE channel=?", [c], |r| {
+            Ok(hour_in(now, r.get(0)?, r.get(1)?))
+        })
+        .optional()?
+        .unwrap_or(false))
+}
+
 pub(super) fn notify(db: &Db, id: i64, text: &str) -> Result<()> {
     let mut stmt = db.prepare("SELECT channel FROM grants WHERE task=?")?;
     for c in stmt.query_map([id], |r| r.get::<_, String>(0))? {
         let c = c?;
-        if !rooms::quiet(db, &c)? {
+        if !quiet(db, &c)? {
             enqueue(db, &c, Some(id), text)?;
         }
     }
@@ -251,6 +268,23 @@ fn route(db: &Db, agents: &Agents, c: &str, text: &str) -> Result<()> {
     }
 }
 
+pub(super) fn confirm(db: &Db, channel: &str, peer: &str) -> Result<()> {
+    if db.execute(
+        "UPDATE installs SET approved=1,expires=NULL
+         WHERE id=? AND peer=? AND code IS NULL AND expires>? AND approved=0",
+        params![channel, peer, now_ms()],
+    )? != 1
+    {
+        bail!("配对已过期或账号已变化")
+    }
+    enqueue(
+        db,
+        channel,
+        None,
+        "配对成功。发送 /oc new 任务描述，或用 /oc inbox 查看已授权任务。",
+    )
+}
+
 // Sender, tenant and direct chat must all match, even on a previously paired connection.
 pub(super) fn receive(
     db: &Db,
@@ -258,11 +292,7 @@ pub(super) fn receive(
     c: &str,
     event: &str,
     m: Message,
-    control: bool,
 ) -> Result<&'static str> {
-    if m.route.chat_type == "group" {
-        return rooms::receive(db, c, event, m, control);
-    }
     if m.route.chat_type != "direct"
         || [
             &m.route.tenant_id,
@@ -366,6 +396,9 @@ pub(super) fn interaction(
     event: &str,
     tap: Tap,
 ) -> Result<&'static str> {
+    if tap.route.chat_type != "direct" {
+        return Ok("forbidden");
+    }
     let peer = serde_json::to_string(&(&tap.route, &tap.sender_id))?;
     if !db.query_row(
         "SELECT EXISTS(SELECT 1 FROM installs WHERE id=? AND approved=1 AND peer=?)",
@@ -398,4 +431,11 @@ pub(super) fn interaction(
     )?;
     route(db, agents, c, &format!("/oc answer Q{id} {choice}"))?;
     Ok("accepted")
+}
+
+#[test]
+fn quiet_crosses_midnight() {
+    assert!(hour_in(23, 22, 7) && hour_in(5, 22, 7));
+    assert!(!hour_in(7, 22, 7) && !hour_in(13, 22, 7));
+    assert!(hour_in(10, 10, 12) && !hour_in(12, 10, 12));
 }

@@ -25,19 +25,15 @@ def run(adapter):
         with lock:
             print(json.dumps(frame(installation, kind, body, event), ensure_ascii=False), flush=True)
 
-    emit("plugin.hello", dict(pluginId=adapter.name, pluginVersion="1.0", features=getattr(adapter, 'features', []), maxTextBytes=4096))
+    features = ["actions"] if "actions" in getattr(adapter, "features", []) else []
+    emit("plugin.hello", dict(pluginId=adapter.name, pluginVersion="1.0", features=features, maxTextBytes=4096))
     welcome = json.loads(sys.stdin.readline())
     if (welcome["type"], welcome["v"], welcome["installationId"]) != ("host.welcome", 1, installation):
         return
 
-    enabled = set(welcome["body"].get("features", [])) & set(getattr(adapter, "features", []))
-
     def receive(event, body, kind='message.received'):
-        if body.get("route", {}).get("chatType") == "group":
-            if "groups" not in enabled:
-                return
-            if "group_control" not in enabled and body.get("text", "").startswith(("/oc new ", "/oc ask ")):
-                return
+        if body.get("route", {}).get("chatType") != "direct":
+            return
         # Do not move the platform cursor until OC commits the event.
         done = threading.Event()
         pending[event] = done
@@ -70,6 +66,8 @@ def run(adapter):
         elif kind == "message.send":
             key = msg["id"]
             try:
+                if body.get("route", {}).get("chatType") != "direct":
+                    raise DeliveryError("forbidden")
                 if key not in delivered:
                     delivered[key] = adapter.send(body["route"], body["text"], body.get("actions", []))
                 emit("delivery.ok", dict(forId=key, messageId=delivered[key]))

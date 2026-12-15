@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Orion Code IM Plugin Protocol v1",
-  "description": "One UTF-8 JSON object per line. The host binds installationId to the transport. See docs/main-bot.md for the supported subset and direction rules.",
+  "description": "Direct messages only. Pair once with /oc pair <code> and confirm on the desktop before sending commands. One UTF-8 JSON object per line. The host binds installationId to the transport. See docs/main-bot.md.",
   "$defs": {
     "route": {
       "type": "object",
@@ -17,15 +17,7 @@
           "maxLength": 256
         },
         "chatType": {
-          "enum": [
-            "direct",
-            "group"
-          ]
-        },
-        "threadId": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 256
+          "const": "direct"
         }
       },
       "required": [
@@ -38,13 +30,9 @@
     "features": {
       "type": "array",
       "items": {
-        "type": "string",
-        "pattern": "^[a-z][a-z0-9_.-]{0,63}$"
+        "const": "actions"
       },
-      "uniqueItems": true,
-      "minItems": 0,
-      "maxItems": 32,
-      "description": "group_control requires groups in both hello and welcome. It enables independent group pairing, desktop-reviewed new/ask and fixed status replies. It never grants access by itself."
+      "uniqueItems": true
     },
     "action": {
       "type": "object",
@@ -165,9 +153,6 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 256
-        },
-        "mentioned": {
-          "type": "boolean"
         }
       },
       "required": [
@@ -353,7 +338,6 @@
       "properties": {
         "code": {
           "enum": [
-            "host_missing_group_control",
             "not_configured",
             "login_expired"
           ]
@@ -697,9 +681,7 @@
         "pluginId": "demo",
         "pluginVersion": "0.1.0",
         "features": [
-          "actions",
-          "edit",
-          "reply"
+          "actions"
         ],
         "maxTextBytes": 4096
       }
@@ -711,11 +693,25 @@
       "installationId": "im1",
       "body": {
         "features": [
-          "actions",
-          "edit",
-          "reply"
+          "actions"
         ],
         "maxTextBytes": 4096
+      }
+    },
+    {
+      "v": 1,
+      "type": "message.received",
+      "id": "pair1",
+      "installationId": "im1",
+      "body": {
+        "route": {
+          "tenantId": "org1",
+          "chatId": "dm5",
+          "chatType": "direct"
+        },
+        "senderId": "u7",
+        "messageId": "m1",
+        "text": "/oc pair 0123456789ab"
       }
     },
     {
@@ -731,7 +727,7 @@
         },
         "senderId": "u7",
         "messageId": "m8",
-        "text": "支付工作区还有哪些任务在等我？"
+        "text": "/oc inbox"
       }
     },
     {
@@ -834,82 +830,6 @@
       "body": {
         "forId": "p4_invalid",
         "code": "invalid_event"
-      }
-    },
-    {
-      "v": 1,
-      "type": "plugin.hello",
-      "id": "hello",
-      "installationId": "im2",
-      "body": {
-        "pluginId": "demo.group",
-        "pluginVersion": "1.0",
-        "features": [
-          "groups",
-          "group_control"
-        ],
-        "maxTextBytes": 4096
-      }
-    },
-    {
-      "v": 1,
-      "type": "host.welcome",
-      "id": "welcome",
-      "installationId": "im2",
-      "body": {
-        "features": [
-          "groups",
-          "group_control"
-        ],
-        "maxTextBytes": 4096
-      }
-    },
-    {
-      "v": 1,
-      "type": "message.received",
-      "id": "g1",
-      "installationId": "im2",
-      "body": {
-        "route": {
-          "tenantId": "tt:123",
-          "chatType": "group",
-          "chatId": "456"
-        },
-        "senderId": "789",
-        "mentioned": true,
-        "messageId": "101",
-        "text": "/oc group 0123456789ab"
-      }
-    },
-    {
-      "v": 1,
-      "type": "message.received",
-      "id": "g2",
-      "installationId": "im2",
-      "body": {
-        "route": {
-          "tenantId": "tt:123",
-          "chatType": "group",
-          "chatId": "456"
-        },
-        "senderId": "789",
-        "mentioned": true,
-        "messageId": "102",
-        "text": "/oc new 分析项目结构"
-      }
-    },
-    {
-      "v": 1,
-      "type": "message.send",
-      "id": "d1",
-      "installationId": "im2",
-      "body": {
-        "route": {
-          "tenantId": "tt:123",
-          "chatType": "group",
-          "chatId": "456"
-        },
-        "text": "R1 已接收，待桌面确认。"
       }
     },
     {

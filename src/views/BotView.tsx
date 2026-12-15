@@ -78,7 +78,6 @@ function Changes({ session, ...props }: { session: SessionMeta } & ChangeProps) 
 function peerLabel(peer?: string) {
   if (!peer) return "未绑定";
   const [r, id] = JSON.parse(peer);
-  if (r.chatType === "group") return `群 ${r.chatId} · 操作者 ${id} · 机器人 ${r.tenantId}`;
   return `租户 ${r.tenantId} · 账号 ${id} · 私聊 ${r.chatId}`;
 }
 
@@ -429,12 +428,9 @@ export function BotView() {
               .filter((r) => r.task === null)
               .map((r) => (
                 <section key={r.id} className="bot-request">
-                  <b>R{r.id} · 新任务 · {peerLabel(r.room || data.channels.find((c) => c.id === r.channel)?.peer)}</b>
-                  {r.room && <small>来源实例 {r.channel}</small>}
+                  <b>R{r.id} · 新任务 · {peerLabel(data.channels.find((c) => c.id === r.channel)?.peer)}</b>
                   <p>{r.prompt}</p>
-                  <p>{r.room
-                    ? "确认后在所选范围启动只读任务，原群将看到编号和状态。操作者可再次申请续接。"
-                    : "确认后在上方选择的范围内启动新的只读任务，并向请求人开放目标、状态、单选回答、停止与续接请求。"}</p>
+                  <p>确认后在上方选择的范围内启动新的只读任务，并向请求人开放目标、状态、单选回答、停止与续接请求。</p>
                   <div className="bot-actions">
                     <button
                       className="btn primary"
@@ -454,9 +450,8 @@ export function BotView() {
               .map((r) => (
                 <section key={r.id} className="bot-request">
                   <b>
-                    R{r.id} · T{r.task} 续接 · {peerLabel(r.room || data.channels.find((c) => c.id === r.channel)?.peer)}
+                    R{r.id} · T{r.task} 续接 · {peerLabel(data.channels.find((c) => c.id === r.channel)?.peer)}
                   </b>
-                  {r.room && <small>来源实例 {r.channel}</small>}
                   <p>{r.prompt}</p>
                   <p>将创建新的只读会话，带入任务目标、交接记录和适用偏好。请检查请求内容和对应会话。</p>
                   <div className="bot-actions">
@@ -488,7 +483,7 @@ export function BotView() {
             </small>
             <p>
               仅连接可信程序。插件以你的系统账号运行。可直接指定可执行文件，或填写 Python
-              解释器与插件脚本的绝对路径。可在配对后启用自动连接。Slack 请用 oc 代替 /oc。
+              解释器与插件脚本的绝对路径。仅支持私聊。首次使用时生成配对码，在私聊中发送后回到此处确认账号。配对成功后无需重复操作。Slack 请用 oc 代替 /oc。
             </p>
             <form
               onSubmit={(e) => {
@@ -522,13 +517,13 @@ export function BotView() {
                 <section key={c.id}>
                   <div className="bot-row">
                     <b>{c.script || c.exe}</b>
-                    <span>{status}{data.groupControl.includes(c.id) && " · 支持群指令"}</span>
+                    <span>{status}</span>
                   </div>
                   <p>
                     实例 <code>{c.id}</code>
                   </p>
                   <p>
-                    私聊 · {peerLabel(c.peer)} · {c.approved ? "已确认" : valid ? "等待配对确认" : "未授权"}
+                    私聊 · {peerLabel(c.peer)} · {c.approved ? "已配对" : valid ? (c.code ? "等待发送配对码" : "请核对账号并确认") : "未配对"}
                   </p>
                   {valid && c.code && (
                     <p>

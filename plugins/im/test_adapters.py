@@ -7,7 +7,7 @@ import sys
 import tempfile
 import unittest
 
-from bridge import frame
+from bridge import DeliveryError, frame
 from telegram import Telegram, inbound
 
 ROOT = Path(__file__).resolve().parent
@@ -35,48 +35,21 @@ class AdapterTest(unittest.TestCase):
             return {"message_id": 73}
 
         adapter.call = call
-        self.assertEqual(adapter.send(ROUTE, "choose", [{"handle": "abc", "label": "A"}]), "73")
+        self.assertEqual(adapter.send(dict(ROUTE, chatId="7"), "choose", [{"handle": "abc", "label": "A"}]), "73")
         self.assertEqual(calls[0][1]["reply_markup"]["inline_keyboard"][0][0]["callback_data"], "abc")
 
-    def test_group_control_requires_welcome_and_replies_to_original_group(self):
-        for features in (["groups"], ["groups", "group_control"]):
-            with self.subTest(features=features), tempfile.TemporaryDirectory() as tmp:
-                env = dict(os.environ, HOME=tmp, USERPROFILE=tmp, PYTHONUTF8="1", OC_INSTALLATION_ID=INSTANCE)
-                root = Path(tmp) / ".orion-code" / "mock" / INSTANCE
-                root.mkdir(parents=True)
-                (root / "1.in").write_text("@group /oc new inspect", encoding="utf8")
-                (root / "2.in").write_text("@group /oc inbox", encoding="utf8")
-                with subprocess.Popen([sys.executable, str(ROOT / "mock.py")], env=env, stdin=subprocess.PIPE,
-                                      stdout=subprocess.PIPE, text=True, encoding="utf8") as proc:
-                    try:
-                        def emit(kind, **body):
-                            print(json.dumps(frame(INSTANCE, kind, body)), file=proc.stdin, flush=True)
-
-                        hello = json.loads(proc.stdout.readline())
-                        self.assertIn("group_control", hello["body"]["features"])
-                        emit("host.welcome", features=features, maxTextBytes=4096)
-                        if "group_control" in features:
-                            event = json.loads(proc.stdout.readline())
-                            self.assertEqual(event["body"]["text"], "/oc new inspect")
-                            self.assertTrue(event["body"]["mentioned"])
-                            emit("event.ack", forId=event["id"], status="accepted")
-                        inbox = json.loads(proc.stdout.readline())
-                        self.assertEqual(inbox["body"]["text"], "/oc inbox")
-                        self.assertEqual(inbox["body"]["route"]["chatType"], "group")
-                        emit("event.ack", forId=inbox["id"], status="accepted")
-                        emit("message.send", route=inbox["body"]["route"], text="T1 · 执行中")
-                        self.assertEqual(json.loads(proc.stdout.readline())["type"], "delivery.ok")
-                        self.assertEqual(json.loads((root / "messages.jsonl").read_text(encoding="utf8")), "[群] T1 · 执行中")
-                    finally:
-                        proc.terminate()
-                        proc.wait(timeout=5)
+        for route in (dict(ROUTE, chatType="group", chatId="-7"), dict(ROUTE, chatId="-7")):
+            with self.assertRaises(DeliveryError):
+                adapter.send(route, "blocked", [])
+        self.assertEqual(len(calls), 1)
 
     def test_stdio_delivery_and_ack(self):
         with tempfile.TemporaryDirectory() as tmp:
             env = dict(os.environ, HOME=tmp, USERPROFILE=tmp, PYTHONUTF8="1", OC_INSTALLATION_ID=INSTANCE)
             root = Path(tmp) / ".orion-code" / "mock" / INSTANCE
             root.mkdir(parents=True)
-            (root / "1.in").write_text("/oc inbox", encoding="utf8")
+            (root / "1.in").write_text("@group /oc new inspect", encoding="utf8")
+            (root / "2.in").write_text("/oc pair abcdef", encoding="utf8")
             with subprocess.Popen([sys.executable, str(ROOT / "mock.py")], env=env,
                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf8") as proc:
                 try:
@@ -88,16 +61,22 @@ class AdapterTest(unittest.TestCase):
                     def send(kind, **body):
                         print(json.dumps(frame(INSTANCE, kind, body, "host1")), file=proc.stdin, flush=True)
 
-                    self.assertEqual(read()["type"], "plugin.hello")
-                    send("host.welcome", features=[], maxTextBytes=4096)
+                    hello = read()
+                    self.assertEqual(hello["type"], "plugin.hello")
+                    self.assertEqual(hello["body"]["features"], [])
+                    send("host.welcome", features=["groups", "group_control"], maxTextBytes=4096)
                     event = read()
-                    self.assertEqual(event["body"]["text"], "/oc inbox")
+                    self.assertEqual(event["body"]["text"], "/oc pair abcdef")
+                    self.assertEqual(event["body"]["route"], ROUTE)
+                    self.assertNotIn("mentioned", event["body"])
                     send("event.ack", forId=event["id"], status="accepted")
                     send("message.send", route=ROUTE, text="任务 T1")
                     delivered = read()
                     self.assertEqual(delivered["type"], "delivery.ok")
                     send("message.send", route=ROUTE, text="任务 T1")
                     self.assertEqual(delivered["body"], read()["body"])
+                    send("message.send", route=dict(ROUTE, chatType="group"), text="blocked")
+                    self.assertEqual(read()["body"]["code"], "forbidden")
                     self.assertEqual((root / "messages.jsonl").read_text(encoding="utf8").splitlines(), ['"任务 T1"'])
                 finally:
                     proc.terminate()
@@ -106,10 +85,8 @@ class AdapterTest(unittest.TestCase):
     def test_telegram_group_mentions(self):
         msg = {"message_id": 8, "chat": {"type": "supergroup", "id": -9},
                "from": {"id": 42, "is_bot": False}, "text": "/oc@MyBot inbox"}
-        body = inbound({"message": msg}, "bot1", "mybot")
-        self.assertEqual((body["route"]["chatType"], body["text"], body["mentioned"]), ("group", "/oc inbox", True))
-        for text in ["@other /oc inbox", "/oc inbox", "@mybot2 /oc inbox"]:
-            self.assertIsNone(inbound({"message": dict(msg, text=text)}, "bot1", "mybot"))
+        for text in ["/oc@MyBot inbox", "@MyBot /oc pair abcdef", "/oc inbox"]:
+            self.assertIsNone(inbound({"message": dict(msg, text=text)}, "bot1"))
 
     def test_slack_routes(self):
         from slack_adapter import inbound as parse
@@ -126,13 +103,11 @@ class AdapterTest(unittest.TestCase):
                        dict(channel="G2"), dict(type="app_mention", channel="C7", text="<@other> oc inbox")]:
             self.assertIsNone(parse(event(**change), "T1", "U1"))
         group = parse(event(type="app_mention", channel="C7", text="<@U1> oc inbox"), "T1", "U1")
-        self.assertTrue(group["mentioned"])
-        self.assertEqual((group["route"]["chatType"], group["text"]), ("group", "/oc inbox"))
+        self.assertIsNone(group)
 
     def test_slack_delivery_offline(self):
         from unittest.mock import Mock
         from slack_adapter import Slack
-        from bridge import DeliveryError
         try:
             import slack_sdk
         except ImportError:
@@ -144,5 +119,5 @@ class AdapterTest(unittest.TestCase):
         self.assertEqual(adapter.send(route, "task", []), "9.7")
         self.assertFalse(adapter.web.chat_postMessage.call_args.kwargs["mrkdwn"])
         with self.assertRaises(DeliveryError):
-            adapter.send(dict(route, chatType="group"), "task", [])
+            adapter.send(dict(route, chatType="group", chatId="C7"), "task", [])
         self.assertEqual(adapter.web.chat_postMessage.call_count, 1)

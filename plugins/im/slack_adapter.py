@@ -17,26 +17,17 @@ def inbound(payload, team, bot):
             or not channel or not user or user == bot or event.get("bot_id")
             or event.get("subtype") or event.get("attachments") or not text):
         return None
-    group = event.get("type") == "app_mention"
-    if group:
-        prefix = f"<@{bot}>"
-        if not text.startswith(prefix) or channel.startswith("D"):
-            return None
-        text = text[len(prefix):].lstrip(" ,，:")
-    elif event.get("type") != "message" or event.get("channel_type") != "im" or not channel.startswith("D"):
+    if event.get("type") != "message" or event.get("channel_type") != "im" or not channel.startswith("D"):
         return None
     # Slack reserves commands beginning with '/' for installed slash commands.
     if text.startswith("oc "):
         text = "/" + text
-    if not text:
-        return None
-    return dict(route=dict(tenantId=f"{team}:{bot}", chatId=channel, chatType="group" if group else "direct"),
-                senderId=user, messageId=event["ts"], text=text, mentioned=group)
+    return dict(route=dict(tenantId=f"{team}:{bot}", chatId=channel, chatType="direct"),
+                senderId=user, messageId=event["ts"], text=text)
 
 
 class Slack:
     name = "slack"
-    features = ["groups"]
 
     def __init__(self, bot_token, app_token):
         from slack_sdk.web import WebClient
@@ -63,11 +54,10 @@ class Slack:
         threading.Event().wait()
 
     def send(self, route, text, actions):
-        from slack_sdk.errors import SlackApiError
-        direct = route["chatType"] == "direct"
         if (actions or route["tenantId"] != f"{self.team}:{self.bot}"
-                or route["chatType"] not in ("group", "direct") or direct != route["chatId"].startswith("D")):
+                or route["chatType"] != "direct" or not route["chatId"].startswith("D")):
             raise DeliveryError("forbidden")
+        from slack_sdk.errors import SlackApiError
         try:
             resp = self.web.chat_postMessage(channel=route["chatId"], text=text, mrkdwn=False, parse="none",
                                              unfurl_links=False, unfurl_media=False)

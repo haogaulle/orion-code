@@ -10,7 +10,6 @@ from bridge import run
 
 class Mock:
     name = "local-example"
-    features = ["groups", "group_control"]
 
     def __init__(self, root):
         self.root = root
@@ -20,16 +19,16 @@ class Mock:
         while True:
             for path in sorted(self.root.glob("*.in")):
                 text = path.read_text(encoding="utf8")
-                group = text.startswith("@group ")
-                receive(path.stem, dict(senderId="tester", messageId=path.stem,
-                    route=dict(tenantId="local", chatId="room" if group else "demo", chatType="group" if group else "direct"),
-                    mentioned=group, text=text[7:] if group else text))
+                # Discard queued input from the retired room simulator.
+                if not text.startswith("@group "):
+                    receive(path.stem, dict(senderId="tester", messageId=path.stem,
+                            route=dict(tenantId="local", chatId="demo", chatType="direct"), text=text))
                 path.unlink(missing_ok=True)
             time.sleep(0.2)
 
     def send(self, route, text, actions):
         key = uuid.uuid4().hex
-        print(json.dumps(("[群] " if route["chatType"] == "group" else "") + text, ensure_ascii=False), file=self.output, flush=True)
+        print(json.dumps(text, ensure_ascii=False), file=self.output, flush=True)
         return key
 
     def chat(self):

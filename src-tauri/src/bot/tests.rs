@@ -16,14 +16,7 @@ fn input(id: &str, text: &str) -> Value {
 }
 fn receive(db: &Db, c: &str, id: &str, m: Value) -> String {
     transact(db, |db| {
-        protocol::receive(
-            db,
-            &Agents::default(),
-            c,
-            id,
-            serde_json::from_value(m)?,
-            false,
-        )
+        protocol::receive(db, &Agents::default(), c, id, serde_json::from_value(m)?)
     })
     .unwrap()
     .to_string()
@@ -31,11 +24,18 @@ fn receive(db: &Db, c: &str, id: &str, m: Value) -> String {
 fn send(db: &Db, id: &str, text: &str) -> String {
     receive(db, "c", id, input(id, text))
 }
+fn pending_peer(db: &Db) -> String {
+    db.query_row("SELECT peer FROM installs WHERE id='c'", [], |r| r.get(0))
+        .unwrap()
+}
+
 fn paired() -> Db {
     let db = database();
     assert_eq!(send(&db, "1", "/oc pair abcdef"), "accepted");
     assert_eq!(send(&db, "2", "/oc inbox"), "not_bound");
-    db.execute("UPDATE installs SET approved=1", []).unwrap();
+    let peer = pending_peer(&db);
+    protocol::confirm(&db, "c", &peer).unwrap();
+    db.execute("DELETE FROM outbox", []).unwrap();
     db
 }
 
@@ -48,7 +48,11 @@ fn pairing_requires_direct_identity_and_confirmation() {
     assert_eq!(send(&db, "1", "/oc pair 000000"), "not_bound");
     assert_eq!(send(&db, "2", "/oc pair abcdef"), "accepted");
     assert_eq!(send(&db, "3", "/oc pair abcdef"), "not_bound");
-    db.execute("UPDATE installs SET approved=1", []).unwrap();
+    let peer = pending_peer(&db);
+    assert!(protocol::confirm(&db, "c", "wrong").is_err());
+    protocol::confirm(&db, "c", &peer).unwrap();
+    assert!(protocol::confirm(&db, "c", &peer).is_err());
+    assert_eq!(list(&db, "SELECT * FROM outbox").unwrap().len(), 1);
     for path in ["/senderId", "/route/tenantId", "/route/chatId"] {
         let mut m = input("4", "/oc new inspect");
         *m.pointer_mut(path).unwrap() = json!("bob");
@@ -280,15 +284,13 @@ fn delivery_is_bounded_deduplicated_and_unknown_is_not_retried() {
     let store = Store::load(root.clone()).unwrap();
     let db = paired();
     protocol::enqueue(&db, "c", None, &"中".repeat(60)).unwrap();
-    let first = channel::next(&db, &store, "c", 128, false, channel::Groups::Off)
+    let first = channel::next(&db, &store, "c", 128, false)
         .unwrap()
         .unwrap();
     assert!(first["body"]["text"].as_str().unwrap().len() <= 128);
-    assert!(
-        channel::next(&db, &store, "c", 128, false, channel::Groups::Off)
-            .unwrap()
-            .is_none()
-    );
+    assert!(channel::next(&db, &store, "c", 128, false)
+        .unwrap()
+        .is_none());
     channel::receipt(
         &db,
         "c",
@@ -296,7 +298,7 @@ fn delivery_is_bounded_deduplicated_and_unknown_is_not_retried() {
         &json!({"forId":first["id"],"code":"delivery_unknown"}),
     )
     .unwrap();
-    let rest = channel::next(&db, &store, "c", 128, false, channel::Groups::Off)
+    let rest = channel::next(&db, &store, "c", 128, false)
         .unwrap()
         .unwrap();
     assert_ne!(first["id"], rest["id"]);
@@ -307,11 +309,9 @@ fn delivery_is_bounded_deduplicated_and_unknown_is_not_retried() {
         &json!({"forId":rest["id"],"messageId":"m1"}),
     )
     .unwrap();
-    assert!(
-        channel::next(&db, &store, "c", 128, false, channel::Groups::Off)
-            .unwrap()
-            .is_none()
-    );
+    assert!(channel::next(&db, &store, "c", 128, false)
+        .unwrap()
+        .is_none());
     assert_eq!(
         list(&db, "SELECT state FROM outbox").unwrap()[0]["state"],
         "unknown"
@@ -378,69 +378,6 @@ fn project() -> Result<(Db, Store, std::path::PathBuf)> {
     )?;
     db.execute_batch("UPDATE tasks SET state='done',note='confidential'; INSERT INTO grants VALUES('c',1); DELETE FROM outbox;")?;
     Ok((db, store, root))
-}
-
-#[test]
-fn group_only_gets_explicit_status_and_revocation_cancels_delivery() -> Result<()> {
-    let (db, store, root) = project()?;
-    let group = |id: &str, text: &str| json!({"route":{"tenantId":"org","chatId":"room1","chatType":"group"},"senderId":"alice","messageId":id,"text":text,"mentioned":true});
-    db.execute(
-        "INSERT INTO rooms(channel,code,expires) VALUES('c','code',?)",
-        [now_ms() + 60000],
-    )?;
-    for path in ["/senderId", "/route/tenantId", "/mentioned"] {
-        let mut bad = group("3", "/oc group code");
-        *bad.pointer_mut(path).unwrap() = if path == "/mentioned" {
-            json!(false)
-        } else {
-            json!("another")
-        };
-        assert_eq!(receive(&db, "c", "3", bad), "forbidden");
-    }
-    assert_eq!(
-        receive(&db, "c", "3", group("3", "/oc group code")),
-        "accepted"
-    );
-    assert_eq!(receive(&db, "c", "4", group("4", "/oc inbox")), "not_bound");
-    db.execute("UPDATE rooms SET confirmed=1", [])?;
-    assert_eq!(receive(&db, "c", "5", group("5", "/oc inbox")), "accepted");
-    assert!(list(&db, "SELECT * FROM outbox")?.is_empty());
-    db.execute("INSERT INTO room_tasks VALUES('c',1)", [])?;
-    assert_eq!(
-        receive(&db, "c", "6", group("6", "/oc new private")),
-        "forbidden"
-    );
-    assert!(list(&db, "SELECT * FROM requests")?.is_empty());
-    let mut wrong = group("7", "/oc inbox");
-    wrong["route"]["chatId"] = json!("another");
-    assert_eq!(receive(&db, "c", "7", wrong), "not_bound");
-    assert_eq!(
-        receive(&db, "c", "8", group("8", "/oc status T1")),
-        "accepted"
-    );
-    assert_eq!(
-        receive(&db, "c", "9", group("8", "/oc status T1")),
-        "duplicate"
-    );
-    assert!(channel::next(&db, &store, "c", 128, true, channel::Groups::Off)?.is_none());
-    let msg = channel::next(&db, &store, "c", 128, true, channel::Groups::Query)?.unwrap();
-    assert_eq!(msg["body"]["route"]["chatId"], "room1");
-    assert_eq!(msg["body"]["text"], "T1 · 本轮已结束");
-    assert!(msg["body"].get("actions").is_none());
-    db.execute("DELETE FROM outbox", [])?;
-    rooms::notify(&db, 1)?;
-    protocol::notify(&db, 1, "private")?;
-    assert_eq!(list(&db, "SELECT * FROM outbox")?.len(), 2);
-    db.execute("DELETE FROM room_tasks", [])?;
-    let msg = channel::next(&db, &store, "c", 128, true, channel::Groups::Query)?.unwrap();
-    assert_eq!(msg["body"]["route"]["chatType"], "direct");
-    assert_eq!(msg["body"]["text"], "private");
-    db.execute_batch("INSERT INTO room_tasks VALUES('c',1); DELETE FROM outbox;")?;
-    rooms::notify(&db, 1)?;
-    db.execute("DELETE FROM grants", [])?;
-    assert!(list(&db, "SELECT * FROM outbox")?.is_empty());
-    std::fs::remove_dir_all(root)?;
-    Ok(())
 }
 
 #[test]
@@ -521,292 +458,67 @@ fn upgrade_removes_only_legacy_workspace_requests() -> Result<()> {
     Ok(())
 }
 
-mod dedicated {
-    use super::*;
-    use channel::Groups;
+#[test]
+fn pairing_expires_before_input_or_desktop_confirmation() -> Result<()> {
+    let db = database();
+    db.execute("UPDATE installs SET expires=0", [])?;
+    assert_eq!(send(&db, "1", "/oc pair abcdef"), "not_bound");
+    let db = database();
+    assert_eq!(send(&db, "1", "/oc pair abcdef"), "accepted");
+    db.execute("UPDATE installs SET expires=0", [])?;
+    assert!(protocol::confirm(&db, "c", &pending_peer(&db)).is_err());
+    assert_eq!(send(&db, "2", "/oc new expired"), "not_bound");
+    assert!(list(&db, "SELECT * FROM outbox")?.is_empty());
+    Ok(())
+}
 
-    fn message(id: &str, text: &str) -> Value {
-        json!({"route":{"tenantId":"tt:bot","chatId":"room","chatType":"group"},
-            "senderId":"alice","messageId":id,"mentioned":true,"text":text})
-    }
+#[test]
+fn only_confirmed_direct_chats_survive_restart() -> Result<()> {
+    let db = database();
+    assert_eq!(send(&db, "0", "/oc new before"), "not_bound");
+    assert_eq!(send(&db, "1", "/oc pair abcdef"), "accepted");
+    assert_eq!(send(&db, "2", "/oc new pending"), "not_bound");
+    let db = initialize(db)?;
+    assert_eq!(send(&db, "3", "/oc pair abcdef"), "not_bound");
+    assert!(list(&db, "SELECT * FROM installs WHERE peer IS NOT NULL")?.is_empty());
+    assert!(list(&db, "SELECT * FROM requests")?.is_empty());
 
-    fn inbound(db: &Db, event: &str, body: Value) -> Result<&'static str> {
-        transact(db, |db| {
-            protocol::receive(
-                db,
-                &Agents::default(),
-                "c",
-                event,
-                serde_json::from_value(body)?,
-                true,
-            )
-        })
-    }
+    let db = initialize(paired())?;
+    let mut group = input("4", "/oc new blocked");
+    group["route"]["chatType"] = json!("group");
+    assert_eq!(receive(&db, "c", "4", group), "forbidden");
+    assert!(list(&db, "SELECT * FROM requests")?.is_empty());
+    assert_eq!(send(&db, "5", "/oc new allowed"), "accepted");
+    assert_eq!(list(&db, "SELECT * FROM authorized_requests")?.len(), 1);
+    Ok(())
+}
 
-    fn submit(db: &Db, id: &str, text: &str) -> Result<()> {
-        assert_eq!(inbound(db, id, message(id, text))?, "accepted");
-        Ok(())
-    }
-
-    fn issue(db: &Db) -> Result<String> {
-        rooms::issue(db, "c", Some(("tt:bot", "room", "alice")))?;
-        Ok(format!(
-            "/oc group {}",
-            db.query_row("SELECT code FROM rooms", [], |r| r.get::<_, String>(0))?
-        ))
-    }
-
-    fn bind(db: &Db) -> Result<()> {
-        submit(db, &new(), &issue(db)?)?;
-        let peer: String = db.query_row("SELECT peer FROM rooms", [], |r| r.get(0))?;
-        rooms::confirm(db, "c", &peer)
-    }
-
-    fn assign(id: i64) -> Command {
-        Command::Assign {
-            id,
-            scope: Scope::Repo("r".into()),
-            agent: "codex".into(),
-        }
-    }
-
-    fn delivery(db: &Db, store: &Store, text: &str) -> Result<()> {
-        let m = channel::next(db, store, "c", 128, true, Groups::Control)?.unwrap();
-        assert_eq!(m["type"], "message.send");
-        assert_eq!(
-            m["body"],
-            json!({"route":message("","")["route"],"text":text})
-        );
-        channel::receipt(
-            db,
-            "c",
-            "delivery.ok",
-            &json!({"forId":m["id"],"messageId":new()}),
-        )
-    }
-
-    #[test]
-    fn pairing_checks_target_mention_expiry_and_negotiation() -> Result<()> {
-        let db = database();
-        let code = issue(&db)?;
-        for path in [
-            "/route/tenantId",
-            "/route/chatId",
-            "/senderId",
-            "/mentioned",
-        ] {
-            let mut m = message("1", &code);
-            *m.pointer_mut(path).unwrap() = if path == "/mentioned" {
-                json!(false)
-            } else {
-                json!("other")
-            };
-            assert_eq!(inbound(&db, "1", m)?, "forbidden");
-        }
-        assert_eq!(
-            receive(&db, "c", "1", message("1", &code)),
-            "unsupported_feature"
-        );
-        assert_eq!(
-            inbound(&db, "1", message("1", &format!("@Bot {code}")))?,
-            "not_bound"
-        );
-        assert_eq!(receive(&db, "other", "1", message("1", &code)), "not_bound");
-        db.execute("UPDATE rooms SET expires=0", [])?;
-        assert_eq!(inbound(&db, "1", message("1", &code))?, "not_bound");
-        let next = issue(&db)?;
-        assert_eq!(inbound(&db, "1", message("1", &code))?, "not_bound");
-        submit(&db, "1", &next)?;
-        assert_eq!(inbound(&db, "2", message("2", &next))?, "not_bound");
-        assert_eq!(
-            inbound(&db, "3", message("3", "/oc new work"))?,
-            "not_bound"
-        );
-        let peer: String = db.query_row("SELECT peer FROM rooms", [], |r| r.get(0))?;
-        assert!(rooms::confirm(&db, "c", "another").is_err());
-        db.execute("UPDATE rooms SET expires=0", [])?;
-        assert!(rooms::confirm(&db, "c", &peer).is_err());
-        bind(&db)?;
-        assert_eq!(send(&db, "4", "/oc new dm"), "not_bound");
-        for t in [
-            "/oc stop T1",
-            "/oc answer Q1 1",
-            "/oc use T1",
-            "/oc workspace create X",
-            "plain",
-        ] {
-            assert_eq!(inbound(&db, &new(), message(&new(), t))?, "forbidden");
-        }
-        assert!(list(&db, "SELECT * FROM requests")?.is_empty());
-        Ok(())
-    }
-
-    #[test]
-    fn read_only_approval_replay_question_and_followup() -> Result<()> {
-        let (_, store, root) = project()?;
-        let db = database();
-        bind(&db)?;
-        submit(&db, "m", "/oc new private")?;
-        let db = initialize(db)?;
-        assert_eq!(
-            inbound(&db, "retry", message("m", "/oc new private"))?,
-            "duplicate"
-        );
-        assert_eq!(list(&db, "SELECT * FROM requests")?.len(), 1);
-        assert!(list(&db, "SELECT * FROM tasks")?.is_empty());
-        assert!(channel::next(&db, &store, "c", 128, true, Groups::Query)?.is_none());
-        let (m, p) = transact(&db, |db| prepare(db, &store, assign(1)))?;
-        assert_eq!(m.access, "readonly");
-        assert!(p.contains("private"));
-        assert!(list(&db, "SELECT * FROM grants")?.is_empty());
-        assert!(prepare(&db, &store, assign(1)).is_err());
-        transition(&db, &m.id, "turn", "running", true)?;
-        let mut q: Question = serde_json::from_value(
-            json!({"requestId":"r","status":"pending","questions":[{"id":"q","question":"private question","options":[{"label":"secret"}]}]}),
-        )?;
-        save_question(&db, &m.id, "turn", &q)?;
-        save_question(&db, &m.id, "turn", &q)?;
-        q.status = "answered".into();
-        save_question(&db, &m.id, "turn", &q)?;
-        transition(&db, &m.id, "turn", "done", false)?;
-        for text in [
-            "R1 已接收，待桌面确认。",
-            "R1 → T1 已确认，准备执行。",
-            "T1 · 执行中",
-            "T1 · 待桌面处理",
-            "T1 · 执行中",
-            "T1 · 本轮已结束",
-        ] {
-            delivery(&db, &store, text)?;
-        }
-        submit(&db, "ask", "/oc ask T1 secret")?;
-        reject(&db, 2)?;
-        assert!(prepare(&db, &store, Command::Accept { id: 2 }).is_err());
-        delivery(&db, &store, "R2 已接收，待桌面确认。")?;
-        delivery(&db, &store, "R2 已拒绝。")?;
-        submit(&db, "more", "/oc ask T1 inspect")?;
-        let (next, p) = transact(&db, |db| prepare(db, &store, Command::Accept { id: 3 }))?;
-        assert_eq!(next.access, "readonly");
-        assert_ne!(m.id, next.id);
-        assert!(p.contains("inspect"));
-        delivery(&db, &store, "R3 已接收，待桌面确认。")?;
-        delivery(&db, &store, "R3 → T1 已确认，准备执行。")?;
-        assert!(list(&db, "SELECT * FROM outbox")?.is_empty());
-        std::fs::remove_dir_all(root)?;
-        Ok(())
-    }
-
-    #[test]
-    fn grants_are_independent_and_rebinding_is_empty() -> Result<()> {
-        let (db, store, root) = project()?;
-        bind(&db)?;
-        for cmd in [
-            "/oc status T1",
-            "/oc status T999",
-            "/oc ask T1 x",
-            "/oc ask T999 x",
-        ] {
-            submit(&db, &new(), cmd)?;
-            delivery(&db, &store, "任务不可用。")?;
-        }
-        rooms::grant(&db, "c", 1, true)?;
-        for cmd in ["/oc ask T1 x", "/oc status T1"] {
-            let mut m = message(&new(), cmd);
-            m["route"]["chatId"] = json!("other");
-            assert_eq!(inbound(&db, &new(), m)?, "forbidden");
-        }
-        submit(&db, "a", "/oc ask T1 private")?;
-        submit(&db, "b", "/oc new independent")?;
-        revoke_direct(&db, "c", 1)?;
-        assert_eq!(list(&db, "SELECT * FROM authorized_requests")?.len(), 2);
-        rooms::grant(&db, "c", 1, false)?;
-        rooms::grant(&db, "c", 1, true)?;
-        assert!(prepare(&db, &store, Command::Accept { id: 1 }).is_err());
-        assert_eq!(list(&db, "SELECT * FROM outbox")?.len(), 1);
-        submit(&db, "c", "/oc status T1")?;
-        submit(&db, "d", "/oc ask T1 another")?;
-        db.execute("DELETE FROM rooms", [])?;
-        let db = initialize(db)?;
-        bind(&db)?;
-        assert!(prepare(&db, &store, assign(2)).is_err());
-        assert!(prepare(&db, &store, Command::Accept { id: 3 }).is_err());
-        for table in [
-            "visible_room_tasks",
-            "requests",
-            "outbox",
-            "control_delivery",
-        ] {
-            assert!(list(&db, &format!("SELECT * FROM {table}"))?.is_empty());
-        }
-        assert!(list(&db, "PRAGMA foreign_key_check")?.is_empty());
-        submit(&db, "e", "/oc new third")?;
-        assert!(channel::next(&db, &store, "c", 128, true, Groups::Query)?.is_none());
-        let m = channel::next(&db, &store, "c", 128, true, Groups::Control)?.unwrap();
-        assert_eq!(m["body"]["route"]["chatType"], "group");
-        channel::receipt(
-            &db,
-            "c",
-            "event.error",
-            &json!({"forId":m["id"],"code":"delivery_unknown"}),
-        )?;
-        let db = initialize(db)?;
-        assert!(channel::next(&db, &store, "c", 128, true, Groups::Control)?.is_none());
-        std::fs::remove_dir_all(root)?;
-        Ok(())
-    }
-
-    #[test]
-    fn expired_busy_changed_scope_and_revoked_start_are_blocked() -> Result<()> {
-        let (db, store, root) = project()?;
-        bind(&db)?;
-        rooms::grant(&db, "c", 1, true)?;
-        submit(&db, "a", "/oc ask T1 busy")?;
-        db.execute("UPDATE tasks SET state='running'", [])?;
-        assert!(prepare(&db, &store, Command::Accept { id: 1 }).is_err());
-        db.execute_batch("UPDATE tasks SET state='done'; UPDATE requests SET at=0;")?;
-        assert!(prepare(&db, &store, Command::Accept { id: 1 }).is_err());
-        assert!(list(&db, "SELECT * FROM outbox")?.is_empty());
-        submit(&db, "b", "/oc ask T1 launch")?;
-        let (session, _) = prepare(&db, &store, Command::Accept { id: 2 })?;
-        assert!(start_roots(&db, &session).is_ok());
-        db.execute("UPDATE control_tasks SET start_expires=0", [])?;
-        assert!(start_roots(&db, &session).is_err());
-        rooms::grant(&db, "c", 1, false)?;
-        rooms::grant(&db, "c", 1, true)?;
-        assert_eq!(
-            list(&db, "SELECT state FROM tasks")?[0]["state"],
-            "interrupted"
-        );
-        assert!(start_roots(&db, &session).is_err());
-        submit(&db, "c", "/oc ask T1 changed")?;
-        db.execute("UPDATE tasks SET roots='changed'", [])?;
-        assert!(prepare(&db, &store, Command::Accept { id: 3 }).is_err());
-        assert!(list(&db, "SELECT * FROM control_tasks")?.is_empty());
-        assert!(list(&db, "SELECT * FROM outbox")?.is_empty());
-        std::fs::remove_dir_all(root)?;
-        Ok(())
-    }
-
-    #[test]
-    fn quiet_skips_queued_progress_but_not_queries_or_receipts() -> Result<()> {
-        use chrono::Timelike;
-        let (db, store, root) = project()?;
-        bind(&db)?;
-        rooms::grant(&db, "c", 1, true)?;
-        rooms::notify(&db, 1)?;
-        let hour = chrono::Local::now().hour();
-        db.execute(
-            "INSERT INTO quiet VALUES('c',?,?)",
-            params![hour, (hour + 2) % 24],
-        )?;
-        rooms::notify(&db, 1)?;
-        assert_eq!(list(&db, "SELECT * FROM outbox")?.len(), 1);
-        assert!(channel::next(&db, &store, "c", 128, true, Groups::Control)?.is_none());
-        submit(&db, "a", "/oc inbox")?;
-        delivery(&db, &store, "T1 · 本轮已结束")?;
-        submit(&db, "b", "/oc new inspect")?;
-        delivery(&db, &store, "R1 已接收，待桌面确认。")?;
-        std::fs::remove_dir_all(root)?;
-        Ok(())
-    }
+#[test]
+fn upgrade_never_redirects_room_requests_or_messages_to_direct_chat() -> Result<()> {
+    let db = paired();
+    db.execute_batch(
+        "PRAGMA user_version=4;
+         CREATE TABLE rooms(channel TEXT PRIMARY KEY);
+         INSERT INTO rooms VALUES('c');
+         CREATE TABLE room_delivery(delivery TEXT PRIMARY KEY);
+         CREATE TABLE control_delivery(delivery TEXT PRIMARY KEY);
+         CREATE TABLE control_requests(request INTEGER PRIMARY KEY);
+         INSERT INTO requests(channel,prompt,at) VALUES('c','direct',1),('c','group',2);
+         INSERT INTO control_requests VALUES(2);
+         INSERT INTO outbox(id,channel,text,at) VALUES
+            ('a','c','direct',1),('b','c','query',2),('c','c','receipt',3);
+         INSERT INTO room_delivery VALUES('b');
+         INSERT INTO control_delivery VALUES('c');",
+    )?;
+    let db = initialize(initialize(db)?)?;
+    assert_eq!(
+        list(&db, "SELECT prompt FROM authorized_requests")?,
+        vec![json!({"prompt":"direct"})]
+    );
+    assert_eq!(
+        list(&db, "SELECT text FROM outbox")?,
+        vec![json!({"text":"direct"})]
+    );
+    assert!(list(&db, "PRAGMA foreign_key_check")?.is_empty());
+    Ok(())
 }
