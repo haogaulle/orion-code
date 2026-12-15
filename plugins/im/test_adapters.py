@@ -38,6 +38,39 @@ class AdapterTest(unittest.TestCase):
         self.assertEqual(adapter.send(ROUTE, "choose", [{"handle": "abc", "label": "A"}]), "73")
         self.assertEqual(calls[0][1]["reply_markup"]["inline_keyboard"][0][0]["callback_data"], "abc")
 
+    def test_group_control_requires_welcome_and_replies_to_original_group(self):
+        for features in (["groups"], ["groups", "group_control"]):
+            with self.subTest(features=features), tempfile.TemporaryDirectory() as tmp:
+                env = dict(os.environ, HOME=tmp, USERPROFILE=tmp, PYTHONUTF8="1", OC_INSTALLATION_ID=INSTANCE)
+                root = Path(tmp) / ".orion-code" / "mock" / INSTANCE
+                root.mkdir(parents=True)
+                (root / "1.in").write_text("@group /oc new inspect", encoding="utf8")
+                (root / "2.in").write_text("@group /oc inbox", encoding="utf8")
+                with subprocess.Popen([sys.executable, str(ROOT / "mock.py")], env=env, stdin=subprocess.PIPE,
+                                      stdout=subprocess.PIPE, text=True, encoding="utf8") as proc:
+                    try:
+                        def emit(kind, **body):
+                            print(json.dumps(frame(INSTANCE, kind, body)), file=proc.stdin, flush=True)
+
+                        hello = json.loads(proc.stdout.readline())
+                        self.assertIn("group_control", hello["body"]["features"])
+                        emit("host.welcome", features=features, maxTextBytes=4096)
+                        if "group_control" in features:
+                            event = json.loads(proc.stdout.readline())
+                            self.assertEqual(event["body"]["text"], "/oc new inspect")
+                            self.assertTrue(event["body"]["mentioned"])
+                            emit("event.ack", forId=event["id"], status="accepted")
+                        inbox = json.loads(proc.stdout.readline())
+                        self.assertEqual(inbox["body"]["text"], "/oc inbox")
+                        self.assertEqual(inbox["body"]["route"]["chatType"], "group")
+                        emit("event.ack", forId=inbox["id"], status="accepted")
+                        emit("message.send", route=inbox["body"]["route"], text="T1 · 执行中")
+                        self.assertEqual(json.loads(proc.stdout.readline())["type"], "delivery.ok")
+                        self.assertEqual(json.loads((root / "messages.jsonl").read_text(encoding="utf8")), "[群] T1 · 执行中")
+                    finally:
+                        proc.terminate()
+                        proc.wait(timeout=5)
+
     def test_stdio_delivery_and_ack(self):
         with tempfile.TemporaryDirectory() as tmp:
             env = dict(os.environ, HOME=tmp, USERPROFILE=tmp, PYTHONUTF8="1", OC_INSTALLATION_ID=INSTANCE)

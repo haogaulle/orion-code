@@ -30,7 +30,14 @@ def run(adapter):
     if (welcome["type"], welcome["v"], welcome["installationId"]) != ("host.welcome", 1, installation):
         return
 
+    enabled = set(welcome["body"].get("features", [])) & set(getattr(adapter, "features", []))
+
     def receive(event, body, kind='message.received'):
+        if body.get("route", {}).get("chatType") == "group":
+            if "groups" not in enabled:
+                return
+            if "group_control" not in enabled and body.get("text", "").startswith(("/oc new ", "/oc ask ")):
+                return
         # Do not move the platform cursor until OC commits the event.
         done = threading.Event()
         pending[event] = done

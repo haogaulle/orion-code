@@ -78,6 +78,7 @@ function Changes({ session, ...props }: { session: SessionMeta } & ChangeProps) 
 function peerLabel(peer?: string) {
   if (!peer) return "未绑定";
   const [r, id] = JSON.parse(peer);
+  if (r.chatType === "group") return `群 ${r.chatId} · 操作者 ${id} · 机器人 ${r.tenantId}`;
   return `租户 ${r.tenantId} · 账号 ${id} · 私聊 ${r.chatId}`;
 }
 
@@ -428,9 +429,12 @@ export function BotView() {
               .filter((r) => r.task === null)
               .map((r) => (
                 <section key={r.id} className="bot-request">
-                  <b>新任务 · {peerLabel(data.channels.find((c) => c.id === r.channel)?.peer)}</b>
+                  <b>R{r.id} · 新任务 · {peerLabel(r.room || data.channels.find((c) => c.id === r.channel)?.peer)}</b>
+                  {r.room && <small>来源实例 {r.channel}</small>}
                   <p>{r.prompt}</p>
-                  <p>确认后在上方选择的范围内启动新的只读任务，并向请求人开放目标、状态、单选回答、停止与续接请求。</p>
+                  <p>{r.room
+                    ? "确认后在所选范围启动只读任务，原群将看到编号和状态。操作者可再次申请续接。"
+                    : "确认后在上方选择的范围内启动新的只读任务，并向请求人开放目标、状态、单选回答、停止与续接请求。"}</p>
                   <div className="bot-actions">
                     <button
                       className="btn primary"
@@ -450,8 +454,9 @@ export function BotView() {
               .map((r) => (
                 <section key={r.id} className="bot-request">
                   <b>
-                    T{r.task} 续接 · {peerLabel(data.channels.find((c) => c.id === r.channel)?.peer)}
+                    R{r.id} · T{r.task} 续接 · {peerLabel(r.room || data.channels.find((c) => c.id === r.channel)?.peer)}
                   </b>
+                  {r.room && <small>来源实例 {r.channel}</small>}
                   <p>{r.prompt}</p>
                   <p>将创建新的只读会话，带入任务目标、交接记录和适用偏好。请检查请求内容和对应会话。</p>
                   <div className="bot-actions">
@@ -517,13 +522,13 @@ export function BotView() {
                 <section key={c.id}>
                   <div className="bot-row">
                     <b>{c.script || c.exe}</b>
-                    <span>{status}</span>
+                    <span>{status}{data.groupControl.includes(c.id) && " · 支持群指令"}</span>
                   </div>
                   <p>
                     实例 <code>{c.id}</code>
                   </p>
                   <p>
-                    {peerLabel(c.peer)} · {c.approved ? "已确认" : valid ? "等待配对确认" : "未授权"}
+                    私聊 · {peerLabel(c.peer)} · {c.approved ? "已确认" : valid ? "等待配对确认" : "未授权"}
                   </p>
                   {valid && c.code && (
                     <p>
@@ -539,7 +544,7 @@ export function BotView() {
                     </button>
                     {!c.approved && (
                       <button className="btn" onClick={() => act({ op: "pair", channel: c.id })}>
-                        生成配对码
+                        生成私聊配对码
                       </button>
                     )}
                     {!c.approved && c.peer && valid && (
@@ -557,7 +562,7 @@ export function BotView() {
                       解绑并移除
                     </button>
                   </div>
-                  {!!c.approved && <ChannelControls data={data} act={act} channel={c.id} />}
+                  <ChannelControls data={data} act={act} channel={c.id} />
                 </section>
               );
             })}

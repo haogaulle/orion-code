@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Orion Code IM Plugin Protocol v1",
-  "description": "One UTF-8 JSON object per line. The host binds installationId to the authenticated transport. Semantic checks and direction rules are specified in OC-Bot-RFC.md.",
+  "description": "One UTF-8 JSON object per line. The host binds installationId to the transport. See docs/main-bot.md for the supported subset and direction rules.",
   "$defs": {
     "route": {
       "type": "object",
@@ -43,7 +43,8 @@
       },
       "uniqueItems": true,
       "minItems": 0,
-      "maxItems": 32
+      "maxItems": 32,
+      "description": "group_control requires groups in both hello and welcome. It enables independent group pairing, desktop-reviewed new/ask and fixed status replies. It never grants access by itself."
     },
     "action": {
       "type": "object",
@@ -346,6 +347,22 @@
         "code"
       ],
       "additionalProperties": false
+    },
+    "diagnostic": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "enum": [
+            "host_missing_group_control",
+            "not_configured",
+            "login_expired"
+          ]
+        }
+      },
+      "required": [
+        "code"
+      ],
+      "additionalProperties": false
     }
   },
   "oneOf": [
@@ -636,6 +653,38 @@
         "body"
       ],
       "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "type": {
+          "const": "plugin.error"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "installationId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "body": {
+          "$ref": "#/$defs/diagnostic"
+        }
+      },
+      "required": [
+        "v",
+        "type",
+        "id",
+        "installationId",
+        "body"
+      ],
+      "additionalProperties": false
     }
   ],
   "examples": [
@@ -785,6 +834,91 @@
       "body": {
         "forId": "p4_invalid",
         "code": "invalid_event"
+      }
+    },
+    {
+      "v": 1,
+      "type": "plugin.hello",
+      "id": "hello",
+      "installationId": "im2",
+      "body": {
+        "pluginId": "demo.group",
+        "pluginVersion": "1.0",
+        "features": [
+          "groups",
+          "group_control"
+        ],
+        "maxTextBytes": 4096
+      }
+    },
+    {
+      "v": 1,
+      "type": "host.welcome",
+      "id": "welcome",
+      "installationId": "im2",
+      "body": {
+        "features": [
+          "groups",
+          "group_control"
+        ],
+        "maxTextBytes": 4096
+      }
+    },
+    {
+      "v": 1,
+      "type": "message.received",
+      "id": "g1",
+      "installationId": "im2",
+      "body": {
+        "route": {
+          "tenantId": "tt:123",
+          "chatType": "group",
+          "chatId": "456"
+        },
+        "senderId": "789",
+        "mentioned": true,
+        "messageId": "101",
+        "text": "/oc group 0123456789ab"
+      }
+    },
+    {
+      "v": 1,
+      "type": "message.received",
+      "id": "g2",
+      "installationId": "im2",
+      "body": {
+        "route": {
+          "tenantId": "tt:123",
+          "chatType": "group",
+          "chatId": "456"
+        },
+        "senderId": "789",
+        "mentioned": true,
+        "messageId": "102",
+        "text": "/oc new 分析项目结构"
+      }
+    },
+    {
+      "v": 1,
+      "type": "message.send",
+      "id": "d1",
+      "installationId": "im2",
+      "body": {
+        "route": {
+          "tenantId": "tt:123",
+          "chatType": "group",
+          "chatId": "456"
+        },
+        "text": "R1 已接收，待桌面确认。"
+      }
+    },
+    {
+      "v": 1,
+      "type": "plugin.error",
+      "id": "error",
+      "installationId": "im2",
+      "body": {
+        "code": "login_expired"
       }
     }
   ]

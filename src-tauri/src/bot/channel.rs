@@ -36,6 +36,7 @@ pub(super) fn connect(app: &AppHandle, id: &str) -> Result<()> {
     if workers.contains_key(id) {
         bail!("插件已在运行")
     }
+    bot.group_control.lock().remove(id);
     let mut cmd = crate::proc::tokio_command(&exe);
     cmd.env_clear();
     for key in [
@@ -90,6 +91,7 @@ pub(super) fn connect(app: &AppHandle, id: &str) -> Result<()> {
         let mut workers = bot.workers.lock();
         if workers.get(&id).is_none_or(|tx| tx.is_closed()) {
             workers.remove(&id);
+            bot.group_control.lock().remove(&id);
             bot.status.lock().insert(
                 id.clone(),
                 match result {
@@ -123,7 +125,7 @@ async fn read(reader: &mut BufReader<ChildStdout>, channel: &str) -> Result<Fram
     if buf.len() > LIMIT as usize || buf.last() != Some(&b'\n') {
         bail!("消息帧过长或不完整")
     }
-    let f: Frame = serde_json::from_slice(&buf)?;
+    let f: Frame = serde_json::from_slice(&buf).map_err(|_| "插件消息格式错误")?;
     field(&f.id, 256)?;
     if f.installation_id != channel || f.v != 1 {
         bail!("插件实例或协议版本不匹配")
@@ -173,6 +175,42 @@ pub(super) fn receipt(db: &Db, c: &str, kind: &str, body: &Value) -> Result<()> 
     Ok(())
 }
 
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) enum Groups {
+    Off,
+    Query,
+    Control,
+}
+
+fn negotiate(b: &Value) -> (bool, Groups, Vec<&'static str>) {
+    let supports = |name: &str| {
+        b["features"]
+            .as_array()
+            .is_some_and(|fs| fs.iter().any(|v| v == name))
+    };
+    let actions = supports("actions");
+    let mut features = if actions { vec!["actions"] } else { vec![] };
+    let mut groups = Groups::Off;
+    if supports("groups") {
+        features.push("groups");
+        groups = Groups::Query;
+        if supports("group_control") {
+            features.push("group_control");
+            groups = Groups::Control;
+        }
+    }
+    (actions, groups, features)
+}
+
+fn diagnostic(body: &Value) -> &'static str {
+    match body["code"].as_str() {
+        Some("host_missing_group_control") => "宿主不支持群指令，请检查版本及能力协商",
+        Some("not_configured") => "插件未配置",
+        Some("login_expired") => "插件登录失效",
+        _ => "插件报告未知错误",
+    }
+}
+
 fn dispatch(
     db: &Db,
     agents: &Agents,
@@ -180,12 +218,13 @@ fn dispatch(
     c: &str,
     f: Frame,
     actions: bool,
+    groups: Groups,
 ) -> Result<Option<Value>> {
     let status = match f.kind.as_str() {
         "message.received" => {
             audit(db, store)?;
             if let Ok(m) = serde_json::from_value(f.body) {
-                protocol::receive(db, agents, c, &f.id, m)?
+                protocol::receive(db, agents, c, &f.id, m, groups == Groups::Control)?
             } else {
                 "invalid_event"
             }
@@ -226,9 +265,9 @@ fn handle(
     c: &str,
     f: Frame,
     actions: bool,
-    groups: bool,
+    groups: Groups,
 ) -> Result<Option<Value>> {
-    if !groups && f.body["route"]["chatType"] == "group" {
+    if groups == Groups::Off && f.body["route"]["chatType"] == "group" {
         return Ok(Some(frame(
             c,
             "event.error",
@@ -247,6 +286,7 @@ fn handle(
                 c,
                 f,
                 actions,
+                groups,
             )
         })
     })?;
@@ -267,37 +307,67 @@ pub(super) fn next(
     c: &str,
     max: usize,
     actions: bool,
-    groups: bool,
+    groups: Groups,
 ) -> Result<Option<Value>> {
     db.execute(
         "UPDATE outbox SET state='unknown' WHERE channel=? AND state='sending' AND at<?",
         params![c, now_ms() - 60_000],
     )?;
+    // An expired intake receipt must not block later replies on an idle desktop.
+    db.execute(
+        "DELETE FROM requests WHERE channel=? AND at<=?",
+        params![c, now_ms() - 86_400_000],
+    )?;
     let row = db
         .query_row(
-            "SELECT o.id,o.task,o.text,CASE WHEN rd.delivery IS NULL THEN i.peer ELSE rm.peer END
+            "SELECT o.id,o.task,o.text,
+             CASE WHEN cd.delivery IS NOT NULL OR rd.delivery IS NOT NULL THEN rm.peer ELSE i.peer END,
+             cd.delivery IS NOT NULL,coalesce(cd.proactive,0)
         FROM outbox o JOIN installs i ON o.channel=i.id
-        LEFT JOIN room_delivery rd ON rd.delivery=o.id AND rd.channel=o.channel
-        LEFT JOIN rooms rm ON rm.channel=rd.channel AND rm.confirmed=1
-        WHERE i.id=?1 AND i.approved=1 AND o.state='ready' AND o.at<=?2 AND (rd.delivery IS NULL OR ?3)
+        LEFT JOIN room_delivery rd ON rd.delivery=o.id
+        LEFT JOIN control_delivery cd ON cd.delivery=o.id
+        LEFT JOIN rooms rm ON rm.channel=o.channel AND rm.confirmed=1
+        LEFT JOIN control_rooms b ON b.channel=rm.channel
+        WHERE i.id=?1 AND o.state='ready' AND o.at<=?2 AND (
+            (cd.delivery IS NULL AND rd.delivery IS NULL AND i.approved=1)
+         OR (rd.channel=i.id AND i.approved=1 AND rm.peer IS NOT NULL AND ?3 AND b.channel IS NULL)
+         OR (cd.channel=i.id AND rm.peer=b.expected AND ?4 AND cd.task IS o.task
+             AND (cd.pending IS NULL OR EXISTS(SELECT 1 FROM authorized_requests r WHERE r.id=cd.pending AND r.at>?5))
+             AND NOT EXISTS(SELECT 1 FROM outbox prev JOIN control_delivery d ON d.delivery=prev.id
+                WHERE prev.channel=i.id AND prev.state='ready' AND prev.rowid<o.rowid)))
         AND NOT EXISTS(SELECT 1 FROM outbox WHERE channel=?1 AND state='sending')
         ORDER BY o.rowid LIMIT 1",
-            params![c, now_ms(),groups],
+            params![c, now_ms(),groups!=Groups::Off,groups==Groups::Control,now_ms()-86_400_000],
             |r| {
                 Ok((
                     r.get::<_, String>(0)?,
                     r.get::<_, Option<i64>>(1)?,
                     r.get::<_, String>(2)?,
                     r.get::<_, String>(3)?,
+                    r.get::<_, bool>(4)?,
+                    r.get::<_, bool>(5)?,
                 ))
             },
         )
         .optional()?;
-    let Some((id, task, mut text, peer)) = row else {
+    let Some((id, task, mut text, peer, control, proactive)) = row else {
         return Ok(None);
     };
+    if proactive && rooms::quiet(db, c)? {
+        db.execute("DELETE FROM outbox WHERE id=?", [id])?;
+        return Ok(None);
+    }
     if let Some(t) = task {
-        let active=db.query_row("SELECT sid,roots FROM tasks JOIN grants ON task=id WHERE id=? AND channel=? AND managed=1",params![t,c],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?))).optional()?;
+        let sql = if control {
+            "SELECT sid,roots FROM tasks JOIN control_tasks ON task=id WHERE id=? AND channel=? AND managed=1"
+        } else {
+            "SELECT sid,roots FROM tasks JOIN grants ON task=id WHERE id=? AND channel=? AND managed=1"
+        };
+        let active = db
+            .query_row(sql, params![t, c], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })
+            .optional()?;
         if !active.is_some_and(|(sid, key)| valid(store, &sid, &key)) {
             db.execute("DELETE FROM outbox WHERE id=?", [id])?;
             return Ok(None);
@@ -335,6 +405,9 @@ async fn serve(app: &AppHandle, c: &str, mut stdin: ChildStdin, stdout: ChildStd
         .await
         .map_err(|_| "插件握手超时")??;
     let b = &hello.body;
+    if hello.kind == "plugin.error" {
+        return Err(diagnostic(b).into());
+    }
     if hello.kind != "plugin.hello"
         || !b["features"].is_array()
         || !b["pluginId"].is_string()
@@ -347,16 +420,7 @@ async fn serve(app: &AppHandle, c: &str, mut stdin: ChildStdin, stdout: ChildStd
         .filter(|n| (128..=1048576).contains(n))
         .ok_or("消息上限无效")?
         .min(8192) as usize;
-    let actions = b["features"]
-        .as_array()
-        .is_some_and(|fs| fs.iter().any(|v| v == "actions"));
-    let mut features = if actions { vec!["actions"] } else { vec![] };
-    let groups = b["features"]
-        .as_array()
-        .is_some_and(|fs| fs.iter().any(|v| v == "groups"));
-    if groups {
-        features.push("groups");
-    }
+    let (actions, groups, features) = negotiate(b);
     write(
         &mut stdin,
         frame(
@@ -367,6 +431,9 @@ async fn serve(app: &AppHandle, c: &str, mut stdin: ChildStdin, stdout: ChildStd
         ),
     )
     .await?;
+    if groups == Groups::Control {
+        bot.group_control.lock().insert(c.into());
+    }
     bot.status.lock().insert(c.into(), "已连接".into());
     let mut tick = tokio::time::interval(Duration::from_millis(500));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -376,7 +443,9 @@ async fn serve(app: &AppHandle, c: &str, mut stdin: ChildStdin, stdout: ChildStd
         loop {
             tokio::select! {
                 msg=&mut incoming=>{
-                    if let Some(reply)=handle(app,c,msg?,actions,groups)?{write(&mut stdin,reply).await?;}
+                    let msg=msg?;
+                    if msg.kind=="plugin.error" {return Err(diagnostic(&msg.body).into())}
+                    if let Some(reply)=handle(app,c,msg,actions,groups)?{write(&mut stdin,reply).await?;}
                     break
                 }
                 _=tick.tick()=>{
@@ -386,4 +455,26 @@ async fn serve(app: &AppHandle, c: &str, mut stdin: ChildStdin, stdout: ChildStd
             }
         }
     }
+}
+
+#[test]
+fn group_control_requires_both_features_and_diagnostics_are_bounded() {
+    assert_eq!(
+        negotiate(&json!({"features":["group_control"]})).1,
+        Groups::Off
+    );
+    assert_eq!(negotiate(&json!({"features":["groups"]})).1, Groups::Query);
+    assert_eq!(
+        negotiate(&json!({"features":["groups","actions","group_control"]})),
+        (
+            true,
+            Groups::Control,
+            vec!["actions", "groups", "group_control"]
+        )
+    );
+    assert_eq!(
+        diagnostic(&json!({"code":"login_expired","detail":"private"})),
+        "插件登录失效"
+    );
+    assert_eq!(diagnostic(&json!({"code":"private"})), "插件报告未知错误");
 }

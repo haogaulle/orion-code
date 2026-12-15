@@ -120,5 +120,54 @@ CREATE TABLE IF NOT EXISTS conversation_tasks (
  task INTEGER NOT NULL REFERENCES tasks ON DELETE CASCADE,
  PRIMARY KEY(conversation, task)
 );
-PRAGMA user_version=3;
+-- Independent group bindings never create a DM grant. Deleting a binding
+-- removes its children, including receipts that predate task assignment.
+CREATE TABLE IF NOT EXISTS control_rooms (
+ channel TEXT PRIMARY KEY REFERENCES rooms ON DELETE CASCADE,
+ expected TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS control_tasks (
+ channel TEXT NOT NULL REFERENCES control_rooms ON DELETE CASCADE,
+ task INTEGER NOT NULL REFERENCES tasks ON DELETE CASCADE,
+ starting_sid TEXT, start_expires INTEGER,
+ PRIMARY KEY(channel,task)
+);
+CREATE TABLE IF NOT EXISTS control_requests (
+ request INTEGER PRIMARY KEY REFERENCES requests ON DELETE CASCADE,
+ channel TEXT NOT NULL REFERENCES control_rooms ON DELETE CASCADE, task INTEGER,
+ FOREIGN KEY(channel,task) REFERENCES control_tasks ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS control_delivery (
+ delivery TEXT PRIMARY KEY REFERENCES outbox ON DELETE CASCADE,
+ channel TEXT NOT NULL REFERENCES control_rooms ON DELETE CASCADE, task INTEGER,
+ pending INTEGER REFERENCES requests ON DELETE CASCADE, proactive INTEGER NOT NULL DEFAULT 0,
+ FOREIGN KEY(channel,task) REFERENCES control_tasks ON DELETE CASCADE
+);
+CREATE TRIGGER IF NOT EXISTS clean_control_request BEFORE DELETE ON control_requests
+BEGIN
+ DELETE FROM requests WHERE id=OLD.request;
+END;
+CREATE TRIGGER IF NOT EXISTS clean_control_delivery BEFORE DELETE ON control_delivery
+BEGIN
+ DELETE FROM outbox WHERE id=OLD.delivery;
+END;
+-- Revocation during asynchronous session preparation must survive re-grant.
+CREATE TRIGGER IF NOT EXISTS cancel_control_start BEFORE DELETE ON control_tasks
+BEGIN
+ UPDATE tasks SET state='interrupted' WHERE id=OLD.task AND sid=OLD.starting_sid AND state='starting';
+END;
+CREATE VIEW IF NOT EXISTS visible_room_tasks AS
+ SELECT channel,task,0 AS control FROM room_tasks
+ UNION ALL SELECT channel,task,1 FROM control_tasks;
+CREATE VIEW IF NOT EXISTS authorized_requests AS
+ SELECT r.*,cr.request IS NOT NULL AS control FROM requests r
+ JOIN installs i ON i.id=r.channel
+ LEFT JOIN control_requests cr ON cr.request=r.id
+ LEFT JOIN control_rooms b ON b.channel=cr.channel
+ LEFT JOIN rooms rm ON rm.channel=b.channel
+ WHERE (cr.request IS NULL AND i.approved=1 AND (r.task IS NULL OR EXISTS
+    (SELECT 1 FROM grants WHERE channel=r.channel AND task=r.task)))
+ OR (cr.channel=r.channel AND rm.confirmed=1 AND rm.peer=b.expected AND cr.task IS r.task
+    AND (r.task IS NULL OR EXISTS (SELECT 1 FROM control_tasks WHERE channel=r.channel AND task=r.task)));
+PRAGMA user_version=4;
 COMMIT;

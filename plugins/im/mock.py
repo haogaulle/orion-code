@@ -10,7 +10,7 @@ from bridge import run
 
 class Mock:
     name = "local-example"
-    features = ["groups"]
+    features = ["groups", "group_control"]
 
     def __init__(self, root):
         self.root = root

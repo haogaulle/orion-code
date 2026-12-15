@@ -6,6 +6,7 @@ export type BotCommand =
   | { op: "chat"; message: string; agent: string; model: string; edit: boolean }
   | { op: "knowledge"; id: number; accept: boolean }
   | { op: "roomCode" | "roomRemove"; channel: string }
+  | { op: "controlCode"; channel: string; tenant: string; chat: string; sender: string }
   | { op: "roomConfirm"; channel: string; peer: string }
   | { op: "roomGrant"; channel: string; task: number; enabled: boolean }
   | { op: "quiet"; channel: string; start: number; end: number }
@@ -46,7 +47,7 @@ export interface Board {
     at: number;
     fingerprint: string;
   }[];
-  rooms: { channel: string; peer?: string; confirmed: number; code?: string; expires?: number }[];
+  rooms: { channel: string; expected?: string; peer?: string; confirmed: number; code?: string; expires?: number }[];
   roomTasks: { channel: string; task: number }[];
   quiet: { channel: string; start: number; end: number }[];
   auto: { channel: string }[];
@@ -75,12 +76,14 @@ export interface Board {
     expires?: number;
     uncertain: number;
   }[];
+  groupControl: string[];
   status: Record<string, string>;
   grants: { channel: string; task: number }[];
   requests: {
     id: number;
     task: number | null;
     channel: string;
+    room?: string;
     prompt: string;
     at: number;
   }[];

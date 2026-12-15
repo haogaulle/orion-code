@@ -697,17 +697,16 @@ async fn dispatch(app: AppHandle, session_id: String, text: String, attachments:
         let t = targets.clone();
         tauri::async_runtime::spawn_blocking(move || snapshot(&t)).await.unwrap_or_default()
     };
-    if expected.is_some_and(|initial| !crate::bot::can_start(&app, initial)) {
-        let m = update_meta(&store, &session_id, |m| m.status = "error".into())?;
-        emit_meta(&app, &m);
-        bail!("Nova 会话范围变化，已取消启动");
-    }
     let mut cmd = build_command(&meta, &bin, &extras);
     cmd.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).kill_on_drop(true);
     // Own process group, so stopping can kill what the CLI started too.
     #[cfg(unix)]
     cmd.process_group(0);
-    let child = match cmd.spawn() {
+    let result = match expected {
+        Some(initial) => crate::bot::start_checked(&app, initial, || cmd.spawn()),
+        None => cmd.spawn().map_err(crate::error::AppError::from),
+    };
+    let child = match result {
         Ok(c) => c,
         Err(e) => {
             emit_item(&app, &store, &session_id, &Item::notice("error", format!("启动 {} 失败: {e}", meta.agent)));

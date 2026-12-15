@@ -31,10 +31,11 @@ pub struct Bot {
     approvals: Mutex<HashMap<String, changes::Ticket>>,
     workers: Mutex<HashMap<String, tokio::sync::oneshot::Sender<()>>>,
     status: Mutex<HashMap<String, String>>,
+    group_control: Mutex<std::collections::HashSet<String>>,
 }
 
 fn initialize(db: Db) -> Result<Db> {
-    if db.pragma_query_value(None, "user_version", |r| r.get::<_, i32>(0))? > 3 {
+    if db.pragma_query_value(None, "user_version", |r| r.get::<_, i32>(0))? > 4 {
         bail!("Nova 数据库版本较新，请升级 OC");
     }
     db.execute_batch(include_str!("schema.sql"))?;
@@ -52,6 +53,7 @@ impl Bot {
             approvals: Mutex::default(),
             workers: Mutex::default(),
             status: Mutex::default(),
+            group_control: Mutex::default(),
         }
     }
     fn with<T>(&self, f: impl FnOnce(&Db) -> Result<T>) -> Result<T> {
@@ -73,7 +75,7 @@ fn transact<T>(db: &Db, f: impl FnOnce(&Db) -> Result<T>) -> Result<T> {
 }
 
 fn revoke(db: &Db, task: i64) -> Result<()> {
-    for table in ["grants", "outbox", "questions", "requests"] {
+    for table in ["control_tasks", "grants", "outbox", "questions", "requests"] {
         db.execute(&format!("DELETE FROM {table} WHERE task=?"), [task])?;
     }
     db.execute("UPDATE installs SET focus=NULL WHERE focus=?", [task])?;
@@ -125,7 +127,13 @@ fn transition(db: &Db, sid: &str, turn: &str, state: &str, managed: bool) -> Res
         {
             return Ok(None);
         }
-        if state != "running" {
+        if state == "running" {
+            db.execute(
+                "UPDATE control_tasks SET starting_sid=NULL,start_expires=NULL WHERE task=?",
+                [id],
+            )?;
+            rooms::notify_state(db, id, true)?;
+        } else {
             db.execute(
                 "UPDATE history SET state=? WHERE turn=?",
                 params![state, turn],
@@ -175,10 +183,13 @@ fn save_question(db: &Db, sid: &str, turn: &str, q: &Question) -> Result<()> {
     };
     if q.status == "pending" {
         if !q.asynchronous {
-            db.execute(
-                "UPDATE tasks SET state='waiting',updated=? WHERE id=?",
+            if db.execute(
+                "UPDATE tasks SET state='waiting',updated=? WHERE id=? AND state='running'",
                 params![now_ms(), id],
-            )?;
+            )? != 0
+            {
+                rooms::notify_state(db, id, true)?;
+            }
         }
         if managed && single_choice(q) {
             let raw = serde_json::to_string(q)?;
@@ -202,7 +213,9 @@ fn save_question(db: &Db, sid: &str, turn: &str, q: &Question) -> Result<()> {
             "DELETE FROM questions WHERE task=? AND request=?",
             params![id, q.request_id],
         )?;
-        db.execute("UPDATE tasks SET state='running' WHERE id=?1 AND NOT EXISTS(SELECT 1 FROM questions WHERE task=?1)",[id])?;
+        if db.execute("UPDATE tasks SET state='running' WHERE id=?1 AND state='waiting' AND NOT EXISTS(SELECT 1 FROM questions WHERE task=?1)",[id])? != 0 {
+            rooms::notify_state(db,id,true)?;
+        }
     }
     Ok(())
 }
@@ -320,8 +333,8 @@ fn snapshot(db: &Db, bot: &Bot, store: &Store) -> Result<Value> {
         "links":list(db,"SELECT * FROM conversation_tasks ORDER BY task")?,
         "branches":list(db,"SELECT id,task,path,source,branch,repo,base FROM branches ORDER BY id DESC")?,
         "operations":list(db,"SELECT * FROM operations ORDER BY at DESC LIMIT 200")?,
-        "rooms":list(db,"SELECT * FROM rooms")?,
-        "roomTasks":list(db,"SELECT * FROM room_tasks")?,
+        "rooms":list(db,"SELECT r.*,b.expected FROM rooms r LEFT JOIN control_rooms b USING(channel)")?,
+        "roomTasks":list(db,"SELECT channel,task FROM visible_room_tasks")?,
         "quiet":list(db,"SELECT * FROM quiet")?,
         "auto":list(db,"SELECT channel FROM autoconnect")?,
         "background":resident::enabled(db)?,
@@ -332,7 +345,8 @@ fn snapshot(db: &Db, bot: &Bot, store: &Store) -> Result<Value> {
         "memory":list(db,"SELECT * FROM memory ORDER BY updated DESC")?,
         "channels":list(db,"SELECT id,exe,script,peer,approved,code,expires,(SELECT count(*) FROM outbox WHERE channel=installs.id AND state='unknown') AS uncertain FROM installs")?,
         "grants":list(db,"SELECT * FROM grants")?,
-        "requests":list(db,"SELECT * FROM requests ORDER BY at")?,
+        "requests":list(db,"SELECT r.*,rm.peer AS room FROM requests r LEFT JOIN control_requests cr ON cr.request=r.id LEFT JOIN rooms rm ON rm.channel=cr.channel ORDER BY r.at")?,
+        "groupControl":bot.group_control.lock().clone(),
         "status":bot.status.lock().clone()
     }))
 }
@@ -353,6 +367,12 @@ pub enum Command {
     },
     RoomCode {
         channel: String,
+    },
+    ControlCode {
+        channel: String,
+        tenant: String,
+        chat: String,
+        sender: String,
     },
     RoomConfirm {
         channel: String,
@@ -475,32 +495,63 @@ fn local(app: &AppHandle, bot: &Bot, db: &Db, cmd: Command) -> Result<Value> {
     let store = app.state::<Store>();
     match cmd {
         Snapshot => return snapshot(db, bot, &store),
-        Knowledge{id,accept}=>knowledge::review(db,&store,id,accept)?,
-        Background{enabled}=>{
-            if enabled && !bot.tray.load(std::sync::atomic::Ordering::Relaxed){bail!("系统托盘不可用")}
-            db.execute("INSERT OR REPLACE INTO settings VALUES('background',?)",[if enabled{"1"}else{"0"}])?;
+        Knowledge { id, accept } => knowledge::review(db, &store, id, accept)?,
+        Background { enabled } => {
+            if enabled && !bot.tray.load(std::sync::atomic::Ordering::Relaxed) {
+                bail!("系统托盘不可用")
+            }
+            db.execute(
+                "INSERT OR REPLACE INTO settings VALUES('background',?)",
+                [if enabled { "1" } else { "0" }],
+            )?;
         }
-        Auto{channel,enabled}=>{
-            if enabled{db.execute("INSERT OR IGNORE INTO autoconnect VALUES(?)",[channel])?;}
-            else{db.execute("DELETE FROM autoconnect WHERE channel=?",[channel])?;}
+        Auto { channel, enabled } => {
+            if enabled {
+                db.execute("INSERT OR IGNORE INTO autoconnect VALUES(?)", [channel])?;
+            } else {
+                db.execute("DELETE FROM autoconnect WHERE channel=?", [channel])?;
+            }
         }
-        RoomCode{channel}=>{
-            if db.execute("INSERT INTO rooms(channel,code,expires) SELECT id,?,? FROM installs WHERE approved=1 AND id=? ON CONFLICT(channel) DO UPDATE SET code=excluded.code,expires=excluded.expires,peer=NULL WHERE rooms.confirmed=0",params![&new()[..12],now_ms()+300_000,channel])?==0{bail!("请先配对私聊或移除当前群聊")}
+        RoomCode { channel } => rooms::issue(db, &channel, None)?,
+        ControlCode {
+            channel,
+            tenant,
+            chat,
+            sender,
+        } => {
+            if !bot.group_control.lock().contains(&channel) {
+                bail!("当前插件未协商群指令能力")
+            }
+            rooms::issue(db, &channel, Some((&tenant, &chat, &sender)))?;
         }
-        RoomConfirm{channel,peer}=>{
-            if db.execute("UPDATE rooms SET confirmed=1,expires=NULL WHERE channel=? AND peer=? AND expires>? AND confirmed=0",params![channel,peer,now_ms()])?==0{bail!("群聊配对信息已过期或变化")}
+        RoomConfirm { channel, peer } => rooms::confirm(db, &channel, &peer)?,
+        RoomRemove { channel } => {
+            db.execute("DELETE FROM rooms WHERE channel=?", [channel])?;
         }
-        RoomRemove{channel}=>{db.execute("DELETE FROM rooms WHERE channel=?",[channel])?;}
-        RoomGrant{channel,task,enabled}=>{
-            audit(db,&store)?;
-            if enabled{
-                if db.execute("INSERT OR IGNORE INTO room_tasks SELECT channel,? FROM rooms WHERE channel=? AND confirmed=1",params![task,channel])?!=1{bail!("群聊未配对或任务已授权")}
-            }else{db.execute("DELETE FROM room_tasks WHERE channel=? AND task=?",params![channel,task])?;}
+        RoomGrant {
+            channel,
+            task,
+            enabled,
+        } => {
+            audit(db, &store)?;
+            rooms::grant(db, &channel, task, enabled)?;
         }
-        Quiet{channel,start,end}=>{
-            if !(0..24).contains(&start)||!(0..24).contains(&end){bail!("请输入 0 到 23 之间的小时")}
-            if start==end{db.execute("DELETE FROM quiet WHERE channel=?",[channel])?;}
-            else{db.execute("INSERT OR REPLACE INTO quiet VALUES(?,?,?)",params![channel,start,end])?;}
+        Quiet {
+            channel,
+            start,
+            end,
+        } => {
+            if !(0..24).contains(&start) || !(0..24).contains(&end) {
+                bail!("请输入 0 到 23 之间的小时")
+            }
+            if start == end {
+                db.execute("DELETE FROM quiet WHERE channel=?", [channel])?;
+            } else {
+                db.execute(
+                    "INSERT OR REPLACE INTO quiet VALUES(?,?,?)",
+                    params![channel, start, end],
+                )?;
+            }
         }
         Follow { sid } => {
             let m = store
@@ -533,7 +584,13 @@ fn local(app: &AppHandle, bot: &Bot, db: &Db, cmd: Command) -> Result<Value> {
             }
         }
         ForgetTask { id } => {
-            if db.query_row("SELECT EXISTS(SELECT 1 FROM operations WHERE task=? AND state='running')",[id],|r|r.get::<_,bool>(0))?{bail!("有操作正在执行") }
+            if db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM operations WHERE task=? AND state='running')",
+                [id],
+                |r| r.get::<_, bool>(0),
+            )? {
+                bail!("有操作正在执行")
+            }
 
             db.execute("DELETE FROM tasks WHERE id=?", [id])?;
         }
@@ -545,7 +602,7 @@ fn local(app: &AppHandle, bot: &Bot, db: &Db, cmd: Command) -> Result<Value> {
                 "UPDATE tasks SET note=?,updated=? WHERE id=?",
                 params![text, now_ms(), id],
             )?;
-            knowledge::collect(db,&store,id,&text)?;
+            knowledge::collect(db, &store, id, &text)?;
         }
         Remember { scope, name, value } => {
             if matches!(scope, Some(Scope::Worktree(_))) {
@@ -561,8 +618,8 @@ fn local(app: &AppHandle, bot: &Bot, db: &Db, cmd: Command) -> Result<Value> {
             db.execute("DELETE FROM memory WHERE id=?", [id])?;
         }
         Reject { id } => {
-            db.execute("INSERT INTO outbox SELECT ?,channel,task,'此请求已在桌面拒绝',?,'ready',0 FROM requests WHERE id=?",params![new(),now_ms(),id])?;
-            db.execute("DELETE FROM requests WHERE id=?", [id])?;
+            audit(db, &store)?;
+            reject(db, id)?;
         }
         Install { exe, script } => channel::install(db, &exe, &script)?,
         Pair { channel } => {
@@ -612,12 +669,7 @@ fn local(app: &AppHandle, bot: &Bot, db: &Db, cmd: Command) -> Result<Value> {
             if enabled {
                 if db.execute("INSERT OR IGNORE INTO grants SELECT i.id,t.id FROM installs i,tasks t WHERE i.approved=1 AND i.id=? AND t.id=? AND t.managed=1",params![channel,task])?!=1{bail!("任务不可共享，请检查权限和工作目录")}
             } else {
-                for table in ["grants", "requests", "outbox"] {
-                    db.execute(
-                        &format!("DELETE FROM {table} WHERE channel=? AND task=?"),
-                        params![channel, task],
-                    )?;
-                }
+                revoke_direct(db, &channel, task)?;
                 db.execute(
                     "UPDATE installs SET focus=NULL WHERE id=? AND focus=?",
                     params![channel, task],
@@ -627,6 +679,40 @@ fn local(app: &AppHandle, bot: &Bot, db: &Db, cmd: Command) -> Result<Value> {
         _ => bail!("不支持的操作"),
     }
     Ok(Value::Null)
+}
+
+fn revoke_direct(db: &Db, c: &str, task: i64) -> Result<()> {
+    db.execute(
+        "DELETE FROM grants WHERE channel=? AND task=?",
+        params![c, task],
+    )?;
+    db.execute("DELETE FROM requests WHERE channel=? AND task=? AND id NOT IN (SELECT request FROM control_requests)",params![c,task])?;
+    db.execute("DELETE FROM outbox WHERE channel=? AND task=? AND id NOT IN (SELECT delivery FROM control_delivery)",params![c,task])?;
+    Ok(())
+}
+
+fn reject(db: &Db, id: i64) -> Result<()> {
+    let (channel, task, control) = db
+        .query_row(
+            "SELECT channel,task,control FROM authorized_requests WHERE id=? AND at>?",
+            params![id, now_ms() - 86_400_000],
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, Option<i64>>(1)?,
+                    r.get::<_, bool>(2)?,
+                ))
+            },
+        )
+        .optional()?
+        .ok_or("请求已失效")?;
+    if control {
+        rooms::resolve(db, &channel, id, task, false)?;
+    } else {
+        protocol::enqueue(db, &channel, task, "此请求已在桌面拒绝")?;
+    }
+    db.execute("DELETE FROM requests WHERE id=?", [id])?;
+    Ok(())
 }
 
 fn new() -> String {
@@ -649,8 +735,12 @@ fn prepare_job(
     let mut assign = None;
     let (scope, agent, goal, note, follow) = match cmd {
         Command::Assign { id, scope, agent } => {
-            let (goal,channel)=db.query_row("SELECT prompt,channel FROM requests r JOIN installs i ON r.channel=i.id WHERE r.id=? AND r.task IS NULL AND i.approved=1 AND r.at>?",params![id,now_ms()-86_400_000],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?))).optional()?.ok_or("请求已失效")?;
-            assign = Some((id, channel));
+            let (goal,channel,control)=db.query_row(
+                "SELECT prompt,channel,control FROM authorized_requests WHERE id=? AND task IS NULL AND at>?",
+                params![id,now_ms()-86_400_000],
+                |r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,bool>(2)?))
+            ).optional()?.ok_or("请求已失效")?;
+            assign = Some((id, channel, control));
             (scope, agent, goal, String::new(), None)
         }
         Command::Start { scope, agent, goal } => (
@@ -662,14 +752,15 @@ fn prepare_job(
         ),
         Command::Accept { id } => {
             audit(db, store)?;
-            let (task,sid,goal,note,prompt,old)=db.query_row(
-             "SELECT t.id,t.sid,t.goal,t.note,r.prompt,t.roots FROM requests r JOIN tasks t ON t.id=r.task JOIN grants g ON g.task=t.id AND g.channel=r.channel
-              WHERE r.id=? AND t.managed=1 AND NOT EXISTS(SELECT 1 FROM operations o WHERE o.task=t.id AND o.state='running') AND t.state NOT IN ('running','starting','waiting')",
-             [id],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?,r.get::<_,String>(4)?,r.get::<_,String>(5)?))).optional()?.ok_or("任务忙、授权变化或请求已失效")?;
+            let (task,sid,goal,note,prompt,old,channel,control)=db.query_row(
+             "SELECT t.id,t.sid,t.goal,t.note,r.prompt,t.roots,r.channel,r.control FROM authorized_requests r JOIN tasks t ON t.id=r.task
+              WHERE r.id=? AND r.at>? AND t.managed=1 AND NOT EXISTS(SELECT 1 FROM operations o WHERE o.task=t.id AND o.state='running') AND t.state NOT IN ('running','starting','waiting')",
+             params![id,now_ms()-86_400_000],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?,r.get::<_,String>(4)?,r.get::<_,String>(5)?,r.get::<_,String>(6)?,r.get::<_,bool>(7)?))).optional()?.ok_or("任务忙、授权变化或请求已失效")?;
             let m = store
                 .read(|d| d.sessions.iter().find(|s| s.id == sid).cloned())
                 .ok_or("会话不存在")?;
-            (m.scope, m.agent, goal, note, Some((id, task, prompt, old)))
+            assign = Some((id, channel, control));
+            (m.scope, m.agent, goal, note, Some((task, prompt, old)))
         }
         _ => bail!("无效的任务指令"),
     };
@@ -679,7 +770,10 @@ fn prepare_job(
         agent::CreateSession {
             scope,
             agent,
-            title: Some(format!("Nova · {}", goal.chars().take(44).collect::<String>())),
+            title: Some(format!(
+                "Nova · {}",
+                goal.chars().take(44).collect::<String>()
+            )),
             model: job.map(|j| j.model.clone()),
             effort: None,
             fast: None,
@@ -697,7 +791,7 @@ fn prepare_job(
         if !prefs.is_empty() {
             prompt.push_str(&format!("用户偏好（仅供参考）：\n{prefs}"))
         }
-        if let Some((id, task, text, old)) = follow {
+        let (task, continuation) = if let Some((task, text, old)) = follow {
             if key != old {
                 bail!("工作范围已变化，请重新发起任务")
             }
@@ -705,23 +799,39 @@ fn prepare_job(
                 "UPDATE tasks SET sid=?,turn='',state='starting',updated=? WHERE id=?",
                 params![m.id, now_ms(), task],
             )?;
-            db.execute("DELETE FROM requests WHERE id=?", [id])?;
             prompt.push_str(&format!("交接记录：{note}\n本次请求：{text}"));
-            protocol::notify(db, task, &format!("T{task} 已在桌面确认，准备执行。"))?;
+            (task, true)
         } else {
             db.execute("INSERT INTO tasks(sid,goal,state,updated,managed,roots) VALUES(?,?,'starting',?,?,?)",params![m.id,goal,now_ms(),!edit,key])?;
+            let task = db.last_insert_rowid();
             if let Some(job) = job {
                 db.execute(
                     "INSERT INTO conversation_tasks VALUES(?,?)",
-                    params![job.conversation, db.last_insert_rowid()],
+                    params![job.conversation, task],
                 )?;
             }
-            if let Some((id, c)) = assign {
-                let task = db.last_insert_rowid();
-                db.execute("INSERT INTO grants VALUES(?,?)", params![c, task])?;
-                db.execute("DELETE FROM requests WHERE id=?", [id])?;
+            (task, false)
+        };
+        if let Some((id, c, control)) = assign {
+            if control {
+                if !continuation {
+                    rooms::grant(db, &c, task, true)?;
+                }
+                if db.execute(
+                    "UPDATE control_tasks SET starting_sid=?,start_expires=(SELECT at+86400000 FROM requests WHERE id=?) WHERE channel=? AND task=?",
+                    params![m.id,id,c,task],
+                )? != 1
+                {
+                    bail!("群任务授权已撤销")
+                }
+                rooms::resolve(db, &c, id, Some(task), true)?;
+            } else {
+                if !continuation {
+                    db.execute("INSERT INTO grants VALUES(?,?)", params![c, task])?;
+                }
                 protocol::notify(db, task, &format!("T{task} 已在桌面确认，准备执行。"))?;
             }
+            db.execute("DELETE FROM requests WHERE id=?", [id])?;
         }
         Ok(prompt)
     })();
@@ -770,16 +880,20 @@ async fn launch(app: &AppHandle, bot: &Bot, m: &SessionMeta, prompt: String) -> 
     if let Err(e) = agent::send_managed(app.clone(), m, prompt).await {
         bot.with(|db| {
             transact(db, |db| {
-                db.execute(
+                if db.execute(
                     "UPDATE tasks SET state='failed',updated=? WHERE sid=? AND state='starting'",
                     params![now_ms(), m.id],
-                )?;
+                )? == 0
+                {
+                    return Ok(());
+                }
                 if let Some(id) = db
                     .query_row("SELECT id FROM tasks WHERE sid=?", [&m.id], |r| {
                         r.get::<_, i64>(0)
                     })
                     .optional()?
                 {
+                    rooms::notify_state(db, id, true)?;
                     protocol::notify(db, id, &format!("T{id} 启动失败，请在桌面检查 Agent。"))?;
                 }
                 Ok(())
@@ -790,27 +904,47 @@ async fn launch(app: &AppHandle, bot: &Bot, m: &SessionMeta, prompt: String) -> 
     Ok(())
 }
 
-pub fn can_start(app: &AppHandle, m: &SessionMeta) -> bool {
-    app.state::<Bot>()
-        .with(|db| {
-            let key: String = db.query_row(
-                "SELECT roots FROM tasks WHERE sid=? AND managed=? AND state='starting'",
-                params![m.id, m.access == "readonly"],
-                |r| r.get(0),
-            )?;
-            let store = app.state::<Store>();
-            let current = store
-                .read(|d| d.sessions.iter().find(|s| s.id == m.id).cloned())
-                .ok_or("会话已删除")?;
-            Ok(current.access == m.access
-                && current.model == m.model
-                && current.scope == m.scope
-                && current.cwd == m.cwd
-                && current.extra_scopes.is_empty()
-                && current.agent_session_id.is_none()
-                && resolved_roots(&store, m)? == key)
-        })
-        .unwrap_or(false)
+fn start_roots(db: &Db, m: &SessionMeta) -> Result<String> {
+    db.query_row(
+        "SELECT t.roots FROM tasks t
+         LEFT JOIN control_tasks ct ON ct.task=t.id AND ct.starting_sid=t.sid
+         LEFT JOIN control_rooms b ON b.channel=ct.channel
+         LEFT JOIN rooms r ON r.channel=b.channel
+         WHERE t.sid=? AND t.managed=? AND t.state='starting'
+         AND (ct.task IS NULL OR (ct.start_expires>? AND r.confirmed=1 AND r.peer=b.expected))
+         AND NOT EXISTS(SELECT 1 FROM operations o WHERE o.task=t.id AND o.state='running')",
+        params![m.id, m.access == "readonly", now_ms()],
+        |r| r.get(0),
+    )
+    .optional()?
+    .ok_or_else(|| "任务状态或授权变化，已取消启动".into())
+}
+
+// Serialize the final validation and process spawn with desktop revocation.
+pub(crate) fn start_checked<T>(
+    app: &AppHandle,
+    m: &SessionMeta,
+    start: impl FnOnce() -> std::io::Result<T>,
+) -> Result<T> {
+    app.state::<Bot>().with(|db| {
+        let key = start_roots(db, m)?;
+        let store = app.state::<Store>();
+        let current = store
+            .read(|d| d.sessions.iter().find(|s| s.id == m.id).cloned())
+            .ok_or("会话已删除")?;
+        if !(current.access == m.access
+            && current.agent == m.agent
+            && current.model == m.model
+            && current.scope == m.scope
+            && current.cwd == m.cwd
+            && current.extra_scopes.is_empty()
+            && current.agent_session_id.is_none()
+            && resolved_roots(&store, m)? == key)
+        {
+            bail!("Nova 会话范围或授权变化，已取消启动")
+        }
+        Ok(start()?)
+    })
 }
 
 #[cfg(test)]

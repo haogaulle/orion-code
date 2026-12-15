@@ -116,7 +116,12 @@ fn route(db: &Db, agents: &Agents, c: &str, text: &str) -> Result<()> {
         return summary(db, c, None);
     }
     if op == "workspace" {
-        return enqueue(db, c, None, "Nova 无权创建或删除工作区，请在 OC 侧栏手动操作。");
+        return enqueue(
+            db,
+            c,
+            None,
+            "Nova 无权创建或删除工作区，请在 OC 侧栏手动操作。",
+        );
     }
     if op == "new" {
         let prompt = command
@@ -253,9 +258,10 @@ pub(super) fn receive(
     c: &str,
     event: &str,
     m: Message,
+    control: bool,
 ) -> Result<&'static str> {
     if m.route.chat_type == "group" {
-        return rooms::receive(db, c, event, m);
+        return rooms::receive(db, c, event, m, control);
     }
     if m.route.chat_type != "direct"
         || [
