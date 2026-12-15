@@ -32,8 +32,8 @@ export interface WorkspaceItem {
   createdBranch: boolean;
   /** The worktree was created for this workspace (so it may be deleted with it). */
   createdWorktree?: boolean;
-  /** Working directory relative to `path` (inherited from the worktree; null/undefined means root). */
-  workDir?: string | null;
+  /** Working directories relative to `path` (inherited from the worktree; empty means root). */
+  workDirs?: string[];
 }
 
 export interface Workspace {
@@ -260,9 +260,11 @@ export interface WorktreeEntry extends WorktreeInfo {
   /** Workspaces this worktree is a member of. */
   workspaces: { id: string; name: string }[];
   repoId?: string | null;
-  /** Custom working directory relative to this worktree root (null/undefined = root). */
-  workDir?: string | null;
-  /** Whether the effective working directory currently exists on disk. */
+  /** Custom working directories relative to this worktree root (empty = root). First entry is primary (AI cwd). */
+  workDirs: string[];
+  /** Configured working directories that currently do not exist on disk. */
+  missingWorkDirs: string[];
+  /** Whether every configured working directory currently exists on disk. */
   workDirExists: boolean;
 }
 
@@ -274,7 +276,7 @@ export type WorktreeAction =
   | { op: "prune" }
   | { op: "repair" }
   | { op: "addToWorkspace"; path: string; workspaceId: string }
-  | { op: "setWorkDir"; path: string; workDir?: string | null };
+  | { op: "setWorkDirs"; path: string; workDirs: string[] };
 
 export interface RepoOverview {
   path: string;
@@ -487,8 +489,8 @@ export interface ItemSpec {
   existing?: string | null;
   /** Where to create the new worktree; empty picks `<repo>.worktrees/<branch>` next to the repository. */
   path?: string | null;
-  /** Optional working directory relative to the new worktree root. */
-  workDir?: string | null;
+  /** Optional working directories relative to the new worktree root. */
+  workDirs?: string[];
 }
 
 export type TermEvent = { type: "data"; data: string } | { type: "exit"; code: number | null };

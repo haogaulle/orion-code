@@ -3,6 +3,7 @@ import type { Scope } from "./types";
 
 export type BotCommand =
   | { op: "snapshot" }
+  | { op: "chat"; message: string; agent: string; model: string; edit: boolean }
   | { op: "knowledge"; id: number; accept: boolean }
   | { op: "roomCode" | "roomRemove"; channel: string }
   | { op: "roomConfirm"; channel: string; peer: string }
@@ -32,6 +33,8 @@ export interface Task {
   managed: number;
 }
 export interface Board {
+  chat: { id: number; message: string; reply: string | null; at: number }[];
+  links: { conversation: number; task: number }[];
   branches: { id: number; task: number; path: string; source: string; branch: string; repo: string; base: string }[];
   operations: {
     id: string;
@@ -75,7 +78,6 @@ export interface Board {
   status: Record<string, string>;
   grants: { channel: string; task: number }[];
   requests: {
-    workspace?: "pending" | "running" | "review";
     id: number;
     task: number | null;
     channel: string;

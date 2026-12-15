@@ -3,11 +3,11 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { api } from "../lib/api";
 import { linkedWorktrees, useStore } from "../lib/store";
 import type { ItemSpec, Repo, Workspace } from "../lib/types";
-import { baseName, effectiveWorkDir, errMsg, normPath, relTo, samePath } from "../lib/util";
+import { baseName, errMsg, formatWorkDirsSummary, normPath, samePath } from "../lib/util";
 import { BranchPicker } from "./BranchPicker";
 import { Icon } from "./Icon";
 import { Modal } from "./Modal";
-import { parentDir, slugify } from "./WorktreeDialogs";
+import { commitWorkDirDraft, parentDir, slugify, WorkDirsEditor } from "./WorktreeDialogs";
 
 /** Where a new worktree goes when no folder is given (the backend makes it unique if taken). */
 const defaultWorktreePath = (repo: Repo, branch: string) => `${parentDir(repo.path)}/${baseName(repo.path)}.worktrees/${slugify(branch)}`;
@@ -17,7 +17,7 @@ const defaultWorktreePath = (repo: Repo, branch: string) => `${parentDir(repo.pa
  * to its members: a new worktree is created wherever chosen, and existing worktrees or the
  * repository folder itself are used where they are.
  */
-export function CreateWorkspaceDialog({ onClose, preselect, workspace, request }: { request?: { id: number; prompt: string }; onClose: () => void; preselect?: string[]; workspace?: Workspace }) {
+export function CreateWorkspaceDialog({ onClose, preselect, workspace }: { onClose: () => void; preselect?: string[]; workspace?: Workspace }) {
   const repos = useStore((s) => s.repos);
   const refresh = useStore((s) => s.refresh);
   const select = useStore((s) => s.select);
@@ -27,21 +27,25 @@ export function CreateWorkspaceDialog({ onClose, preselect, workspace, request }
   const bumpGit = useStore((s) => s.bumpGit);
   const members = workspace?.items ?? [];
   /** Working trees of a repo that can be used in place: the repository folder, then its linked worktrees. */
-  const usable = (r: Repo): { path: string; label: string; workDir?: string | null }[] =>
+  const usable = (r: Repo): { path: string; label: string; workDirs: string[] }[] =>
     [
-      { path: r.path, label: `仓库目录 — ${r.path}`, workDir: null },
+      { path: r.path, label: `仓库目录 — ${r.path}`, workDirs: [] },
       ...linkedWorktrees(r, worktrees[r.id])
         .filter((w) => w.exists && !w.prunable)
-        .map((w) => ({
-          path: w.path,
-          label: `${w.branch ?? `@${w.shortHead ?? ""}`}${w.workDir ? ` [${w.workDir}]` : ""} — ${w.path}`,
-          workDir: w.workDir,
-        })),
+        .map((w) => {
+          const summary = formatWorkDirsSummary(w.workDirs);
+          return {
+            path: w.path,
+            label: `${w.branch ?? `@${w.shortHead ?? ""}`}${summary ? ` [${summary}]` : ""} — ${w.path}`,
+            workDirs: w.workDirs ?? [],
+          };
+        }),
     ].filter((o) => !members.some((m) => samePath(m.path, o.path)));
-  const [name, setName] = useState(workspace?.name ?? request?.prompt ?? "");
+  const [name, setName] = useState(workspace?.name ?? "");
   const [specs, setSpecs] = useState<Record<string, ItemSpec>>(() =>
-    Object.fromEntries((preselect ?? []).map((id) => [id, { repoId: id, branch: "ws/workspace", createBranch: true, base: null }])),
+    Object.fromEntries((preselect ?? []).map((id) => [id, { repoId: id, branch: "ws/workspace", createBranch: true, base: null, workDirs: [] }])),
   );
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [filter, setFilter] = useState("");
@@ -52,7 +56,7 @@ export function CreateWorkspaceDialog({ onClose, preselect, workspace, request }
   const toggle = (id: string) => {
     const next = { ...specs };
     if (next[id]) delete next[id];
-    else next[id] = { repoId: id, branch: defaultBranch, createBranch: true, base: null };
+    else next[id] = { repoId: id, branch: defaultBranch, createBranch: true, base: null, workDirs: [] };
     setSpecs(next);
   };
 
@@ -68,15 +72,29 @@ export function CreateWorkspaceDialog({ onClose, preselect, workspace, request }
   const list = repos.filter((r) => r.name.toLowerCase().includes(filter.toLowerCase()));
 
   const submit = async () => {
+    const prepared: ItemSpec[] = [];
+    for (const s of chosen) {
+      if (s.existing) {
+        prepared.push(s);
+        continue;
+      }
+      const r = repos.find((x) => x.id === s.repoId);
+      const res = commitWorkDirDraft(r?.path ?? "", s.workDirs ?? [], drafts[s.repoId] ?? "");
+      if (!res.ok) {
+        setError(`${r ? `${r.name}：` : ""}${res.error}`);
+        return;
+      }
+      prepared.push({ ...s, workDirs: res.dirs });
+    }
     setBusy(true);
     setError("");
     try {
       if (workspace) {
-        for (const s of chosen) await api.workspaceAddItem(workspace.id, s);
+        for (const s of prepared) await api.workspaceAddItem(workspace.id, s);
         await refresh();
-        toast(`已添加 ${chosen.length} 个成员`, "success");
+        toast(`已添加 ${prepared.length} 个成员`, "success");
       } else {
-        const ws = await api.workspaceCreate({ name, items: chosen }, request?.id);
+        const ws = await api.workspaceCreate({ name, items: prepared });
         await refresh();
         select({ kind: "workspace", id: ws.id });
         toast(`工作区「${ws.name}」已创建`, "success");
@@ -153,8 +171,8 @@ export function CreateWorkspaceDialog({ onClose, preselect, workspace, request }
                             {own.map((w) => <option key={w.path} value={w.path}>{w.label}</option>)}
                           </select>
                           <div className="muted small">
-                            {pickedExisting?.workDir
-                              ? `将自动继承工作目录：${pickedExisting.workDir}。原地使用，不移动，分支与已有会话保持不变。`
+                            {pickedExisting?.workDirs.length
+                              ? `将自动继承工作目录：${pickedExisting.workDirs.join("、")}。原地使用，不移动，分支与已有会话保持不变。`
                               : "原地使用，不移动；分支、未提交的改动和它自己的 AI 会话都保持不变，也可以同时属于其他工作区。"}
                           </div>
                         </div>
@@ -173,21 +191,17 @@ export function CreateWorkspaceDialog({ onClose, preselect, workspace, request }
                               if (typeof p === "string") setSpec({ ...spec, path: normPath(p) });
                             }}>浏览…</button>
                           </div>
-                          <div className="row ws-existing" style={{ marginTop: 6 }}>
-                            <input
-                              className="input mono"
-                              value={spec.workDir ?? ""}
-                              placeholder="工作目录（可选，相对工作树根目录，如 services/payment）"
-                              onChange={(e) => setSpec({ ...spec, workDir: e.target.value || null })}
+                          <div className="ws-existing" style={{ marginTop: 6 }}>
+                            <WorkDirsEditor
+                              compact
+                              basePath={r.path}
+                              value={spec.workDirs ?? []}
+                              onChange={(dirs) => setSpec({ ...spec, workDirs: dirs })}
+                              draft={drafts[r.id] ?? ""}
+                              onDraftChange={(v) => setDrafts((d) => ({ ...d, [r.id]: v }))}
+                              disabled={busy}
+                              onError={setError}
                             />
-                            <button className="btn" onClick={async () => {
-                              const start = spec.workDir ? effectiveWorkDir(r.path, spec.workDir) : r.path;
-                              const p = await open({ directory: true, defaultPath: start });
-                              if (typeof p !== "string") return;
-                              const rel = relTo(r.path, p);
-                              if (rel === null) setError(`所选工作目录不在仓库「${r.name}」目录内：${normPath(p)}`);
-                              else { setError(""); setSpec({ ...spec, workDir: rel || null }); }
-                            }}>浏览…</button>
                           </div>
                         </>
                       )}

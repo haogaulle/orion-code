@@ -107,6 +107,18 @@ CREATE UNIQUE INDEX IF NOT EXISTS active_fact ON knowledge(scope,name) WHERE sta
 CREATE TABLE IF NOT EXISTS workspace_requests (
  request INTEGER PRIMARY KEY REFERENCES requests ON DELETE CASCADE, state TEXT NOT NULL DEFAULT 'pending'
 );
-UPDATE workspace_requests SET state='review' WHERE state='running';
-PRAGMA user_version=2;
+-- Retire legacy workspace proposals without treating them as ordinary IM jobs.
+DELETE FROM requests WHERE id IN (SELECT request FROM workspace_requests);
+DROP TABLE workspace_requests;
+CREATE TABLE IF NOT EXISTS conversations (
+ id INTEGER PRIMARY KEY AUTOINCREMENT, message TEXT NOT NULL, reply TEXT, at INTEGER NOT NULL
+);
+UPDATE conversations SET reply='上次调度已中断，请核对已启动的会话。' WHERE reply IS NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS one_pending ON conversations((1)) WHERE reply IS NULL;
+CREATE TABLE IF NOT EXISTS conversation_tasks (
+ conversation INTEGER NOT NULL REFERENCES conversations ON DELETE CASCADE,
+ task INTEGER NOT NULL REFERENCES tasks ON DELETE CASCADE,
+ PRIMARY KEY(conversation, task)
+);
+PRAGMA user_version=3;
 COMMIT;

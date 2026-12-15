@@ -22,8 +22,8 @@ export const api = {
     invoke<T.RunConfig[]>("run_config_generate", { taskId, path, agent: agent ?? null }),
   runConfigCancel: (taskId: string) => invoke<boolean>("run_config_cancel", { taskId }),
 
-  workspaceCreate: (input: { name: string; items: T.ItemSpec[] }, request?: number) =>
-    invoke<T.Workspace>("workspace_create", { input, request: request ?? null }),
+  workspaceCreate: (input: { name: string; items: T.ItemSpec[] }) =>
+    invoke<T.Workspace>("workspace_create", { input }),
   workspaceAddItem: (id: string, item: T.ItemSpec) => invoke<T.Workspace>("workspace_add_item", { id, item }),
   /** Take a member out of a workspace; `deleteWorktree` also deletes a worktree created for it. */
   workspaceRemoveItem: (id: string, path: string, deleteWorktree: boolean, deleteBranch: boolean) =>
@@ -34,13 +34,13 @@ export const api = {
 
   /** `path`: any worktree of the repository. */
   worktreeList: (path: string) => invoke<T.WorktreeEntry[]>("worktree_list", { path }),
-  worktreeAdd: (path: string, input: { path: string; branch: string; createBranch: boolean; base?: string | null; workDir?: string | null }) =>
+  worktreeAdd: (path: string, input: { path: string; branch: string; createBranch: boolean; base?: string | null; workDirs?: string[] }) =>
     invoke<string>("worktree_add", { path, input }),
   worktreeAction: (path: string, action: T.WorktreeAction) =>
     invoke<{ message: string; path?: string | null }>("worktree_action", { path, action }),
 
-  openPath: (path: string, target: string, workspaceId?: string) =>
-    invoke<void>("open_path", { path, target, workspaceId: workspaceId ?? null }),
+  openPath: (path: string, target: string, workspaceId?: string, worktreePath?: string) =>
+    invoke<void>("open_path", { path, target, workspaceId: workspaceId ?? null, worktreePath: worktreePath ?? null }),
   /** Open an http(s) / mailto link in the system's default handler. */
   openUrl: (url: string) => invoke<void>("open_url", { url }),
 

@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../lib/api";
 import { run, useStore } from "../lib/store";
+import { validWorkDirs } from "../lib/files";
 import type { BranchInfo, BranchList, Commit, CommitDetail, GitAction, LogResult, RepoOverview, WorktreeAction, WorktreeEntry } from "../lib/types";
-import { baseName, effectiveWorkDir, errMsg, fmtDate, samePath, STATUS_LETTER } from "../lib/util";
+import { baseName, effectiveWorkDir, effectiveWorkDirs, errMsg, fmtDate, formatWorkDirsSummary, samePath, STATUS_LETTER } from "../lib/util";
 import { MenuItem, openMenu } from "../components/ContextMenu";
 import { confirmDialog, confirmOk, promptDialog } from "../components/Dialogs";
 import { showDiff } from "../components/DiffModal";
@@ -305,7 +306,7 @@ export function BranchesView({ path: initialPath }: { path: string }) {
         if (r.path) view(r.path);
         else if (action.op === "remove") view(mainPath);
       }
-      if (action.op === "remove" || action.op === "addToWorkspace" || action.op === "move" || action.op === "setWorkDir") {
+      if (action.op === "remove" || action.op === "addToWorkspace" || action.op === "move" || action.op === "setWorkDirs") {
         await Promise.all([useStore.getState().refresh(), useStore.getState().loadWorktrees(repoId ?? undefined)]);
       }
       // Keep the sidebar's worktree selection on the worktree that moved, or leave it when deleted.
@@ -336,7 +337,10 @@ export function BranchesView({ path: initialPath }: { path: string }) {
 
   const wtMenu = (w: WorktreeEntry): MenuItem[] => {
     const fixed = w.isMain || w.isRepoRoot;
-    const eff = w.workDirExists ? effectiveWorkDir(w.path, w.workDir) : w.path;
+    const dirs = w.workDirs ?? [];
+    const valid = validWorkDirs(w);
+    const eff = valid.length > 0 ? effectiveWorkDir(w.path, valid[0]) : w.path;
+    const allEff = effectiveWorkDirs(w.path, dirs);
     return [
       { label: "查看此工作树", disabled: !w.exists || samePath(w.path, path), onClick: () => view(w.path) },
       {
@@ -344,11 +348,24 @@ export function BranchesView({ path: initialPath }: { path: string }) {
         disabled: !w.exists || !w.repoId || w.isRepoRoot || (selection?.kind === "worktree" && samePath(selection.id, w.path)),
         onClick: () => useStore.getState().select({ kind: "worktree", id: w.path }),
       },
-      { label: w.workDir ? "修改工作目录…" : "设置工作目录…", disabled: fixed || !w.exists, onClick: () => setEditingWorkDir(w) },
-      ...openers.map((o) => ({ label: `用 ${o.name} 打开`, disabled: !w.exists, onClick: () => run(() => api.openPath(eff, o.id)) })),
+      { label: dirs.length > 0 ? "修改工作目录…" : "设置工作目录…", disabled: fixed || !w.exists, onClick: () => setEditingWorkDir(w) },
+      ...openers.map((o) => ({
+        label: `用 ${o.name} 打开`,
+        disabled: !w.exists,
+        onClick: () => run(() => api.openPath(eff, o.id, undefined, valid.length >= 2 ? w.path : undefined)),
+      })),
       { label: "在文件管理器中打开", disabled: !w.exists, onClick: () => run(() => api.openPath(eff, "explorer")) },
-      { label: w.workDir ? "复制工作目录路径" : "复制路径", onClick: () => navigator.clipboard.writeText(effectiveWorkDir(w.path, w.workDir)) },
-      ...(w.workDir ? [{ label: "复制工作树根路径", onClick: () => navigator.clipboard.writeText(w.path) }] : []),
+      ...(dirs.length > 1
+        ? [
+            { label: "复制全部工作目录路径", onClick: () => navigator.clipboard.writeText(allEff.join("\n")) },
+            { label: "复制工作树根路径", onClick: () => navigator.clipboard.writeText(w.path) },
+          ]
+        : dirs.length === 1
+          ? [
+              { label: "复制工作目录路径", onClick: () => navigator.clipboard.writeText(allEff[0]) },
+              { label: "复制工作树根路径", onClick: () => navigator.clipboard.writeText(w.path) },
+            ]
+          : [{ label: "复制路径", onClick: () => navigator.clipboard.writeText(w.path) }]),
       ...w.workspaces
         .filter((x) => !(selection?.kind === "workspace" && selection.id === x.id))
         .map((x) => ({ label: `前往工作区「${x.name}」`, onClick: () => useStore.getState().select({ kind: "workspace", id: x.id }) })),
@@ -499,7 +516,12 @@ export function BranchesView({ path: initialPath }: { path: string }) {
       byRemote.set(r, [...(byRemote.get(r) ?? []), b]);
     }
     return {
-      worktrees: worktrees.filter((w) => baseName(w.path).toLowerCase().includes(f) || (w.branch ?? "").toLowerCase().includes(f) || (w.workDir ?? "").toLowerCase().includes(f)),
+      worktrees: worktrees.filter(
+        (w) =>
+          baseName(w.path).toLowerCase().includes(f) ||
+          (w.branch ?? "").toLowerCase().includes(f) ||
+          (w.workDirs ?? []).some((d) => d.toLowerCase().includes(f)),
+      ),
       local: list.filter((b) => b.kind === "local"),
       remotes: [...byRemote.entries()],
       tags: list.filter((b) => b.kind === "tag").sort((a, b) => b.date - a.date),
@@ -549,20 +571,27 @@ export function BranchesView({ path: initialPath }: { path: string }) {
 
   const worktreeRow = (w: WorktreeEntry) => {
     const on = samePath(w.path, path);
+    const dirs = w.workDirs ?? [];
+    const missingDirs = w.missingWorkDirs ?? [];
+    const missingSet = new Set(missingDirs);
+    const summary = formatWorkDirsSummary(dirs);
+    const dirTitle = dirs.length
+      ? `工作目录：\n${dirs.map((d, i) => `  ${dirs.length > 1 && i === 0 ? "[主] " : ""}${d}${missingSet.has(d) ? "（不存在）" : ""}: ${effectiveWorkDir(w.path, d)}`).join("\n")}\n工作树根目录：${w.path}`
+      : w.path;
     return (
       <div
         key={w.path}
         className={`branch-row wt-row ${on ? "current" : ""} ${w.exists ? "" : "missing"}`}
         onClick={() => w.exists && !on && view(w.path)}
         onContextMenu={(e) => openMenu(e, wtMenu(w))}
-        title={`${effectiveWorkDir(w.path, w.workDir)}${w.workDir ? `\n工作目录：${w.workDir}${w.workDirExists ? "" : "（不存在）"}\n工作树根目录：${w.path}` : ""}\n${w.branch ?? `detached ${w.shortHead ?? ""}`}${w.lockReason ? `\n锁定：${w.lockReason}` : ""}${w.prunableReason ? `\n失效：${w.prunableReason}` : ""}${w.workspaces.length ? `\n工作区：${w.workspaces.map((x) => x.name).join("、")}` : ""}`}
+        title={`${dirTitle}\n${w.branch ?? `detached ${w.shortHead ?? ""}`}${w.lockReason ? `\n锁定：${w.lockReason}` : ""}${w.prunableReason ? `\n失效：${w.prunableReason}` : ""}${w.workspaces.length ? `\n工作区：${w.workspaces.map((x) => x.name).join("、")}` : ""}`}
       >
         {on && switching ? <span className="spinner" title="加载中" /> : <Icon name={w.isMain ? "repo" : "folder"} size={13} />}
         <span className="ellipsis wt-name">{wtName(w)}</span>
-        <span className="ellipsis grow wt-branch">{w.branch ?? `@${w.shortHead ?? ""}`}{w.workDir ? ` · ${w.workDir}` : ""}</span>
+        <span className="ellipsis grow wt-branch">{w.branch ?? `@${w.shortHead ?? ""}`}{summary ? ` · ${summary}` : ""}</span>
         {w.locked && <span className="badge warn">锁定</span>}
         {!w.exists && <span className="badge warn">失效</span>}
-        {w.exists && w.workDir && !w.workDirExists && <span className="badge warn" title="工作目录不存在">目录失效</span>}
+        {w.exists && missingDirs.length > 0 && <span className="badge warn" title={`以下工作目录不存在：${missingDirs.join("、")}`}>目录失效</span>}
         {w.workspaces.length > 0 && <span className="wt-mark">WS</span>}
       </div>
     );
@@ -855,8 +884,8 @@ export function BranchesView({ path: initialPath }: { path: string }) {
         <WorkDirDialog
           wt={editingWorkDir}
           onClose={() => setEditingWorkDir(null)}
-          onSubmit={async (wd) => {
-            const r = await api.worktreeAction(path, { op: "setWorkDir", path: editingWorkDir.path, workDir: wd });
+          onSubmit={async (workDirs) => {
+            const r = await api.worktreeAction(path, { op: "setWorkDirs", path: editingWorkDir.path, workDirs });
             useStore.getState().toast(r.message, "success");
             await Promise.all([useStore.getState().refresh(), useStore.getState().loadWorktrees(repoId ?? undefined)]);
             bumpGit();

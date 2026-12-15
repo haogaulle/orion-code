@@ -487,41 +487,25 @@ fn migrate_v1_without_dropping_user_preferences() -> Result<()> {
 }
 
 #[test]
-fn ten_workspace_deliveries_across_restart_create_once() -> Result<()> {
-    let (db, store, root) = project()?;
-    crate::git::git(&root, &["init", "-b", "main"])?;
-    let mut bot = Bot::open(&root);
-    *bot.db.get_mut() = Ok(db);
-    for i in 0..10 {
-        if i == 5 {
-            let db = std::mem::replace(bot.db.get_mut(), Err("restarting".into())).unwrap();
-            *bot.db.get_mut() = Ok(initialize(db)?);
-        }
-        bot.with(|db| {
-            assert_eq!(
-                receive(
-                    db,
-                    "c",
-                    &format!("e{i}"),
-                    input("stable", "/oc workspace demo")
-                ),
-                if i == 0 { "accepted" } else { "duplicate" }
-            );
-            Ok(())
-        })?;
-        if i == 0 || i == 9 {
-            let input = serde_json::from_value(
-                json!({"name":"demo","items":[{"repoId":"r","existing":root,"branch":"","createBranch":false}]}),
-            )?;
-            let result = changes::create_workspace(&bot, &store, 1, input);
-            if i == 0 {
-                result?;
-            } else {
-                assert!(result.is_err());
-            }
-        }
-    }
-    assert_eq!(store.read(|d| d.workspaces.len()), 1);
-    std::fs::remove_dir_all(root)?;
+fn im_cannot_request_workspace_creation() -> Result<()> {
+    let db = paired();
+    assert_eq!(send(&db, "3", "/oc workspace demo"), "accepted");
+    assert!(list(&db, "SELECT * FROM requests")?.is_empty());
+    assert!(serde_json::from_value::<Command>(json!({"op":"createWorkspace"})).is_err());
+    assert!(serde_json::from_value::<Command>(json!({"op":"deleteWorkspace"})).is_err());
+    Ok(())
+}
+
+#[test]
+fn upgrade_removes_only_legacy_workspace_requests() -> Result<()> {
+    let db = paired();
+    db.execute_batch("PRAGMA user_version=2;
+        CREATE TABLE workspace_requests(request INTEGER PRIMARY KEY REFERENCES requests ON DELETE CASCADE, state TEXT);
+        INSERT INTO requests(channel,prompt,at) VALUES('c','old workspace',1),('c','regular job',2);
+        INSERT INTO workspace_requests VALUES(1,'pending');")?;
+    let db = initialize(db)?;
+    let rows = list(&db, "SELECT prompt FROM requests")?;
+    assert_eq!(rows, vec![json!({"prompt":"regular job"})]);
+    assert!(list(&db, "PRAGMA foreign_key_check")?.is_empty());
     Ok(())
 }

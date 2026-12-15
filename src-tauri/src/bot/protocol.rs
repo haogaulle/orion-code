@@ -99,7 +99,7 @@ fn summary(db: &Db, c: &str, task: Option<i64>) -> Result<()> {
     Ok(())
 }
 
-const HELP:&str="/oc workspace 工作区名称（需桌面选择成员）\n/oc new 任务描述（需桌面选择范围）\n/oc inbox 查看任务\n/oc status T1 查看进度\n/oc use T1 选中任务后可直接发追加请求\n/oc ask T1 追加请求（需桌面确认）\n/oc answer Q1 2 选择答案\n/oc stop T1 停止本轮";
+const HELP:&str="/oc new 任务描述（需桌面选择范围）\n/oc inbox 查看任务\n/oc status T1 查看进度\n/oc use T1 选中任务后可直接发追加请求\n/oc ask T1 追加请求（需桌面确认）\n/oc answer Q1 2 选择答案\n/oc stop T1 停止本轮";
 
 fn route(db: &Db, agents: &Agents, c: &str, text: &str) -> Result<()> {
     let text = text.trim();
@@ -115,16 +115,16 @@ fn route(db: &Db, agents: &Agents, c: &str, text: &str) -> Result<()> {
     ) {
         return summary(db, c, None);
     }
-    if matches!(op, "new" | "workspace") {
+    if op == "workspace" {
+        return enqueue(db, c, None, "Bot 无权创建或删除工作区，请在 OC 侧栏手动操作。");
+    }
+    if op == "new" {
         let prompt = command
             .unwrap_or("")
             .trim_start()
             .strip_prefix(op)
             .unwrap_or("")
             .trim();
-        if op == "workspace" && (field(prompt, 80).is_err() || prompt.contains(['\n', '\r'])) {
-            return enqueue(db, c, None, "请输入 1 至 80 字的工作区名称。");
-        }
         if field(prompt, 1500).is_err() {
             return enqueue(db, c, None, "请输入 1 至 1500 字的任务请求。");
         }
@@ -138,18 +138,6 @@ fn route(db: &Db, agents: &Agents, c: &str, text: &str) -> Result<()> {
             "INSERT INTO requests(channel,task,prompt,at) VALUES(?,NULL,?,?)",
             params![c, prompt, now_ms()],
         )?;
-        if op == "workspace" {
-            db.execute(
-                "INSERT INTO workspace_requests(request) VALUES(?)",
-                [db.last_insert_rowid()],
-            )?;
-            return enqueue(
-                db,
-                c,
-                None,
-                "已请求新建工作区，请在桌面选择成员和分支并确认。",
-            );
-        }
         return enqueue(db, c, None, "请求已送到 OC，等待桌面选择工作范围并确认。");
     }
     if op == "answer" && !extra {

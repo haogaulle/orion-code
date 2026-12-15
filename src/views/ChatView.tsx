@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { bot } from "../lib/bot";
+import { useModelList } from "../lib/useModelList";
 import { api } from "../lib/api";
 import { run, scopeKey, useStore } from "../lib/store";
 import { errMsg, uid } from "../lib/util";
@@ -9,7 +10,7 @@ import { usePreview } from "../lib/preview";
 import { resolvePath, type LinkTarget } from "../lib/links";
 import { FileLinkContext } from "../components/Markdown";
 import { AGENT_LABEL, AGENT_SHORT } from "../lib/agents";
-import type { Access, AgentKind, Attachment, ModelList, SessionMeta, Skill } from "../lib/types";
+import type { Access, AgentKind, Attachment, SessionMeta, Skill } from "../lib/types";
 import { AttachmentChip } from "../components/Attachments";
 import { SCOPE_LABEL, SkillMenu, filterSkills } from "../components/SkillMenu";
 import { ChatItemView } from "../components/ChatItemView";
@@ -41,33 +42,6 @@ const FALLBACK_MODELS: Record<AgentKind, PickerOption[]> = {
   codex: [],
   antigravity: [],
 };
-
-/** The models the agent's configured provider offers, asked once per app run (or on refresh). */
-const modelListCache: Partial<Record<AgentKind, Promise<ModelList>>> = {};
-function useModelList(agent: AgentKind) {
-  const [list, setList] = useState<ModelList | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [tick, setTick] = useState(0);
-  useEffect(() => {
-    let live = true;
-    const p = (modelListCache[agent] ??= api.agentModels(agent, tick > 0).catch((e) => ({ models: [], source: "", error: String(e) })));
-    setLoading(true);
-    p.then((l) => {
-      if (live) {
-        setList(l);
-        setLoading(false);
-      }
-    });
-    return () => {
-      live = false;
-    };
-  }, [agent, tick]);
-  const refresh = () => {
-    delete modelListCache[agent];
-    setTick((t) => t + 1);
-  };
-  return { list, loading, refresh };
-}
 
 /** An attachment in the composer: saved (`att`) or still being saved. */
 interface PendingAtt {

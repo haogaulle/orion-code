@@ -103,6 +103,11 @@ function TabsLayout({ id, termKey, counts, render }: Props) {
     }
     return TABS.includes(saved as Tab) ? (saved as Tab) : "sessions";
   });
+  useEffect(() => {
+    const open = () => setTab("sessions");
+    window.addEventListener("oc-show-session", open);
+    return () => window.removeEventListener("oc-show-session", open);
+  }, []);
   useTerminalToggle(tab, setTab);
   useFilesShow(termKey, setTab);
   useTerminalShow(termKey, () => setTab("terminal"));
@@ -137,6 +142,11 @@ function ChatLayout({ id, termKey, counts, render }: Props) {
   /** Where Ctrl+` returns to after showing the terminal. */
   const before = useRef<Side | null>(null);
 
+  useEffect(() => {
+    const open = () => setSide((s) => ({ ...s, max: false }));
+    window.addEventListener("oc-show-session", open);
+    return () => window.removeEventListener("oc-show-session", open);
+  }, []);
   useEffect(() => save(`side.${id}`, side), [side, id]);
   useEffect(() => save("side.width", width), [width]);
 

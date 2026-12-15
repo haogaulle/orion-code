@@ -176,7 +176,7 @@ npm run tauri build
 
 | 文档 | 内容概览 |
 |---|---|
-| **[主 Bot 与 IM 接入](docs/main-bot.md)** | 跨项目任务、隔离改动与审批、项目记忆、Telegram 和 Slack 私聊与群聊、后台运行 |
+| **[主 Bot 与 IM 接入](docs/main-bot.md)** | 全局对话、Agent 与模型配置、跨工作区分派和进度跟踪、项目记忆、IM 插件与后台运行 |
 | **[功能详解](docs/features.md)** | 多仓库工作区机制、Worktree 管理与会话迁移、Git 图谱与冲突解决、编辑器、终端与运行配置 |
 | **[AI Agent 集成技术规范](docs/agent-integration.md)** | Claude Code / Codex / Antigravity 调用协议、权限矩阵、模型发现来源、中途提问、改动识别与附件传递 |
 | **[技能（Skill）与提示词命令](docs/skills.md)** | 跨生态扫描路径表、优先级规则、`SKILL.md` 与参数占位符展开规范 |

@@ -9,15 +9,20 @@ export function Modal({ title, onClose, children, footer, width = 520 }: {
   footer?: ReactNode;
   width?: number | string;
 }) {
+  const backdrop = useRef<HTMLDivElement>(null);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
   useEffect(() => {
-    const h = (e: KeyboardEvent) => e.key === "Escape" && onCloseRef.current();
+    const h = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || e.isComposing) return;
+      const stack = document.querySelectorAll(".modal-backdrop");
+      if (stack[stack.length - 1] === backdrop.current) onCloseRef.current();
+    };
     window.addEventListener("keydown", h);
     return () => window.removeEventListener("keydown", h);
   }, []);
   return createPortal(
-    <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+    <div ref={backdrop} className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div className="modal" style={{ width }}>
         <div className="modal-head">
           <div className="modal-title">{title}</div>

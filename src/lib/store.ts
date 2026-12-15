@@ -17,6 +17,7 @@ interface State {
   loaded: boolean;
   botOpen: boolean;
   showBot: () => void;
+  hideBot: () => void;
   repos: Repo[];
   workspaces: Workspace[];
   sessions: SessionMeta[];
@@ -85,6 +86,7 @@ export const useStore = create<State>((set, get) => ({
   loaded: false,
   botOpen: false,
   showBot: () => set({ botOpen: true }),
+  hideBot: () => set({ botOpen: false }),
   repos: [],
   workspaces: [],
   sessions: [],
@@ -131,8 +133,11 @@ export const useStore = create<State>((set, get) => ({
       const next = i >= 0 ? cur.map((x, j) => (j === i ? item : x)) : [...cur, item];
       set({ transcripts: { ...get().transcripts, [sessionId]: next } });
     });
+    listen<string>("bot-progress", (e) => {
+      if (!get().botOpen) get().toast(e.payload);
+    });
     listen("bot-inbox", () => {
-      if (!get().botOpen) get().toast("主 Bot 收到新的私聊消息，可在任务面板查看。");
+      if (!get().botOpen) get().toast("主 Bot 收到新的私聊消息，可在「IM 接入」查看。");
     });
     listen<SessionMeta>("session-meta", (e) => {
       const prev = get().sessions.find((s) => s.id === e.payload.id);
@@ -244,14 +249,14 @@ export function findWorktree(worktrees: Record<string, WorktreeEntry[]>, path: s
   return undefined;
 }
 
-function localStorageGet(k: string): string | null {
+export function localStorageGet(k: string): string | null {
   try {
     return localStorage.getItem(k);
   } catch {
     return null;
   }
 }
-function localStorageSet(k: string, v: string) {
+export function localStorageSet(k: string, v: string) {
   try {
     localStorage.setItem(k, v);
   } catch {

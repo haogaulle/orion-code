@@ -417,7 +417,7 @@ fn enact(bot: &Bot, store: &Store, t: &Target, a: &Action, stamp: &str) -> Resul
                     branch: t.branch.clone(),
                     create_branch: true,
                     base: Some(t.base.clone()),
-                    work_dir: None,
+                    work_dirs: vec![],
                 },
             )?;
             let key = identity(p)?;
@@ -755,7 +755,7 @@ mod tests {
                     base: None,
                     existing: Some(proc::norm(&src)),
                     path: None,
-                    work_dir: None,
+                    work_dirs: vec![],
                 }],
             },
         )?;
@@ -819,59 +819,4 @@ mod tests {
         fs::remove_dir_all(root)?;
         Ok(())
     }
-}
-
-// Claim before touching the filesystem. A crash or partial failure must never
-// replay worktree creation just because the IM retried the original event.
-pub(crate) fn create_workspace(
-    bot: &Bot,
-    store: &Store,
-    id: i64,
-    input: workspace::CreateWorkspace,
-) -> Result<crate::store::Workspace> {
-    let paths = store.read(|d| {
-        input
-            .items
-            .iter()
-            .filter_map(|i| {
-                d.repos
-                    .iter()
-                    .find(|r| r.id == i.repo_id)
-                    .map(|r| r.path.clone())
-            })
-            .collect::<Vec<_>>()
-    });
-    let _lease = Lease::take(paths)?;
-    bot.with(|db|{
-        if db.execute("UPDATE workspace_requests SET state='running' WHERE request=? AND state='pending'
-            AND EXISTS (SELECT 1 FROM requests r JOIN installs i ON i.id=r.channel WHERE r.id=request AND i.approved=1 AND r.at>?)",params![id,now_ms()-86_400_000])?!=1{
-            bail!("请求已处理、过期或授权已变更，请核对工作区")
-        }
-        Ok(())
-    })?;
-    let result = workspace::create(store, input);
-    bot.with(|db| {
-        transact(db, |db| {
-            let message = if result.is_ok() {
-                "工作区已在桌面创建。请另行授权需要跟进的任务。"
-            } else {
-                "工作区未确认创建成功，请在桌面核对。"
-            };
-            db.execute(
-                "INSERT INTO outbox SELECT ?,channel,NULL,?,?,'ready',0 FROM requests WHERE id=?",
-                params![new(), message, now_ms(), id],
-            )?;
-            if result.is_ok() {
-                db.execute("DELETE FROM requests WHERE id=?", [id])?;
-            } else {
-                db.execute(
-                    "UPDATE workspace_requests SET state='review' WHERE request=?",
-                    [id],
-                )?;
-            }
-            Ok(())
-        })
-    })
-    .map_err(|_| AppError::Msg("回执未保存，请先核对工作区，不要重复创建".into()))?;
-    result
 }

@@ -76,9 +76,9 @@ pub fn locate(mounts: &Mounts, rel: &str) -> Result<(String, String, String)> {
     let rel = rel.trim_matches('/');
     let (name, rest) = rel.split_once('/').unwrap_or((rel, ""));
     if name.is_empty() {
-        bail!("请在工作区的某个仓库或工作树中操作");
+        bail!("请在某个工作目录中操作");
     }
-    let (_, dir) = mounts.iter().find(|(n, _)| n == name).ok_or_else(|| crate::error::AppError::Msg(format!("工作区中没有「{name}」，请在某个仓库或工作树中操作")))?;
+    let (_, dir) = mounts.iter().find(|(n, _)| n == name).ok_or_else(|| crate::error::AppError::Msg(format!("未找到目录「{name}」，请在某个工作目录中操作")))?;
     Ok((dir.clone(), rest.to_string(), format!("{name}/")))
 }
 

@@ -1,43 +1,142 @@
-.bot-link {
+.sidebar .bot-link {
   flex: none;
   margin-bottom: 9px;
   font-weight: 600;
+  border: 1px solid var(--line);
+  background: var(--bg);
 }
-.bot-page {
-  min-height: 0;
-  flex: 1;
-  display: flex;
-  flex-direction: column;
+.sidebar .bot-link:hover,
+.bot-heading button:hover {
+  background: var(--bg3);
 }
-.bot-page header,
+.sidebar .bot-link.active,
+.bot-heading button.on {
+  background: var(--accent-bg);
+  color: var(--accent);
+}
+.bot-link small,
+.bot-heading span {
+  color: var(--fg3);
+  font-size: 12px;
+  font-weight: normal;
+}
+.bot-avatar {
+  flex: none;
+}
+.bot-heading,
 .bot-row,
-.bot-actions {
+.bot-actions,
+.bot-reply {
   display: flex;
   gap: 10px;
   align-items: center;
 }
-.bot-page header {
-  height: 56px;
-  flex: none;
-  padding: 0 22px;
-  border-bottom: 1px solid var(--line);
+.bot-heading {
+  margin-right: 12px;
+  gap: 7px;
 }
-.bot-page header h2 {
-  margin: 0 14px 0 0;
-  font-size: 16px;
-}
-.bot-page header button {
-  padding: 5px 12px;
+.bot-heading button {
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  padding: 5px 10px;
   color: var(--fg2);
   border-radius: 6px;
+  font-size: 13px;
 }
-.bot-page header button.on {
-  color: var(--accent);
+.bot-page {
+  height: min(700px, calc(90vh - 98px));
+  display: flex;
+  flex-direction: column;
+}
+.bot-page article.bot-log {
+  flex: 1;
+  padding: 0 10px;
+  scrollbar-gutter: stable both-edges;
+}
+.bot-greeting {
+  text-align: center;
+  max-width: 360px;
+  margin: 0 auto;
+  min-height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+}
+.bot-turn {
+  padding: 10px 0 16px;
+}
+.bot-bubble {
   background: var(--accent-bg);
+  width: fit-content;
+  max-width: 85%;
+  margin: 0 0 20px auto;
+  padding: 10px 14px;
+  border-radius: 14px 14px 3px 14px;
+  white-space: pre-wrap;
+  line-height: 1.65;
+  font-size: 14px;
 }
-.bot-page header button:hover,
-.bot-card:hover {
-  background: var(--bg3);
+.bot-reply {
+  align-items: flex-start;
+}
+.bot-page .bot-reply p {
+  margin: 5px 0 9px;
+  color: var(--fg);
+  font-size: 14px;
+}
+.bot-progress {
+  background: var(--bg2);
+  padding: 12px 14px;
+  border-radius: 9px;
+  border: 1px solid var(--line);
+  margin: 8px 0;
+}
+.bot-page .bot-progress p {
+  color: var(--fg2);
+  font-size: 13px;
+}
+.bot-progress .bot-result {
+  padding-left: 12px;
+  border-left: 2px solid var(--accent);
+}
+.bot-state {
+  font-size: 12px;
+  flex: none;
+  color: var(--fg2);
+}
+.bot-state.running,
+.bot-state.done {
+  color: var(--green);
+}
+.bot-state.waiting,
+.bot-state.interrupted {
+  color: var(--yellow);
+}
+.bot-state.failed,
+.bot-page .bot-error {
+  color: var(--red);
+}
+.bot-page .bot-start input[list] {
+  flex: 1;
+  min-width: 95px;
+  width: auto;
+}
+.bot-page .bot-start .bot-actions {
+  gap: 7px;
+}
+@media (max-width: 550px) {
+  .bot-heading span {
+    display: none;
+  }
+  .bot-heading button {
+    padding-inline: 4px;
+  }
+  .bot-page article.bot-log {
+    padding: 0;
+    scrollbar-gutter: auto;
+  }
 }
 .bot-page form {
   display: grid;
@@ -54,7 +153,8 @@
   justify-self: start;
 }
 .bot-page form.bot-start {
-  margin: 18px 22px;
+  margin-top: 12px;
+  padding: 10px 12px;
 }
 .bot-page input:not([type="checkbox"]),
 .bot-page select,
@@ -78,18 +178,6 @@
   font-size: 14px;
   background: transparent;
 }
-.bot-columns {
-  display: grid;
-  min-height: 0;
-  grid-template-columns: clamp(235px, 30%, 350px) minmax(0, 1fr);
-  flex: 1;
-  border-top: 1px solid var(--line);
-}
-.bot-columns aside {
-  padding: 16px;
-  overflow: auto;
-  border-right: 1px solid var(--line);
-}
 .bot-page article {
   overflow: auto;
   padding: 0 24px 32px;
@@ -109,44 +197,6 @@
   color: var(--fg2);
   font-size: 12px;
   margin: 18px 6px 8px;
-}
-.bot-card {
-  width: 100%;
-  padding: 10px 12px;
-  margin-bottom: 3px;
-  border-radius: 8px;
-  text-align: left;
-  display: grid;
-  gap: 5px;
-  overflow-wrap: anywhere;
-}
-.bot-card.active {
-  background: var(--accent-bg);
-}
-.bot-card b {
-  font: 12px var(--mono);
-  color: var(--accent);
-}
-.bot-card .state {
-  font-size: 11px;
-  color: var(--fg2);
-}
-.bot-card .waiting,
-.bot-card .interrupted {
-  color: var(--yellow);
-}
-.bot-card .running {
-  color: var(--green);
-}
-.bot-card .failed,
-.bot-page .bot-error {
-  color: var(--red);
-}
-.bot-title {
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
 }
 .bot-page section {
   padding: 18px 0;
@@ -179,30 +229,6 @@
 .bot-page small {
   font-size: 11px;
   color: var(--fg2);
-}
-.sidebar .bot-link,
-.bot-card,
-.bot-page header button {
-  border: 1px solid transparent;
-  background-color: transparent;
-  cursor: pointer;
-}
-.sidebar .bot-link:hover,
-.bot-card:hover,
-.bot-page header button:hover {
-  background-color: var(--bg3);
-}
-.sidebar .bot-link.active,
-.bot-card.active,
-.bot-page header button.on {
-  background-color: var(--accent-bg);
-  color: var(--fg);
-}
-.bot-card.active {
-  border-color: var(--accent);
-}
-.bot-page header button.on {
-  color: var(--accent);
 }
 .bot-workbench fieldset,
 .bot-channel {

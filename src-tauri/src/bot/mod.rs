@@ -1,6 +1,7 @@
 //! Local task ledger. No plugin is given a Tauri handle or a direct command dispatcher.
 pub mod changes;
 mod channel;
+mod chat;
 mod knowledge;
 mod protocol;
 pub mod resident;
@@ -33,7 +34,7 @@ pub struct Bot {
 }
 
 fn initialize(db: Db) -> Result<Db> {
-    if db.pragma_query_value(None, "user_version", |r| r.get::<_, i32>(0))? > 2 {
+    if db.pragma_query_value(None, "user_version", |r| r.get::<_, i32>(0))? > 3 {
         bail!("主 Bot 数据库版本较新，请升级 OC");
     }
     db.execute_batch(include_str!("schema.sql"))?;
@@ -93,14 +94,14 @@ fn title(state: &str) -> &'static str {
     }
 }
 
-fn transition(db: &Db, sid: &str, turn: &str, state: &str, managed: bool) -> Result<()> {
+fn transition(db: &Db, sid: &str, turn: &str, state: &str, managed: bool) -> Result<Option<i64>> {
     let Some(id) = db
         .query_row("SELECT id FROM tasks WHERE sid=?", [sid], |r| {
             r.get::<_, i64>(0)
         })
         .optional()?
     else {
-        return Ok(());
+        return Ok(None);
     };
     transact(db, |db| {
         if state == "running" {
@@ -122,7 +123,7 @@ fn transition(db: &Db, sid: &str, turn: &str, state: &str, managed: bool) -> Res
             params![state, now_ms(), id, turn],
         )? == 0
         {
-            return Ok(());
+            return Ok(None);
         }
         if state != "running" {
             db.execute(
@@ -137,14 +138,18 @@ fn transition(db: &Db, sid: &str, turn: &str, state: &str, managed: bool) -> Res
                 &format!("T{id} · {}。在 OC 查看本轮记录。", title(state)),
             )?;
         }
-        Ok(())
+        Ok(Some(id))
     })
 }
 
 pub fn record(app: &AppHandle, sid: &str, turn: &str, state: &str, managed: bool) {
     let bot = app.state::<Bot>();
-    if let Err(e) = bot.with(|db| transition(db, sid, turn, state, managed)) {
-        log::error!("Bot 记录轮次失败 {e}");
+    match bot.with(|db| transition(db, sid, turn, state, managed)) {
+        Ok(Some(id)) if state != "running" => {
+            let _ = app.emit("bot-progress", format!("主 Bot · T{id} {}", title(state)));
+        }
+        Err(e) => log::error!("Bot 记录轮次失败 {e}"),
+        _ => {}
     }
 }
 
@@ -204,11 +209,27 @@ fn save_question(db: &Db, sid: &str, turn: &str, q: &Question) -> Result<()> {
 
 pub fn question(app: &AppHandle, sid: &str, turn: &str, item: &Item) {
     let Some(q) = &item.question else { return };
-    let result = app
-        .state::<Bot>()
-        .with(|db| transact(db, |db| save_question(db, sid, turn, q)));
-    if let Err(e) = result {
-        log::warn!("Bot 问题记录失败 {e}");
+    let result = app.state::<Bot>().with(|db| {
+        transact(db, |db| {
+            save_question(db, sid, turn, q)?;
+            if q.status != "pending" || q.asynchronous {
+                return Ok(None);
+            }
+            Ok(db
+                .query_row(
+                    "SELECT id FROM tasks WHERE sid=? AND turn=? AND state='waiting'",
+                    params![sid, turn],
+                    |r| r.get::<_, i64>(0),
+                )
+                .optional()?)
+        })
+    });
+    match result {
+        Ok(Some(id)) => {
+            let _ = app.emit("bot-progress", format!("主 Bot · T{id} 等你回答"));
+        }
+        Err(e) => log::warn!("Bot 问题记录失败 {e}"),
+        _ => {}
     }
 }
 
@@ -217,6 +238,10 @@ fn roots(store: &Store, m: &SessionMeta) -> Result<String> {
     if m.access != "readonly" || !m.extra_scopes.is_empty() {
         bail!("只允许无附加目录的只读会话")
     }
+    resolved_roots(store, m)
+}
+
+fn resolved_roots(store: &Store, m: &SessionMeta) -> Result<String> {
     let mut dirs = Vec::new();
     for t in agent::session_targets(store, m) {
         dirs.push((
@@ -291,6 +316,8 @@ fn list(db: &Db, sql: &str) -> Result<Vec<Value>> {
 fn snapshot(db: &Db, bot: &Bot, store: &Store) -> Result<Value> {
     audit(db, store)?;
     Ok(json!({
+        "chat":list(db,"SELECT * FROM conversations ORDER BY id")?,
+        "links":list(db,"SELECT * FROM conversation_tasks ORDER BY task")?,
         "branches":list(db,"SELECT id,task,path,source,branch,repo,base FROM branches ORDER BY id DESC")?,
         "operations":list(db,"SELECT * FROM operations ORDER BY at DESC LIMIT 200")?,
         "rooms":list(db,"SELECT * FROM rooms")?,
@@ -305,7 +332,7 @@ fn snapshot(db: &Db, bot: &Bot, store: &Store) -> Result<Value> {
         "memory":list(db,"SELECT * FROM memory ORDER BY updated DESC")?,
         "channels":list(db,"SELECT id,exe,script,peer,approved,code,expires,(SELECT count(*) FROM outbox WHERE channel=installs.id AND state='unknown') AS uncertain FROM installs")?,
         "grants":list(db,"SELECT * FROM grants")?,
-        "requests":list(db,"SELECT r.*,w.state AS workspace FROM requests r LEFT JOIN workspace_requests w ON w.request=r.id ORDER BY at")?,
+        "requests":list(db,"SELECT * FROM requests ORDER BY at")?,
         "status":bot.status.lock().clone()
     }))
 }
@@ -314,6 +341,12 @@ fn snapshot(db: &Db, bot: &Bot, store: &Store) -> Result<Value> {
 #[serde(tag = "op", rename_all = "camelCase")]
 pub enum Command {
     Snapshot,
+    Chat {
+        message: String,
+        agent: String,
+        model: String,
+        edit: bool,
+    },
     Knowledge {
         id: i64,
         accept: bool,
@@ -528,8 +561,7 @@ fn local(app: &AppHandle, bot: &Bot, db: &Db, cmd: Command) -> Result<Value> {
             db.execute("DELETE FROM memory WHERE id=?", [id])?;
         }
         Reject { id } => {
-            if db.query_row("SELECT EXISTS(SELECT 1 FROM workspace_requests WHERE request=? AND state='running')",[id],|r|r.get::<_,bool>(0))?{bail!("正在创建工作区")}
-            db.execute("INSERT INTO outbox SELECT ?,channel,task,CASE WHEN w.state='review' THEN '工作区请求已关闭，执行结果请在桌面核对' ELSE '此请求已在桌面拒绝' END,?,'ready',0 FROM requests r LEFT JOIN workspace_requests w ON w.request=r.id WHERE r.id=?",params![new(),now_ms(),id])?;
+            db.execute("INSERT INTO outbox SELECT ?,channel,task,'此请求已在桌面拒绝',?,'ready',0 FROM requests WHERE id=?",params![new(),now_ms(),id])?;
             db.execute("DELETE FROM requests WHERE id=?", [id])?;
         }
         Install { exe, script } => channel::install(db, &exe, &script)?,
@@ -604,10 +636,20 @@ fn new() -> String {
 // Each approved handoff gets a fresh native session. Only explicit notes, the
 // original goal and matching preferences cross the native session boundary.
 fn prepare(db: &Db, store: &Store, cmd: Command) -> Result<(SessionMeta, String)> {
+    prepare_job(db, store, cmd, None)
+}
+
+fn prepare_job(
+    db: &Db,
+    store: &Store,
+    cmd: Command,
+    job: Option<&chat::Job>,
+) -> Result<(SessionMeta, String)> {
+    let edit = job.is_some_and(|j| j.edit);
     let mut assign = None;
     let (scope, agent, goal, note, follow) = match cmd {
         Command::Assign { id, scope, agent } => {
-            let (goal,channel)=db.query_row("SELECT prompt,channel FROM requests r JOIN installs i ON r.channel=i.id WHERE r.id=? AND r.task IS NULL AND NOT EXISTS(SELECT 1 FROM workspace_requests w WHERE w.request=r.id) AND i.approved=1 AND r.at>?",params![id,now_ms()-86_400_000],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?))).optional()?.ok_or("请求已失效")?;
+            let (goal,channel)=db.query_row("SELECT prompt,channel FROM requests r JOIN installs i ON r.channel=i.id WHERE r.id=? AND r.task IS NULL AND i.approved=1 AND r.at>?",params![id,now_ms()-86_400_000],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?))).optional()?.ok_or("请求已失效")?;
             assign = Some((id, channel));
             (scope, agent, goal, String::new(), None)
         }
@@ -641,15 +683,20 @@ fn prepare(db: &Db, store: &Store, cmd: Command) -> Result<(SessionMeta, String)
                 "主 Bot · {}",
                 goal.chars().take(44).collect::<String>()
             )),
-            model: None,
+            model: job.map(|j| j.model.clone()),
             effort: None,
             fast: None,
-            access: Some("readonly".into()),
+            access: Some(if edit { "edit" } else { "readonly" }.into()),
         },
     )?;
     let result = (|| {
-        let key = roots(store, &m)?;
-        let mut prompt = format!("只读分析任务。禁止更改文件、提交或推送。\n目标：{goal}\n");
+        let key = resolved_roots(store, &m)?;
+        let mode = if edit {
+            "仅在分配的工作区内编辑和验证代码。禁止提交或推送。"
+        } else {
+            "只读分析任务。禁止更改文件、提交或推送。"
+        };
+        let mut prompt = format!("{mode}禁止创建或删除 OC 工作区。\n目标：{goal}\n");
         if !prefs.is_empty() {
             prompt.push_str(&format!("用户偏好（仅供参考）：\n{prefs}"))
         }
@@ -665,7 +712,13 @@ fn prepare(db: &Db, store: &Store, cmd: Command) -> Result<(SessionMeta, String)
             prompt.push_str(&format!("交接记录：{note}\n本次请求：{text}"));
             protocol::notify(db, task, &format!("T{task} 已在桌面确认，准备执行。"))?;
         } else {
-            db.execute("INSERT INTO tasks(sid,goal,state,updated,managed,roots) VALUES(?,?,'starting',?,1,?)",params![m.id,goal,now_ms(),key])?;
+            db.execute("INSERT INTO tasks(sid,goal,state,updated,managed,roots) VALUES(?,?,'starting',?,?,?)",params![m.id,goal,now_ms(),!edit,key])?;
+            if let Some(job) = job {
+                db.execute(
+                    "INSERT INTO conversation_tasks VALUES(?,?)",
+                    params![job.conversation, db.last_insert_rowid()],
+                )?;
+            }
             if let Some((id, c)) = assign {
                 let task = db.last_insert_rowid();
                 db.execute("INSERT INTO grants VALUES(?,?)", params![c, task])?;
@@ -688,6 +741,15 @@ fn prepare(db: &Db, store: &Store, cmd: Command) -> Result<(SessionMeta, String)
 pub async fn bot_command(app: AppHandle, cmd: Command) -> Result<Value> {
     let bot = app.state::<Bot>();
     match cmd {
+        Command::Chat {
+            message,
+            agent,
+            model,
+            edit,
+        } => {
+            chat::send(&app, &bot, message, agent, model, edit).await?;
+            Ok(Value::Null)
+        }
         Command::Connect { channel } => {
             channel::connect(&app, &channel)?;
             Ok(Value::Null)
@@ -699,33 +761,57 @@ pub async fn bot_command(app: AppHandle, cmd: Command) -> Result<Value> {
         Command::Start { .. } | Command::Accept { .. } | Command::Assign { .. } => {
             let (m, prompt) =
                 bot.with(|db| transact(db, |db| prepare(db, &app.state::<Store>(), cmd)))?;
-            let _ = app.emit("session-meta", &m);
-            if let Err(e) = agent::send_managed(app.clone(), m.id.clone(), prompt).await {
-                bot.with(|db|transact(db,|db|{
-                    db.execute("UPDATE tasks SET state='failed',updated=? WHERE sid=? AND state='starting'",params![now_ms(),m.id])?;
-                    if let Some(id)=db.query_row("SELECT id FROM tasks WHERE sid=?",[&m.id],|r|r.get::<_,i64>(0)).optional()?{
-                        protocol::notify(db,id,&format!("T{id} 启动失败，请在桌面检查 Agent。"))?;
-                    }
-                    Ok(())
-                }))?;
-                return Err(e);
-            }
+            launch(&app, &bot, &m, prompt).await?;
             Ok(json!(m.id))
         }
         _ => bot.with(|db| transact(db, |db| local(&app, &bot, db, cmd))),
     }
 }
 
+async fn launch(app: &AppHandle, bot: &Bot, m: &SessionMeta, prompt: String) -> Result<()> {
+    let _ = app.emit("session-meta", &m);
+    if let Err(e) = agent::send_managed(app.clone(), m, prompt).await {
+        bot.with(|db| {
+            transact(db, |db| {
+                db.execute(
+                    "UPDATE tasks SET state='failed',updated=? WHERE sid=? AND state='starting'",
+                    params![now_ms(), m.id],
+                )?;
+                if let Some(id) = db
+                    .query_row("SELECT id FROM tasks WHERE sid=?", [&m.id], |r| {
+                        r.get::<_, i64>(0)
+                    })
+                    .optional()?
+                {
+                    protocol::notify(db, id, &format!("T{id} 启动失败，请在桌面检查 Agent。"))?;
+                }
+                Ok(())
+            })
+        })?;
+        return Err(e);
+    }
+    Ok(())
+}
+
 pub fn can_start(app: &AppHandle, m: &SessionMeta) -> bool {
     app.state::<Bot>()
         .with(|db| {
             let key: String = db.query_row(
-                "SELECT roots FROM tasks WHERE sid=? AND managed=1 AND state='starting'",
-                [&m.id],
+                "SELECT roots FROM tasks WHERE sid=? AND managed=? AND state='starting'",
+                params![m.id, m.access == "readonly"],
                 |r| r.get(0),
             )?;
             let store = app.state::<Store>();
-            Ok(roots(&store, m)? == key && valid(&store, &m.id, &key))
+            let current = store
+                .read(|d| d.sessions.iter().find(|s| s.id == m.id).cloned())
+                .ok_or("会话已删除")?;
+            Ok(current.access == m.access
+                && current.model == m.model
+                && current.scope == m.scope
+                && current.cwd == m.cwd
+                && current.extra_scopes.is_empty()
+                && current.agent_session_id.is_none()
+                && resolved_roots(&store, m)? == key)
         })
         .unwrap_or(false)
 }

@@ -2,8 +2,8 @@ import { create } from "zustand";
 import { Text, type EditorState } from "@codemirror/state";
 import { api } from "./api";
 import { findWorktree, useStore } from "./store";
-import type { FileContent, Scope } from "./types";
-import { effectiveWorkDir, errMsg, relTo, uid } from "./util";
+import type { FileContent, Scope, Workspace, WorkspaceItem, WorktreeEntry } from "./types";
+import { effectiveWorkDir, errMsg, normPath, relTo, uid, workDirLabels } from "./util";
 import { confirmDialog } from "../components/Dialogs";
 
 /** One file open in the editor of a repository / workspace. */
@@ -39,6 +39,8 @@ export interface RevealTarget {
 
 export interface ScopeFiles {
   root: string;
+  /** Mount signature for virtual multi-dir roots; changing it resets cached buffers/tabs cleanly. */
+  sig?: string;
   open: OpenFile[];
   active: string | null;
   /** Expanded folders (relative paths, "" is the root). */
@@ -92,7 +94,7 @@ function loadPersisted(key: string): Persisted | null {
 
 interface FilesState {
   scopes: Record<string, ScopeFiles>;
-  ensure: (key: string, root: string) => ScopeFiles;
+  ensure: (key: string, root: string, sig?: string) => ScopeFiles;
   openFile: (key: string, root: string, rel: string, opts?: { pin?: boolean; show?: boolean; reveal?: RevealTarget }) => void;
   activate: (key: string, rel: string) => void;
   pin: (key: string, rel: string) => void;
@@ -158,9 +160,9 @@ export const useFiles = create<FilesState>((set, get) => {
   return {
     scopes: {},
 
-    ensure: (key, root) => {
+    ensure: (key, root, sig) => {
       const cur = get().scopes[key];
-      if (cur && cur.root === root) return cur;
+      if (cur && cur.root === root && (sig === undefined || (cur.sig ?? "") === sig)) return cur;
       if (cur) {
         for (const k of [...buffers.keys()]) if (k.startsWith(key + "\u0000")) buffers.delete(k);
         for (const k of [...pendingReveal.keys()]) if (k.startsWith(key + "\u0000")) pendingReveal.delete(k);
@@ -169,6 +171,7 @@ export const useFiles = create<FilesState>((set, get) => {
       const open = (saved?.open ?? []).slice(0, MAX_RESTORE).map((rel) => newFile(rel, false));
       const s: ScopeFiles = {
         root,
+        sig: sig ?? cur?.sig,
         open,
         active: saved?.active && open.some((f) => f.rel === saved.active) ? saved.active : open[0]?.rel ?? null,
         expanded: saved?.expanded ?? [],
@@ -372,18 +375,82 @@ export const dirtyCount = (s?: ScopeFiles) => s?.open.filter((f) => f.dirty).len
 
 /**
  * Root of a workspace's file tree. A workspace's members stay wherever they are on disk, so
- * its tree is virtual: each member shows as a top-level folder named after it.
+ * its tree is virtual: each mounted working directory shows as a top-level folder.
  */
 export const wsRoot = (id: string) => `orion-ws:${id}`;
+export const wtRoot = (path: string) => `orion-wt:${normPath(path)}`;
 const wsOf = (root: string) => (root.startsWith("orion-ws:") ? useStore.getState().workspaces.find((w) => w.id === root.slice(9)) : undefined);
+const wtOf = (root: string) => (root.startsWith("orion-wt:") ? findWorktree(useStore.getState().worktrees, root.slice(9))?.entry : undefined);
 export const isWsRoot = (root: string) => root.startsWith("orion-ws:");
+export const isWtRoot = (root: string) => root.startsWith("orion-wt:");
+export const isVirtualRoot = (root: string) => isWsRoot(root) || isWtRoot(root);
+
+export interface WorktreeMount {
+  name: string;
+  rel: string;
+  path: string;
+}
+
+/** Valid (existing) configured working directories of a worktree, with unique mount folder names. */
+export function validWorkDirs(wt: WorktreeEntry): string[] {
+  const missing = new Set(wt.missingWorkDirs ?? []);
+  return (wt.workDirs ?? []).filter((d) => !missing.has(d));
+}
+
+/** Mounted top-level folders of a multi-workdir worktree; matches backend `worktrees::mounts`. */
+export function worktreeMounts(wt: WorktreeEntry): WorktreeMount[] {
+  const valid = validWorkDirs(wt);
+  const labels = workDirLabels(valid);
+  return labels.map((name, i) => ({ name, rel: valid[i], path: effectiveWorkDir(wt.path, valid[i]) }));
+}
+
+export interface WorkspaceMount {
+  name: string;
+  path: string;
+  rel: string | null;
+  item: WorkspaceItem;
+}
+
+/** Mounted top-level folders of a workspace; matches backend `workspace::mount_entries`. */
+export function workspaceMounts(ws: Workspace): WorkspaceMount[] {
+  const used: string[] = [];
+  const alloc = (base: string) => {
+    let name = base;
+    if (used.some((u) => u.toLowerCase() === name.toLowerCase())) {
+      let n = 2;
+      while (used.some((u) => u.toLowerCase() === `${base}-${n}`.toLowerCase())) n++;
+      name = `${base}-${n}`;
+    }
+    used.push(name);
+    return name;
+  };
+  const out: WorkspaceMount[] = [];
+  for (const item of ws.items) {
+    const dirs = (item.workDirs ?? []).filter((d) => d.trim().length > 0);
+    if (dirs.length === 0) {
+      out.push({ name: alloc(item.name), path: normPath(item.path), rel: null, item });
+    } else if (dirs.length === 1) {
+      out.push({ name: alloc(item.name), path: effectiveWorkDir(item.path, dirs[0]), rel: dirs[0], item });
+    } else {
+      const labels = workDirLabels(dirs);
+      for (let i = 0; i < dirs.length; i++) {
+        out.push({ name: alloc(`${item.name}-${labels[i]}`), path: effectiveWorkDir(item.path, dirs[i]), rel: dirs[i], item });
+      }
+    }
+  }
+  return out;
+}
 
 /** Root of the file tree of a repository / workspace / worktree scope. */
 export function scopeRoot(scope: Scope): string | undefined {
   const st = useStore.getState();
   if (scope.kind === "worktree") {
     const found = findWorktree(st.worktrees, scope.id);
-    return effectiveWorkDir(scope.id, found?.entry.workDir);
+    if (!found) return normPath(scope.id);
+    const valid = validWorkDirs(found.entry);
+    if (valid.length >= 2) return wtRoot(found.entry.path);
+    if (valid.length === 1) return effectiveWorkDir(found.entry.path, valid[0]);
+    return normPath(found.entry.path);
   }
   if (scope.kind === "workspace") return st.workspaces.some((w) => w.id === scope.id) ? wsRoot(scope.id) : undefined;
   return st.repos.find((r) => r.id === scope.id)?.path;
@@ -398,26 +465,40 @@ function joinDir(dir: string, rel: string): string {
 /** Absolute path of `rel` in the tree at `root`, with the separator style of the folder it is in. */
 export function joinPath(root: string, rel: string): string {
   const ws = wsOf(root);
-  if (!ws) return joinDir(root, rel);
-  const i = rel.indexOf("/");
-  const [name, rest] = i < 0 ? [rel, ""] : [rel.slice(0, i), rel.slice(i + 1)];
-  const m = ws.items.find((x) => x.name === name);
-  // The tree's own root (and anything that is no member) stands for the workspace folder.
-  return m ? joinDir(effectiveWorkDir(m.path, m.workDir), rest) : ws.path;
+  if (ws) {
+    const i = rel.indexOf("/");
+    const [name, rest] = i < 0 ? [rel, ""] : [rel.slice(0, i), rel.slice(i + 1)];
+    const m = workspaceMounts(ws).find((x) => x.name === name);
+    // The tree's own root (and anything that is no mount) stands for the workspace folder.
+    return m ? joinDir(m.path, rest) : ws.path;
+  }
+  const wt = wtOf(root);
+  if (wt) {
+    const i = rel.indexOf("/");
+    const [name, rest] = i < 0 ? [rel, ""] : [rel.slice(0, i), rel.slice(i + 1)];
+    const m = worktreeMounts(wt).find((x) => x.name === name);
+    return m ? joinDir(m.path, rest) : wt.path;
+  }
+  return joinDir(root, rel);
+}
+
+function relFromMounts(mounts: { name: string; path: string }[], abs: string): string | null {
+  // The deepest mount wins (a selected subdir or worktree may sit inside another).
+  let best: { name: string; rel: string; len: number } | null = null;
+  for (const m of mounts) {
+    const r = relTo(m.path, abs);
+    if (r !== null && (!best || m.path.length > best.len)) best = { name: m.name, rel: r, len: m.path.length };
+  }
+  return best ? (best.rel ? `${best.name}/${best.rel}` : best.name) : null;
 }
 
 /** Path in the tree at `root` of the absolute path `abs`, or null if it is not in the tree. */
 export function relOf(root: string, abs: string): string | null {
   const ws = wsOf(root);
-  if (!ws) return relTo(root, abs);
-  // The deepest member wins (a worktree may sit inside another member's folder).
-  let best: { name: string; rel: string; len: number } | null = null;
-  for (const m of ws.items) {
-    const eff = effectiveWorkDir(m.path, m.workDir);
-    const r = relTo(eff, abs);
-    if (r !== null && (!best || eff.length > best.len)) best = { name: m.name, rel: r, len: eff.length };
-  }
-  return best ? (best.rel ? `${best.name}/${best.rel}` : best.name) : null;
+  if (ws) return relFromMounts(workspaceMounts(ws), abs);
+  const wt = wtOf(root);
+  if (wt) return relFromMounts(worktreeMounts(wt), abs);
+  return relTo(root, abs);
 }
 
 export function parentRel(rel: string): string {
