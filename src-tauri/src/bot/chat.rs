@@ -8,6 +8,7 @@ pub(super) struct Job {
     pub conversation: i64,
     pub model: String,
     pub edit: bool,
+    pub review: bool,
 }
 
 #[derive(Deserialize)]
@@ -55,11 +56,12 @@ fn prompt(
     edit: bool,
 ) -> Result<String> {
     let recent = list(db, "SELECT substr(message,1,1200) AS message,substr(reply,1,1200) AS reply,
-        (SELECT group_concat(task) FROM conversation_tasks WHERE conversation=c.id) AS taskIds
+        (SELECT group_concat(task) FROM conversation_tasks WHERE conversation=c.id) AS taskIds,
+        (SELECT state || ' ' || substr(summary,1,500) FROM deliveries WHERE conversation=c.id) AS delivery
         FROM (SELECT * FROM conversations WHERE reply IS NOT NULL ORDER BY id DESC LIMIT 10) c ORDER BY id")?;
     let mut tasks = list(
         db,
-        "SELECT id,sid,substr(goal,1,240) AS goal,state FROM tasks ORDER BY updated DESC LIMIT 50",
+        "SELECT id,sid,substr(goal,1,240) AS goal,state,(SELECT substr(report,1,600) FROM reviews WHERE task=tasks.id) AS acceptance FROM tasks ORDER BY updated DESC LIMIT 50",
     )?;
     store.read(|d| {
         for t in &mut tasks {
@@ -87,7 +89,7 @@ fn prompt(
 严禁创建或删除工作区，也不得委托他人执行这些操作。此类需求请提示用户在侧栏手动操作，jobs 为空。
 新工作按成员、分支和目录匹配。没有合适工作区、范围不明确或缺少关键条件时先追问，jobs 为空。无需执行的对话也返回空数组。
 跨区工作按职责拆分，每个工作区最多一个独立会话，明确共同的接口约定、边界和验证要求。依赖尚未确定时先分派前置工作，说明后续步骤。
-每项 goal 自包含且不超过 1500 字，不传递无关项目内容。仅当本次明确要求修改且 allowEdit 为真时 edit 才为真。若修改被禁用请提示用户切换到可编辑后重发。reply 只陈述计划，实际执行状态由 OC 提供。
+每项 goal 明确列出可核实的验收标准，保留用户指定的测试和限制。checking 表示正在验收，review 需人工核对。跨区交付以 delivery 为准，勿将局部通过视为整体完成。每项 goal 自包含且不超过 1500 字，不传递无关项目内容。仅当本次明确要求修改且 allowEdit 为真时 edit 才为真。若修改被禁用请提示用户切换到可编辑后重发。reply 只陈述计划，实际执行状态由 OC 提供。
 输入数据：{data}"#
     ))
 }
@@ -136,7 +138,7 @@ fn check_workspace(store: &Store, expected: &Workspace) -> Result<()> {
     Ok(())
 }
 
-async fn ask(agent: &str, bin: &str, model: &str, prompt: String) -> Result<String> {
+pub(super) async fn ask(agent: &str, bin: &str, model: &str, prompt: String) -> Result<String> {
     let task_id = new();
     // Never start the planner in an active repository or in OC's state directory.
     let cwd = std::env::temp_dir().join(format!("oc-planner-{task_id}"));
@@ -163,6 +165,7 @@ async fn route(
     agent: String,
     model: String,
     edit: bool,
+    review: bool,
 ) -> Result<String> {
     let store = app.state::<Store>();
     let (workspaces, bin, default) = store.read(|d| {
@@ -182,6 +185,12 @@ async fn route(
     let plan = parse(&answer, &workspaces, edit)?;
     bot.with(|db| {
         transact(db, |db| {
+            if review && !plan.jobs.is_empty() {
+                db.execute(
+                    "INSERT INTO review_batches VALUES(?,?)",
+                    params![id, plan.jobs.len() as i64],
+                )?;
+            }
             for task in plan.show.iter().take(50) {
                 db.execute(
                     "INSERT OR IGNORE INTO conversation_tasks SELECT ?,id FROM tasks WHERE id=?",
@@ -201,6 +210,7 @@ async fn route(
             conversation: id,
             model: model.clone(),
             edit: item.edit,
+            review,
         };
         let prepared = bot.with(|db| {
             transact(db, |db| {
@@ -236,6 +246,7 @@ pub(super) async fn send(
     agent: String,
     model: String,
     edit: bool,
+    review: bool,
 ) -> Result<()> {
     let message = field(&message, 6000)?;
     if !agent::is_valid_agent(&agent) || model.len() > 256 || model.chars().any(char::is_control) {
@@ -251,7 +262,7 @@ pub(super) async fn send(
         }
         Ok(db.last_insert_rowid())
     })?;
-    let reply = route(app, bot, id, message, agent, model, edit)
+    let reply = route(app, bot, id, message, agent, model, edit, review)
         .await
         .unwrap_or_else(|e| format!("调度失败：{e}"));
     bot.with(|db| {
@@ -335,6 +346,7 @@ mod tests {
                 conversation: 1,
                 model: "my-model".into(),
                 edit: item.edit,
+                review: false,
             };
             let (meta, text) = transact(&db, |db| prepare_job(db, &store, cmd, Some(&job)))?;
             assert_eq!(meta.agent, "codex");

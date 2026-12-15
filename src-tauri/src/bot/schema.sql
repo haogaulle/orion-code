@@ -123,5 +123,37 @@ CREATE VIEW authorized_requests AS
  SELECT r.* FROM requests r JOIN installs i ON i.id=r.channel
  WHERE i.approved=1 AND (r.task IS NULL OR EXISTS
     (SELECT 1 FROM grants WHERE channel=r.channel AND task=r.task));
-PRAGMA user_version=5;
+CREATE TABLE IF NOT EXISTS review_batches (
+ conversation INTEGER PRIMARY KEY REFERENCES conversations ON DELETE CASCADE,
+ expected INTEGER NOT NULL CHECK(expected>0)
+);
+CREATE TABLE IF NOT EXISTS reviews (
+ task INTEGER PRIMARY KEY REFERENCES tasks ON DELETE CASCADE,
+ conversation INTEGER NOT NULL REFERENCES review_batches ON DELETE CASCADE,
+ agent TEXT NOT NULL, model TEXT, access TEXT NOT NULL,
+ retries INTEGER NOT NULL DEFAULT 0 CHECK(retries BETWEEN 0 AND 2),
+ report TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS deliveries (
+ conversation INTEGER PRIMARY KEY REFERENCES review_batches ON DELETE CASCADE,
+ state TEXT NOT NULL DEFAULT 'checking', summary TEXT NOT NULL DEFAULT ''
+);
+CREATE TRIGGER IF NOT EXISTS invalidate_delivery AFTER DELETE ON reviews
+BEGIN
+ DELETE FROM deliveries WHERE conversation=OLD.conversation;
+END;
+INSERT OR IGNORE INTO deliveries(conversation)
+ SELECT b.conversation FROM review_batches b WHERE b.expected>1 AND b.expected=(
+  SELECT count(*) FROM reviews r JOIN tasks t ON t.id=r.task
+  WHERE r.conversation=b.conversation AND t.state='done' AND r.report<>'');
+UPDATE deliveries SET state='review',summary='汇总验收已中断，请核对各项结果。' WHERE state='checking';
+-- A manual follow-up, including IM handoff, ends the original authorization.
+CREATE TRIGGER IF NOT EXISTS end_review AFTER UPDATE OF turn,sid ON tasks
+WHEN (NEW.turn<>OLD.turn AND OLD.turn<>'' AND NEW.sid=OLD.sid)
+ OR (NEW.sid<>OLD.sid AND OLD.state<>'checking')
+BEGIN
+ DELETE FROM reviews WHERE task=NEW.id;
+END;
+UPDATE tasks SET state='interrupted' WHERE state='checking';
+PRAGMA user_version=6;
 COMMIT;

@@ -5,6 +5,7 @@ mod chat;
 mod knowledge;
 mod protocol;
 pub mod resident;
+mod review;
 
 use crate::{
     agent::{
@@ -33,7 +34,7 @@ pub struct Bot {
 }
 
 fn initialize(db: Db) -> Result<Db> {
-    if db.pragma_query_value(None, "user_version", |r| r.get::<_, i32>(0))? > 5 {
+    if db.pragma_query_value(None, "user_version", |r| r.get::<_, i32>(0))? > 6 {
         bail!("Nova 数据库版本较新，请升级 OC");
     }
     db.execute_batch(include_str!("schema.sql"))?;
@@ -81,6 +82,7 @@ fn revoke(db: &Db, task: i64) -> Result<()> {
 
 fn title(state: &str) -> &'static str {
     match state {
+        "checking" => "验收中",
         "running" => "执行中",
         "starting" => "启动中",
         "waiting" => "等你回答",
@@ -117,9 +119,17 @@ fn transition(db: &Db, sid: &str, turn: &str, state: &str, managed: bool) -> Res
                 params![id, turn, sid, now_ms()],
             )?;
         }
+        let checking = state == "done"
+            && db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM reviews WHERE task=?)",
+                [id],
+                |r| r.get::<_, bool>(0),
+            )?;
+        let next = if checking { "checking" } else { state };
         if db.execute(
-            "UPDATE tasks SET state=?,updated=? WHERE id=? AND turn=?",
-            params![state, now_ms(), id, turn],
+            "UPDATE tasks SET state=?1,updated=?2 WHERE id=?3 AND turn=?4
+             AND (?1='running' OR state IN ('running','waiting'))",
+            params![next, now_ms(), id, turn],
         )? == 0
         {
             return Ok(None);
@@ -133,7 +143,7 @@ fn transition(db: &Db, sid: &str, turn: &str, state: &str, managed: bool) -> Res
             protocol::notify(
                 db,
                 id,
-                &format!("T{id} · {}。在 OC 查看本轮记录。", title(state)),
+                &format!("T{id} · {}。在 OC 查看本轮记录。", title(next)),
             )?;
         }
         Ok(Some(id))
@@ -144,6 +154,9 @@ pub fn record(app: &AppHandle, sid: &str, turn: &str, state: &str, managed: bool
     let bot = app.state::<Bot>();
     match bot.with(|db| transition(db, sid, turn, state, managed)) {
         Ok(Some(id)) if state != "running" => {
+            if state == "done" && review::schedule(app, id, turn) {
+                return;
+            }
             let _ = app.emit("bot-progress", format!("Nova · T{id} {}", title(state)));
         }
         Err(e) => log::error!("Bot 记录轮次失败 {e}"),
@@ -315,6 +328,7 @@ fn snapshot(db: &Db, bot: &Bot, store: &Store) -> Result<Value> {
     audit(db, store)?;
     Ok(json!({
         "chat":list(db,"SELECT * FROM conversations ORDER BY id")?,
+        "batches":list(db,"SELECT conversation,expected,state,summary FROM review_batches LEFT JOIN deliveries USING(conversation)")?,
         "links":list(db,"SELECT * FROM conversation_tasks ORDER BY task")?,
         "branches":list(db,"SELECT id,task,path,source,branch,repo,base FROM branches ORDER BY id DESC")?,
         "operations":list(db,"SELECT * FROM operations ORDER BY at DESC LIMIT 200")?,
@@ -323,7 +337,7 @@ fn snapshot(db: &Db, bot: &Bot, store: &Store) -> Result<Value> {
         "background":resident::enabled(db)?,
         "tray":bot.tray.load(std::sync::atomic::Ordering::Relaxed),
         "knowledge":list(db,"SELECT id,task,sid,scope,name,value,state,at FROM knowledge ORDER BY at DESC")?,
-        "tasks":list(db,"SELECT id,sid,goal,note,state,updated,managed FROM tasks ORDER BY updated DESC")?,
+        "tasks":list(db,"SELECT id,sid,goal,note,state,updated,managed,conversation AS batch,retries,report FROM tasks LEFT JOIN reviews ON task=id ORDER BY updated DESC")?,
         "history":list(db,"SELECT * FROM history ORDER BY at DESC LIMIT 300")?,
         "memory":list(db,"SELECT * FROM memory ORDER BY updated DESC")?,
         "channels":list(db,"SELECT id,exe,script,peer,approved,code,expires,(SELECT count(*) FROM outbox WHERE channel=installs.id AND state='unknown') AS uncertain FROM installs")?,
@@ -342,6 +356,11 @@ pub enum Command {
         agent: String,
         model: String,
         edit: bool,
+        #[serde(default)]
+        review: bool,
+    },
+    CancelReview {
+        id: i64,
     },
     Knowledge {
         id: i64,
@@ -456,6 +475,14 @@ fn local(app: &AppHandle, bot: &Bot, db: &Db, cmd: Command) -> Result<Value> {
     let store = app.state::<Store>();
     match cmd {
         Snapshot => return snapshot(db, bot, &store),
+        CancelReview { id } => {
+            db.execute(
+                "UPDATE tasks SET state='review',updated=? WHERE id=? AND state='checking'",
+                params![now_ms(), id],
+            )?;
+            db.execute("DELETE FROM reviews WHERE task=? AND EXISTS(
+                SELECT 1 FROM tasks WHERE id=task AND state IN ('waiting','review','running','starting'))", [id])?;
+        }
         Knowledge { id, accept } => knowledge::review(db, &store, id, accept)?,
         Background { enabled } => {
             if enabled && !bot.tray.load(std::sync::atomic::Ordering::Relaxed) {
@@ -679,7 +706,7 @@ fn prepare_job(
             audit(db, store)?;
             let (task,sid,goal,note,prompt,old,channel)=db.query_row(
              "SELECT t.id,t.sid,t.goal,t.note,r.prompt,t.roots,r.channel FROM authorized_requests r JOIN tasks t ON t.id=r.task
-              WHERE r.id=? AND r.at>? AND t.managed=1 AND NOT EXISTS(SELECT 1 FROM operations o WHERE o.task=t.id AND o.state='running') AND t.state NOT IN ('running','starting','waiting')",
+              WHERE r.id=? AND r.at>? AND t.managed=1 AND NOT EXISTS(SELECT 1 FROM operations o WHERE o.task=t.id AND o.state='running') AND t.state NOT IN ('running','starting','waiting','checking')",
              params![id,now_ms()-86_400_000],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?,r.get::<_,String>(4)?,r.get::<_,String>(5)?,r.get::<_,String>(6)?))).optional()?.ok_or("任务忙、授权变化或请求已失效")?;
             let m = store
                 .read(|d| d.sessions.iter().find(|s| s.id == sid).cloned())
@@ -734,6 +761,11 @@ fn prepare_job(
                     "INSERT INTO conversation_tasks VALUES(?,?)",
                     params![job.conversation, task],
                 )?;
+                if job.review {
+                    db.execute("INSERT INTO reviews(task,conversation,agent,model,access) VALUES(?,?,?,?,?)",
+                        params![task,job.conversation,m.agent,m.model,m.access])?;
+                    prompt.push_str(review::VERIFY);
+                }
             }
             (task, false)
         };
@@ -764,8 +796,9 @@ pub async fn bot_command(app: AppHandle, cmd: Command) -> Result<Value> {
             agent,
             model,
             edit,
+            review,
         } => {
-            chat::send(&app, &bot, message, agent, model, edit).await?;
+            chat::send(&app, &bot, message, agent, model, edit, review).await?;
             Ok(Value::Null)
         }
         Command::Connect { channel } => {

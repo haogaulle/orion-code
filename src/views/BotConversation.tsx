@@ -9,7 +9,7 @@ import { bot, type Board, type Task } from "../lib/bot";
 import { localStorageGet, localStorageSet, run, useStore } from "../lib/store";
 import type { AgentKind, Scope, SessionMeta } from "../lib/types";
 import { errMsg } from "../lib/util";
-import { BotTasks, states } from "./BotTasks";
+import { BotTasks, taskLabel } from "./BotTasks";
 
 type Props = {
   data: Board;
@@ -20,7 +20,7 @@ type Props = {
   refresh: () => Promise<void>;
 };
 
-function Progress({ task, label, jump, details }: Pick<Props, "label" | "jump" | "details"> & { task: Task }) {
+function Progress({ task, label, jump, details, refresh }: Pick<Props, "refresh" | "label" | "jump" | "details"> & { task: Task }) {
   const session = useStore((s) => s.sessions.find((m) => m.id === task.sid));
   const [expanded, setExpanded] = useState(false);
   const [answer, setAnswer] = useState("");
@@ -53,10 +53,24 @@ function Progress({ task, label, jump, details }: Pick<Props, "label" | "jump" |
         <strong>
           T{task.id} · {session ? label(session.scope) : "正在同步会话…"}
         </strong>
-        <span className={"bot-state " + task.state}>{states[task.state] ?? "待处理"}</span>
+        <span className={"bot-state " + task.state}>{taskLabel(task)}</span>
       </div>
       <p>{task.goal}</p>
-      {answer && <p className="bot-result">{answer}</p>}
+      {!!task.batch && (
+        <div className="bot-acceptance">
+          <div className="bot-row">
+            <strong>{task.state === "done" ? "交付报告" : task.state === "review" ? "需人工核对" : "自主验收"} · 返工 {task.retries}/2</strong>
+            {["starting", "running", "waiting", "checking"].includes(task.state) && (
+              <button className="btn sm ghost" title="停用后不再自动验收或返工，已启动的会话继续运行"
+                onClick={() => run(async () => { await bot({ op: "cancelReview", id: task.id }); await refresh(); })}>
+                停用自动跟进
+              </button>
+            )}
+          </div>
+          {task.report && <p>{task.report}</p>}
+        </div>
+      )}
+      {!task.report && answer && <p className="bot-result">{answer}</p>}
       <div className="bot-actions">
         {session && (
           <small>
@@ -110,6 +124,28 @@ function timeline(data: Board) {
   return [...turns.values(), ...events].sort((a, b) => a.at - b.at);
 }
 
+function Delivery({ jobs, conversation, batches }: { jobs: Task[]; conversation: number; batches: Board["batches"] }) {
+  const batch = batches?.find((b) => b.conversation === conversation);
+  if (!batch) return null;
+  const planned = jobs.filter((t) => t.batch === conversation);
+  const passed = planned.filter((t) => t.state === "done" && t.report).length;
+  const pending = planned.filter((t) => ["starting", "running", "waiting", "checking"].includes(t.state)).length;
+  const remaining = batch.expected - passed - pending;
+  const allPassed = passed === batch.expected;
+  const complete = allPassed && (batch.expected === 1 || batch.state === "done");
+  const title = complete ? "本次分派全部验收通过" : allPassed
+    ? batch.state === "review" ? "交付需人工核对" : "正在核对跨工作区结果"
+    : remaining ? "有任务需核对" : "正在跟进";
+  return (
+    <div className="bot-delivery" role="status">
+      <strong>{title}</strong>
+      <span>通过 {passed}/{batch.expected} · 进行中 {pending} · 待核对或未跟进 {remaining}</span>
+      {allPassed && batch.summary && <p>{batch.summary}</p>}
+      {complete && <small>下方报告仅覆盖本次分派。提交与推送需另行审批。</small>}
+    </div>
+  );
+}
+
 function Thinking() {
   return <div className="thinking"><span className="spinner" /> 正在分析需求和工作区…</div>;
 }
@@ -125,6 +161,7 @@ export function BotConversation({ data, refresh, showTasks, ...props }: Props) {
     () => AGENT_KINDS.find((a) => a === localStorageGet("bot.agent")) ?? settings?.defaultAgent ?? "codex",
   );
   const [model, setModel] = useState(() => localStorageGet("bot.model." + agent) ?? "");
+  const [review, setReview] = useState(false);
   const [edit, setEdit] = useState(false);
   const draft = useStore((s) => s.botDraft);
   const [sending, setSending] = useState("");
@@ -173,7 +210,7 @@ export function BotConversation({ data, refresh, showTasks, ...props }: Props) {
     setSending(message);
     setDraft("");
     try {
-      await bot({ op: "chat", message, agent, model: model.trim(), edit });
+      await bot({ op: "chat", message, agent, model: model.trim(), edit, review });
     } catch (e) {
       if (!useStore.getState().botDraft) setDraft(message);
       useStore.getState().toast(errMsg(e), "error");
@@ -238,13 +275,14 @@ export function BotConversation({ data, refresh, showTasks, ...props }: Props) {
               ) : (
                 <ChatItemView item={{ id: "reply-" + turn.id, kind: "assistant", ts: turn.at, text: turn.reply }} />
               )}
-              {turn.jobs.length > 1 && (
+              <Delivery jobs={turn.jobs} conversation={turn.id} batches={data.batches} />
+              {turn.jobs.length > 1 && !data.batches?.some((b) => b.conversation === turn.id) && (
                 <small>
                   共 {turn.jobs.length} 个会话 · {turn.jobs.filter((t) => t.state === "done").length} 个已结束
                 </small>
               )}
               {turn.jobs.map((task) => (
-                <Progress key={task.id} task={task} {...props} />
+                <Progress key={task.id} task={task} refresh={refresh} {...props} />
               ))}
             </Fragment>
           ))}
@@ -274,6 +312,11 @@ export function BotConversation({ data, refresh, showTasks, ...props }: Props) {
               }
             }}
           />
+          <label className="bot-auto-review">
+            <input type="checkbox" checked={review} disabled={busy} onChange={(event) => setReview(event.target.checked)} />
+            自主验收
+            <small>{review ? "同一 Agent 复核回复和工具输出，按原权限最多返工 2 次，会额外消耗额度" : "开启后可自动返工"}</small>
+          </label>
           <div className="composer-bar">
             <Picker
               label={AGENT_LABEL[agent]}

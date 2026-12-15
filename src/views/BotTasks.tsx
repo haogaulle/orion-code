@@ -5,6 +5,7 @@ import type { Scope, SessionMeta } from "../lib/types";
 import { timeAgo } from "../lib/util";
 
 export const states: Record<string, string> = {
+  checking: "验收中",
   waiting: "等你回答",
   interrupted: "已中断",
   review: "待核对",
@@ -14,6 +15,12 @@ export const states: Record<string, string> = {
   running: "执行中",
   starting: "启动中",
 };
+
+export function taskLabel(task: Task) {
+  if (task.batch && task.state === "done" && task.report) return "验收通过";
+  if (task.retries && ["running", "starting"].includes(task.state)) return "返工中";
+  return states[task.state] ?? "待处理";
+}
 
 type Props = {
   tasks: Task[];
@@ -31,7 +38,7 @@ export function BotTasks({ tasks, label, jump, locate }: Props) {
   // The snapshot is newest first. Keep that order within each group.
   for (const task of tasks) {
     if (task.state === "done" || task.state === "stopped") ended.push(task);
-    else if (task.state === "running" || task.state === "starting") active.push(task);
+    else if (task.state === "checking" || task.state === "running" || task.state === "starting") active.push(task);
     else attention.push(task);
   }
   function row(task: Task) {
@@ -41,7 +48,7 @@ export function BotTasks({ tasks, label, jump, locate }: Props) {
       <li className="bot-task" key={task.id}>
         <button className="bot-locate" title={`在对话中定位 T${task.id}\n${task.goal}`} onClick={() => locate(task.id)}>
           <span className="bot-row">
-            <span className={"bot-state " + task.state}>{states[task.state] ?? "待处理"}</span>
+            <span className={"bot-state " + task.state}>{taskLabel(task)}</span>
             <small>{timeAgo(task.updated)}</small>
           </span>
           <span className="bot-goal">{task.goal}</span>

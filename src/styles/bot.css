@@ -127,6 +127,7 @@
   border-radius: 50%;
   background: currentColor;
 }
+.bot-state.checking,
 .bot-state.starting,
 .bot-state.running {
   color: var(--accent);
@@ -380,3 +381,23 @@
 .bot-request {
   overflow-wrap: anywhere;
 }
+
+.bot-auto-review, .bot-delivery {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px 8px;
+  font-size: 12px;
+  padding: 5px 0;
+}
+.bot-auto-review { cursor: pointer; }
+.bot-auto-review input { accent-color: var(--accent); margin: 0; }
+.bot-auto-review small, .bot-delivery small { color: var(--muted); }
+.bot-acceptance {
+  margin: 8px 0;
+  padding: 4px 10px;
+  border-left: 2px solid var(--accent);
+  font-size: 12px;
+}
+.bot-delivery p { flex-basis: 100%; margin: 0; line-height: 1.6; }
+.bot-delivery p, .bot-acceptance p { white-space: pre-wrap; overflow-wrap: anywhere; }
