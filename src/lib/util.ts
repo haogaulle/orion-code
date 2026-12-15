@@ -41,10 +41,82 @@ export function relTo(root: string, p: string): string | null {
   return null;
 }
 
+/** Normalise a relative working directory inside a worktree (`""` for root), or null if absolute or escaping via `..`. */
+export function cleanRelWorkDir(raw: string): string | null {
+  const c = raw.trim().replace(/\\/g, "/");
+  if (c.startsWith("/") || /^[a-z]:/i.test(c)) return null;
+  const parts: string[] = [];
+  for (const p of c.split("/")) {
+    if (!p || p === ".") continue;
+    if (p === "..") return null;
+    parts.push(p);
+  }
+  return parts.join("/");
+}
+
 /** Join a worktree root with its optional relative working directory. */
 export function effectiveWorkDir(root: string, workDir?: string | null): string {
   const rel = workDir?.trim().replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
   return rel ? `${normPath(root)}/${rel}` : normPath(root);
+}
+
+/** Join a worktree root with its list of configured working directories (returns `[root]` when empty). */
+export function effectiveWorkDirs(root: string, workDirs?: string[] | null): string[] {
+  const list = (workDirs ?? []).filter((d) => d.trim().length > 0);
+  return list.length ? list.map((d) => effectiveWorkDir(root, d)) : [normPath(root)];
+}
+
+/** Primary effective working directory (first configured directory, or `root` when empty). */
+export function primaryWorkDir(root: string, workDirs?: string[] | null): string {
+  const first = (workDirs ?? []).find((d) => d.trim().length > 0);
+  return effectiveWorkDir(root, first);
+}
+
+/**
+ * Compute unique, readable single-segment labels for a list of normalised relative directories.
+ * Matches backend `worktrees::dir_labels` identically so virtual mount names stay in sync.
+ */
+export function workDirLabels(dirs: string[]): string[] {
+  const segs = dirs.map((d) => d.split("/").filter(Boolean));
+  const depth = segs.map(() => 1);
+  const make = (i: number, d: number) => {
+    const s = segs[i];
+    const take = Math.min(d, s.length);
+    return s.slice(s.length - take).join("-") || "dir";
+  };
+  for (;;) {
+    const cands = segs.map((_, i) => make(i, depth[i]).toLowerCase());
+    let grew = false;
+    for (let i = 0; i < segs.length; i++) {
+      if (depth[i] < segs[i].length && cands.some((c, j) => j !== i && c === cands[i])) {
+        depth[i] += 1;
+        grew = true;
+      }
+    }
+    if (!grew) break;
+  }
+  const used: string[] = [];
+  const out: string[] = [];
+  for (let i = 0; i < segs.length; i++) {
+    const base = make(i, depth[i]);
+    let name = base;
+    if (used.some((u) => u.toLowerCase() === name.toLowerCase())) {
+      let n = 2;
+      while (used.some((u) => u.toLowerCase() === `${base}-${n}`.toLowerCase())) n++;
+      name = `${base}-${n}`;
+    }
+    used.push(name);
+    out.push(name);
+  }
+  return out;
+}
+
+/** Compact display summary for configured working directories (e.g. `services/payment +2`). */
+export function formatWorkDirsSummary(workDirs?: string[] | null): string {
+  const list = workDirs ?? [];
+  if (list.length === 0) return "";
+  if (list.length === 1) return list[0];
+  return `${list[0]} +${list.length - 1}`;
 }
 
 export const GRAPH_COLORS = [

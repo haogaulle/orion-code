@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState } from "react";
 import { api } from "../lib/api";
+import { workspaceMounts } from "../lib/files";
 import { findWorktree, linkedWorktrees, useStore } from "../lib/store";
 import type { Repo, Scope, SessionMeta, Workspace, WorktreeEntry } from "../lib/types";
-import { baseName, effectiveWorkDir, errMsg, samePath } from "../lib/util";
+import { baseName, effectiveWorkDir, errMsg, formatWorkDirsSummary, samePath } from "../lib/util";
 import { Icon } from "./Icon";
 import { Modal } from "./Modal";
 
@@ -33,11 +34,12 @@ export function describeExtraScope(
   if (scope.kind === "workspace") {
     const w = workspaces.find((x) => x.id === scope.id);
     if (!w) return { icon: "workspace", label: scope.id, title: "原工作区已移除", missing: true };
-    const lines = w.items.map((i) => `${i.name} (${i.branch}): ${effectiveWorkDir(i.path, i.workDir)}`);
+    const mounts = workspaceMounts(w);
+    const lines = mounts.map((m) => `${m.name} (${m.item.branch}): ${m.path}`);
     return {
       icon: "workspace",
       label: w.name,
-      sub: w.items.length ? `${w.items.length}` : "空",
+      sub: mounts.length ? `${mounts.length}` : "空",
       title: `工作区：${w.name}${lines.length ? `\n${lines.join("\n")}` : "\n（空工作区）"}`,
       missing: w.items.length === 0,
     };
@@ -47,13 +49,19 @@ export function describeExtraScope(
     const repo = repos.find((r) => r.id === found.repoId);
     const branch = found.entry.branch ?? (found.entry.shortHead ? `@${found.entry.shortHead}` : baseName(scope.id));
     const label = repo ? `${repo.name} · ${branch}` : branch;
-    const eff = effectiveWorkDir(found.entry.path, found.entry.workDir);
-    const missing = !found.entry.exists || !found.entry.workDirExists;
+    const dirs = found.entry.workDirs ?? [];
+    const missingSet = new Set(found.entry.missingWorkDirs ?? []);
+    const allMissing = dirs.length > 0 && missingSet.size === dirs.length;
+    const missing = !found.entry.exists || allMissing;
+    const dirLines = dirs.map((d) => `  - ${d}${missingSet.has(d) ? "（不存在）" : ""}: ${effectiveWorkDir(found.entry.path, d)}`);
+    const title = dirs.length
+      ? `工作树根目录：${found.entry.path}\n工作目录：\n${dirLines.join("\n")}${repo ? `\n仓库：${repo.name}` : ""}\n分支：${branch}${missing ? "\n目录不存在" : ""}`
+      : `工作树：${found.entry.path}${repo ? `\n仓库：${repo.name}` : ""}\n分支：${branch}${missing ? "\n目录不存在" : ""}`;
     return {
       icon: "branch",
       label,
-      sub: found.entry.workDir ?? undefined,
-      title: `工作树：${eff}${found.entry.workDir ? `\n工作目录：${found.entry.workDir}\n工作树根目录：${found.entry.path}` : ""}${repo ? `\n仓库：${repo.name}` : ""}\n分支：${branch}${missing ? "\n目录不存在" : ""}`,
+      sub: formatWorkDirsSummary(dirs) || undefined,
+      title,
       missing,
     };
   }
@@ -159,7 +167,8 @@ export function AddExtraDirsDialog({
       .filter((w) => !sameScope(session.scope, { kind: "workspace", id: w.id }))
       .map((w): Candidate => {
         const sc: Scope = { kind: "workspace", id: w.id };
-        const members = w.items.map((i) => i.name).join(" · ");
+        const mounts = workspaceMounts(w);
+        const members = mounts.map((m) => m.name).join(" · ");
         const disabledReason = isAlreadyAdded(sc) ? "已添加" : w.items.length === 0 ? "空工作区" : undefined;
         return {
           key: `workspace:${w.id}`,
@@ -167,8 +176,8 @@ export function AddExtraDirsDialog({
           icon: "workspace",
           label: w.name,
           sub: members || "空工作区",
-          title: w.items.length ? w.items.map((i) => `${i.name} (${i.branch}): ${effectiveWorkDir(i.path, i.workDir)}`).join("\n") : "空工作区",
-          searchText: `${w.name} ${members} ${w.items.map((i) => `${i.path} ${i.workDir ?? ""}`).join(" ")}`.toLowerCase(),
+          title: mounts.length ? mounts.map((m) => `${m.name} (${m.item.branch}): ${m.path}`).join("\n") : "空工作区",
+          searchText: `${w.name} ${members} ${w.items.map((i) => `${i.path} ${(i.workDirs ?? []).join(" ")}`).join(" ")}`.toLowerCase(),
           disabledReason,
         };
       })
@@ -180,26 +189,34 @@ export function AddExtraDirsDialog({
           const sc: Scope = { kind: "worktree", id: w.path };
           if (sameScope(session.scope, sc)) return null;
           const branch = w.branch ?? (w.shortHead ? `@${w.shortHead}` : baseName(w.path));
-          const eff = effectiveWorkDir(w.path, w.workDir);
+          const dirs = w.workDirs ?? [];
+          const missingSet = new Set(w.missingWorkDirs ?? []);
+          const allMissing = dirs.length > 0 && missingSet.size === dirs.length;
+          const partialMissing = missingSet.size > 0 && !allMissing;
+          const summary = formatWorkDirsSummary(dirs);
           const disabledReason = isAlreadyAdded(sc)
             ? "已添加"
             : !w.exists
               ? "目录不存在"
-              : !w.workDirExists
+              : allMissing
                 ? "工作目录不存在"
                 : inPrimary(w.path)
                   ? "已在当前目录"
                   : inAttached(w.path)
                     ? "已包含"
                     : undefined;
+          const dirLines = dirs.map((d) => `  - ${d}${missingSet.has(d) ? "（不存在）" : ""}: ${effectiveWorkDir(w.path, d)}`);
+          const title = dirs.length
+            ? `工作树根目录：${w.path}\n工作目录：\n${dirLines.join("\n")}\n仓库：${r.name}\n分支：${branch}`
+            : `${w.path}\n仓库：${r.name}\n分支：${branch}`;
           return {
             key: `worktree:${w.path}`,
             scope: sc,
             icon: "branch",
             label: branch,
-            sub: w.workDir ? `${r.name} · ${w.workDir}` : `${r.name} · ${baseName(w.path)}`,
-            title: `${eff}${w.workDir ? `\n工作目录：${w.workDir}\n工作树根目录：${w.path}` : ""}\n仓库：${r.name}\n分支：${branch}`,
-            searchText: `${branch} ${r.name} ${baseName(w.path)} ${w.workDir ?? ""} ${w.path}`.toLowerCase(),
+            sub: summary ? `${r.name} · ${summary}${partialMissing ? "（部分缺失）" : ""}` : `${r.name} · ${baseName(w.path)}`,
+            title,
+            searchText: `${branch} ${r.name} ${baseName(w.path)} ${dirs.join(" ")} ${w.path}`.toLowerCase(),
             disabledReason,
           };
         }),

@@ -186,10 +186,10 @@ pub async fn worktree_action(app: AppHandle, path: String, action: worktrees::Wo
 
 // ---------- open with ----------
 
-/// `target`: "explorer" or an opener id. For workspaces opened in VS Code,
-/// the generated .code-workspace file is used so every worktree is a root.
+/// `target`: "explorer" or an opener id. For workspaces (or multi-workdir worktrees) opened
+/// in VS Code, a generated `.code-workspace` file is used so every directory opens as a root.
 #[tauri::command]
-pub fn open_path(store: S<'_>, path: String, target: String, workspace_id: Option<String>) -> Result<()> {
+pub fn open_path(store: S<'_>, path: String, target: String, workspace_id: Option<String>, worktree_path: Option<String>) -> Result<()> {
     if target == "explorer" {
         return open::reveal(&path);
     }
@@ -201,6 +201,10 @@ pub fn open_path(store: S<'_>, path: String, target: String, workspace_id: Optio
         if let Some(ws) = workspace_id.and_then(|id| store.read(|d| d.workspaces.iter().find(|w| w.id == id).cloned())) {
             let f = workspace::code_workspace_file(&ws);
             if f.exists() {
+                p = f.to_string_lossy().into_owned();
+            }
+        } else if let Some(wt) = worktree_path {
+            if let Some(f) = worktrees::write_code_workspace_file(&store, &wt) {
                 p = f.to_string_lossy().into_owned();
             }
         }
@@ -522,12 +526,17 @@ pub fn term_close(terms: State<'_, Arc<terminal::Terminals>>, id: String) {
 
 // ---------- files ----------
 //
-// `root` is a folder, or `orion-ws:<id>` for a workspace: its tree shows each
-// member as a top-level folder, wherever the member really is.
+// `root` is a folder, `orion-ws:<id>` for a workspace, or `orion-wt:<path>` for a
+// worktree combining 2+ working directories: its tree shows each mounted folder
+// as a top-level folder, wherever it really is on disk.
+
+fn virtual_mounts(store: &Store, root: &str) -> Option<Vec<(String, String)>> {
+    workspace::mounts(store, root).or_else(|| worktrees::mounts(store, root))
+}
 
 /// (folder, path in it, prefix turning paths in it back into tree paths).
 fn locate(app: &AppHandle, root: &str, rel: &str) -> Result<(String, String, String)> {
-    match workspace::mounts(&store(app), root) {
+    match virtual_mounts(&store(app), root) {
         Some(m) => files::locate(&m, rel),
         None => Ok((root.to_string(), rel.to_string(), String::new())),
     }
@@ -536,7 +545,7 @@ fn locate(app: &AppHandle, root: &str, rel: &str) -> Result<(String, String, Str
 #[tauri::command]
 pub async fn fs_list_dir(app: AppHandle, root: String, rel: String) -> Result<Vec<files::Entry>> {
     blocking(move || {
-        if let Some(m) = workspace::mounts(&store(&app), &root).filter(|_| rel.trim_matches(['/', '\\']).is_empty()) {
+        if let Some(m) = virtual_mounts(&store(&app), &root).filter(|_| rel.trim_matches(['/', '\\']).is_empty()) {
             return Ok(files::list_mounts(&m));
         }
         let (root, rel, _) = locate(&app, &root, &rel)?;
@@ -589,7 +598,7 @@ pub async fn fs_rename(app: AppHandle, root: String, from: String, to: String) -
         let (src_root, from, prefix) = locate(&app, &root, &from)?;
         let (dst_root, to, _) = locate(&app, &root, &to)?;
         if src_root != dst_root {
-            crate::bail!("不能在工作区的不同仓库或工作树之间移动文件");
+            crate::bail!("不能在不同的工作目录之间移动文件");
         }
         Ok(format!("{prefix}{}", files::rename(&src_root, &from, &to)?))
     })
@@ -607,7 +616,7 @@ pub async fn fs_delete(app: AppHandle, root: String, rel: String) -> Result<()> 
 
 #[tauri::command]
 pub async fn fs_index(app: AppHandle, root: String) -> Result<Vec<String>> {
-    blocking(move || match workspace::mounts(&store(&app), &root) {
+    blocking(move || match virtual_mounts(&store(&app), &root) {
         Some(m) => Ok(files::index_mounts(&m)),
         None => files::index(&root),
     })

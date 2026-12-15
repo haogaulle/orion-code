@@ -119,10 +119,13 @@ pub fn remove(store: &Store, id: &str) -> Result<()> {
     if !linked.is_empty() {
         store.write(|d| {
             for l in &linked {
-                d.remove_worktree_work_dir(l);
+                d.remove_worktree_work_dirs(l);
             }
             Ok(())
         })?;
+        for l in &linked {
+            crate::worktrees::remove_code_workspace_file(store, l);
+        }
     }
     store.drop_sessions(|s| matches!(s, crate::store::Scope::Worktree(p) if linked.iter().any(|l| crate::worktrees::same_path(l, p))))?;
     store.prune_extra_scopes(|s| {
