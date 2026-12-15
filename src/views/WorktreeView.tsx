@@ -2,9 +2,9 @@ import { useState } from "react";
 import { api } from "../lib/api";
 import { findWorktree, run, scopeKey, useStore } from "../lib/store";
 import { paneCount, useTerms } from "../lib/terminal";
-import { dirtyCount, useFiles } from "../lib/files";
+import { dirtyCount, useFiles, validWorkDirs, worktreeMounts, wtRoot } from "../lib/files";
 import type { Scope } from "../lib/types";
-import { baseName, effectiveWorkDir } from "../lib/util";
+import { baseName, effectiveWorkDir, effectiveWorkDirs } from "../lib/util";
 import { MenuItem, openMenu } from "../components/ContextMenu";
 import { confirmDialog, promptDialog } from "../components/Dialogs";
 import { Icon } from "../components/Icon";
@@ -24,7 +24,7 @@ import { TerminalPanel } from "./TerminalPanel";
 /**
  * One linked worktree of an imported repository as a unit of work of its own:
  * AI sessions, files, terminal, history and changes all rooted at the worktree
- * (or its configured working directory inside a monorepo).
+ * (or its configured working directory / combination of directories inside a monorepo).
  */
 export function WorktreeView({ path }: { path: string }) {
   const worktrees = useStore((s) => s.worktrees);
@@ -60,10 +60,16 @@ export function WorktreeView({ path }: { path: string }) {
 
   const w = found.entry;
   const name = baseName(w.path);
-  const effectivePath = effectiveWorkDir(w.path, w.workDir);
-  const activeDir = w.workDirExists ? effectivePath : w.path;
+  const dirs = w.workDirs ?? [];
+  const missingDirs = w.missingWorkDirs ?? [];
+  const missingSet = new Set(missingDirs);
+  const validDirs = validWorkDirs(w);
+  const mounts = worktreeMounts(w);
+  const allEffective = effectiveWorkDirs(w.path, dirs);
+  const primaryActiveDir = validDirs.length > 0 ? effectiveWorkDir(w.path, validDirs[0]) : w.path;
   // Run configurations come from the repository and run relative to the worktree root.
   const runs: RunTarget[] = w.exists ? [{ repo, base: w.path }] : [];
+
   const act = async (action: Parameters<typeof api.worktreeAction>[1]) => {
     const r = await run(() => api.worktreeAction(repo.path, action));
     if (!r) return;
@@ -74,8 +80,8 @@ export function WorktreeView({ path }: { path: string }) {
     bumpGit();
   };
 
-  const saveWorkDir = async (wd: string | null) => {
-    const r = await api.worktreeAction(repo.path, { op: "setWorkDir", path: w.path, workDir: wd });
+  const saveWorkDirs = async (workDirs: string[]) => {
+    const r = await api.worktreeAction(repo.path, { op: "setWorkDirs", path: w.path, workDirs });
     useStore.getState().toast(r.message, "success");
     await Promise.all([refresh(), loadWorktrees(repo.id)]);
     bumpGit();
@@ -94,10 +100,20 @@ export function WorktreeView({ path }: { path: string }) {
   };
 
   const menu: MenuItem[] = [
-    { label: w.workDir ? "修改工作目录…" : "设置工作目录…", disabled: w.isMain || !w.exists, onClick: () => setEditingWorkDir(true) },
+    { label: dirs.length > 0 ? "修改工作目录…" : "设置工作目录…", disabled: w.isMain || !w.exists, onClick: () => setEditingWorkDir(true) },
     { separator: true },
-    { label: w.workDir ? "复制工作目录路径" : "复制路径", onClick: () => navigator.clipboard.writeText(effectivePath) },
-    ...(w.workDir ? [{ label: "复制工作树根路径", onClick: () => navigator.clipboard.writeText(w.path) }] : []),
+    ...(dirs.length > 1
+      ? [
+          { label: "复制全部工作目录路径", onClick: () => navigator.clipboard.writeText(allEffective.join("\n")) },
+          { label: "复制主工作目录路径", onClick: () => navigator.clipboard.writeText(allEffective[0]) },
+          { label: "复制工作树根路径", onClick: () => navigator.clipboard.writeText(w.path) },
+        ]
+      : dirs.length === 1
+        ? [
+            { label: "复制工作目录路径", onClick: () => navigator.clipboard.writeText(allEffective[0]) },
+            { label: "复制工作树根路径", onClick: () => navigator.clipboard.writeText(w.path) },
+          ]
+        : [{ label: "复制路径", onClick: () => navigator.clipboard.writeText(w.path) }]),
     { label: `打开源仓库「${repo.name}」`, onClick: () => select({ kind: "repo", id: repo.id }) },
     ...w.workspaces.map((x) => ({ label: `前往工作区「${x.name}」`, onClick: () => select({ kind: "workspace", id: x.id }) })),
     { separator: true },
@@ -124,12 +140,28 @@ export function WorktreeView({ path }: { path: string }) {
     { label: w.exists ? "删除工作树…" : "删除失效记录", danger: true, disabled: w.isMain, onClick: remove },
   ];
 
-  const termPlaces = w.workDir && w.workDirExists
+  const termPlaces = validDirs.length > 0
     ? [
-        { path: effectivePath, label: w.workDir },
+        ...validDirs.map((rel, i) => ({
+          path: effectiveWorkDir(w.path, rel),
+          label: validDirs.length > 1 && i === 0 ? `${rel}（主）` : rel,
+        })),
         { path: w.path, label: `${name}（根目录）` },
       ]
     : [{ path: w.path, label: name }];
+
+  const filesRoot = validDirs.length >= 2 ? wtRoot(w.path) : validDirs.length === 1 ? effectiveWorkDir(w.path, validDirs[0]) : w.path;
+  const filesRootSig = validDirs.length >= 2 ? validDirs.join("\u0000") : undefined;
+  const filesRootName = validDirs.length === 1 ? baseName(effectiveWorkDir(w.path, validDirs[0])) : name;
+  const filesDirBadges = validDirs.length >= 2
+    ? Object.fromEntries(mounts.map((m) => [m.name, m.rel !== m.name ? m.rel : ""]))
+    : undefined;
+
+  const shownDirPills = dirs.length <= 3 ? dirs : dirs.slice(0, 2);
+  const hiddenDirCount = dirs.length - shownDirPills.length;
+  const allDirsTitle = dirs.length
+    ? `工作目录：\n${dirs.map((d, i) => `  ${dirs.length > 1 && i === 0 ? "[主] " : ""}${d}${missingSet.has(d) ? "（不存在）" : ""}: ${effectiveWorkDir(w.path, d)}`).join("\n")}\n工作树根目录：${w.path}\n源仓库：${repo.name}`
+    : w.path;
 
   return (
     <div className="view">
@@ -142,13 +174,29 @@ export function WorktreeView({ path }: { path: string }) {
             {!!o?.ahead && <span className="badge">↑{o.ahead}</span>}
             {!!o?.behind && <span className="badge">↓{o.behind}</span>}
           </span>
-          {w.workDir && (
+          {shownDirPills.map((rel, idx) => {
+            const isMissing = missingSet.has(rel);
+            const eff = effectiveWorkDir(w.path, rel);
+            return (
+              <button
+                key={rel}
+                className={`pill pill-btn${isMissing ? " danger" : ""}`}
+                title={isMissing ? `工作目录不存在：${eff}\n点击修改或恢复为根目录` : `${dirs.length > 1 && idx === 0 ? "主工作目录 (cwd)：" : "工作目录："}${eff}\n点击修改`}
+                onClick={() => setEditingWorkDir(true)}
+              >
+                <Icon name="folder" size={12} /> {rel}
+                {dirs.length > 1 && idx === 0 && <span className="badge">主</span>}
+                {isMissing && "（不存在）"}
+              </button>
+            );
+          })}
+          {hiddenDirCount > 0 && (
             <button
-              className={`pill pill-btn${w.workDirExists ? "" : " danger"}`}
-              title={w.workDirExists ? `当前工作目录：${effectivePath}\n点击修改` : `工作目录不存在：${effectivePath}\n点击修改或恢复为根目录`}
+              className={`pill pill-btn${dirs.slice(shownDirPills.length).some((d) => missingSet.has(d)) ? " danger" : ""}`}
+              title={`${allDirsTitle}\n点击修改工作目录组合`}
               onClick={() => setEditingWorkDir(true)}
             >
-              <Icon name="folder" size={12} /> {w.workDir}{!w.workDirExists && "（不存在）"}
+              +{hiddenDirCount} 个目录
             </button>
           )}
           {o && o.changes > 0 && <span className="pill warn">{o.changes} 处改动</span>}
@@ -156,35 +204,40 @@ export function WorktreeView({ path }: { path: string }) {
           {w.workspaces.map((x) => <span key={x.id} className="pill" title="所属工作区"><Icon name="workspace" size={12} /> {x.name}</span>)}
           {!w.exists && <span className="pill danger">目录不存在</span>}
         </div>
-        <div
-          className="view-sub mono ellipsis"
-          title={w.workDir ? `工作目录：${effectivePath}\n工作树根目录：${w.path}\n源仓库：${repo.name}` : w.path}
-        >
-          {w.workDir ? `${effectivePath}  ·  ${repo.name} 的工作树` : `${w.path}  ·  ${repo.name} 的工作树`}
+        <div className="view-sub mono ellipsis" title={allDirsTitle}>
+          {dirs.length === 0
+            ? `${w.path}  ·  ${repo.name} 的工作树`
+            : dirs.length === 1
+              ? `${allEffective[0]}  ·  ${repo.name} 的工作树`
+              : `主目录：${allEffective[0]}（共 ${dirs.length} 个工作目录）  ·  ${repo.name} 的工作树`}
         </div>
         <div className="view-actions">
           <RunButton termKey={termKey} targets={runs} />
-          <OpenWith path={activeDir} />
+          <OpenWith path={primaryActiveDir} worktreePath={validDirs.length >= 2 ? w.path : undefined} />
           {!w.isMain && w.exists && (
             <button
               className="btn sm"
-              title={w.workDir ? `修改工作目录（当前：${w.workDir}）` : "为该工作树指定子目录作为工作目录"}
+              title={dirs.length > 0 ? `修改工作目录（当前共 ${dirs.length} 个：${dirs.join("、")}）` : "为该工作树指定一个或多个子目录作为工作目录"}
               onClick={() => setEditingWorkDir(true)}
             >
-              <Icon name="folder" size={14} /> {w.workDir ? "工作目录" : "设置工作目录"}
+              <Icon name="folder" size={14} /> {dirs.length > 1 ? `工作目录 (${dirs.length})` : dirs.length === 1 ? "工作目录" : "设置工作目录"}
             </button>
           )}
           <button className="btn sm" onClick={() => select({ kind: "repo", id: repo.id })}><Icon name="repo" size={14} /> 源仓库</button>
           <button className="icon-btn" onClick={(e) => openMenu(e, menu)}><Icon name="more" size={16} /></button>
         </div>
       </header>
-      {w.exists && w.workDir && !w.workDirExists && (
+      {w.exists && missingDirs.length > 0 && (
         <div className="workdir-warn">
           <span className="grow">
-            工作目录 <code className="mono">{w.workDir}</code> 在当前分支中不存在（文件与终端暂时回退到工作树根目录）
+            工作目录 <code className="mono">{missingDirs.join("、")}</code> 在当前分支中不存在
+            {validDirs.length === 0 ? "（文件与终端暂时回退到工作树根目录）" : "（其余有效目录仍正常生效）"}
           </span>
           <button className="btn xs" onClick={() => setEditingWorkDir(true)}>修改工作目录…</button>
-          <button className="btn xs" onClick={() => act({ op: "setWorkDir", path: w.path, workDir: null })}>恢复为根目录</button>
+          {validDirs.length > 0 && (
+            <button className="btn xs" onClick={() => act({ op: "setWorkDirs", path: w.path, workDirs: validDirs })}>移除失效目录</button>
+          )}
+          <button className="btn xs" onClick={() => act({ op: "setWorkDirs", path: w.path, workDirs: [] })}>恢复为根目录</button>
         </div>
       )}
       {!w.exists ? (
@@ -209,8 +262,10 @@ export function WorktreeView({ path }: { path: string }) {
                 {tab === "files" && (
                   <FilesView
                     scope={scope}
-                    root={activeDir}
-                    rootName={w.workDir && w.workDirExists ? baseName(effectivePath) : name}
+                    root={filesRoot}
+                    rootSig={filesRootSig}
+                    rootName={filesRootName}
+                    dirBadges={filesDirBadges}
                     onTerminal={openTerminal}
                   />
                 )}
@@ -223,7 +278,7 @@ export function WorktreeView({ path }: { path: string }) {
         />
       )}
       {adopting && <AddToWorkspaceDialog wt={w} onClose={() => setAdopting(false)} onSubmit={(wsId) => act({ op: "addToWorkspace", path: w.path, workspaceId: wsId })} />}
-      {editingWorkDir && <WorkDirDialog wt={w} onClose={() => setEditingWorkDir(false)} onSubmit={saveWorkDir} />}
+      {editingWorkDir && <WorkDirDialog wt={w} onClose={() => setEditingWorkDir(false)} onSubmit={saveWorkDirs} />}
     </div>
   );
 }

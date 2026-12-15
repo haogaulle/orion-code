@@ -4,7 +4,7 @@ import { linkedWorktrees, pinKey, run, scopeKey, sortPinned, unreadIn, useStore 
 import { isMac, paneCount, paneLive, scopePanes, useTerms } from "../lib/terminal";
 import { useResolvedTheme, useThemePref } from "../lib/theme";
 import type { Repo, Scope, ThemePref, WorktreeEntry } from "../lib/types";
-import { baseName, effectiveWorkDir, samePath } from "../lib/util";
+import { baseName, effectiveWorkDir, effectiveWorkDirs, formatWorkDirsSummary, samePath } from "../lib/util";
 import { MenuItem, openMenu } from "./ContextMenu";
 import { confirmOk } from "./Dialogs";
 import { CreateWorkspaceDialog } from "./CreateWorkspaceDialog";
@@ -374,8 +374,8 @@ function WorktreeSection({ filter, onAdd }: { filter: string; onAdd: (r: Repo) =
     await Promise.all([refresh(), loadWorktrees(repo.id)]);
     bumpGit();
   };
-  const saveWorkDir = async (repo: Repo, w: WorktreeEntry, workDir: string | null) => {
-    const r = await api.worktreeAction(repo.path, { op: "setWorkDir", path: w.path, workDir });
+  const saveWorkDirs = async (repo: Repo, w: WorktreeEntry, workDirs: string[]) => {
+    const r = await api.worktreeAction(repo.path, { op: "setWorkDirs", path: w.path, workDirs });
     useStore.getState().toast(r.message, "success");
     await Promise.all([refresh(), loadWorktrees(repo.id)]);
     bumpGit();
@@ -447,8 +447,15 @@ function WorktreeSection({ filter, onAdd }: { filter: string; onAdd: (r: Repo) =
       {wtSorted.items.map(({ repo, w }, idx) => {
         const scope: Scope = { kind: "worktree", id: w.path };
         const p = pinnedSet.has(pinKey(scope));
-        const eff = effectiveWorkDir(w.path, w.workDir);
-        const subText = w.workDir ? (multiRepo ? `${repo.name} · ${w.workDir}` : w.workDir) : multiRepo ? `${repo.name} · ${baseName(w.path)}` : baseName(w.path);
+        const dirs = w.workDirs ?? [];
+        const missingDirs = w.missingWorkDirs ?? [];
+        const missingSet = new Set(missingDirs);
+        const allEff = effectiveWorkDirs(w.path, dirs);
+        const dirSummary = formatWorkDirsSummary(dirs);
+        const subText = dirSummary ? (multiRepo ? `${repo.name} · ${dirSummary}` : dirSummary) : multiRepo ? `${repo.name} · ${baseName(w.path)}` : baseName(w.path);
+        const dirTitle = dirs.length
+          ? `工作目录：\n${dirs.map((d, i) => `  ${dirs.length > 1 && i === 0 ? "[主] " : ""}${d}${missingSet.has(d) ? "（不存在）" : ""}: ${effectiveWorkDir(w.path, d)}`).join("\n")}\n工作树根目录：${w.path}`
+          : w.path;
         return (
           <Fragment key={w.path}>
             {idx === wtSorted.pinnedCount && wtSorted.pinnedCount > 0 && <div className="side-pin-sep" />}
@@ -459,20 +466,29 @@ function WorktreeSection({ filter, onAdd }: { filter: string; onAdd: (r: Repo) =
                 openMenu(e, [
                   pinMenuItem(scope, p, togglePin),
                   { separator: true },
-                  { label: w.workDir ? "修改工作目录…" : "设置工作目录…", disabled: !w.exists, onClick: () => setEditingWorkDir({ repo, w }) },
+                  { label: dirs.length > 0 ? "修改工作目录…" : "设置工作目录…", disabled: !w.exists, onClick: () => setEditingWorkDir({ repo, w }) },
                   { label: "打开源仓库", onClick: () => select({ kind: "repo", id: repo.id }) },
                   { label: `只看 ${repo.name} 的工作树`, disabled: filterRepo?.id === repo.id, onClick: () => setRepoFilter(repo.id) },
                   { label: `在 ${repo.name} 中新建工作树…`, onClick: () => onAdd(repo) },
                   { separator: true },
                   ...w.workspaces.map((x) => ({ label: `前往工作区「${x.name}」`, onClick: () => select({ kind: "workspace", id: x.id }) })),
                   { label: "加入工作区…", disabled: !w.exists, onClick: () => setAdopting({ repo, w }) },
-                  { label: w.workDir ? "复制工作目录路径" : "复制路径", onClick: () => navigator.clipboard.writeText(eff) },
-                  ...(w.workDir ? [{ label: "复制工作树根路径", onClick: () => navigator.clipboard.writeText(w.path) }] : []),
+                  ...(dirs.length > 1
+                    ? [
+                        { label: "复制全部工作目录路径", onClick: () => navigator.clipboard.writeText(allEff.join("\n")) },
+                        { label: "复制工作树根路径", onClick: () => navigator.clipboard.writeText(w.path) },
+                      ]
+                    : dirs.length === 1
+                      ? [
+                          { label: "复制工作目录路径", onClick: () => navigator.clipboard.writeText(allEff[0]) },
+                          { label: "复制工作树根路径", onClick: () => navigator.clipboard.writeText(w.path) },
+                        ]
+                      : [{ label: "复制路径", onClick: () => navigator.clipboard.writeText(w.path) }]),
                   { separator: true },
                   closeTermsItem(scope, w.branch ?? baseName(w.path)),
                 ])
               }
-              title={`${eff}${w.workDir ? `\n工作目录：${w.workDir}${w.workDirExists ? "" : "（不存在）"}\n工作树根目录：${w.path}` : ""}\n仓库：${repo.name}\n${w.branch ?? `detached ${w.shortHead ?? ""}`}${w.lockReason ? `\n锁定：${w.lockReason}` : ""}${w.workspaces.length ? `\n工作区：${w.workspaces.map((x) => x.name).join("、")}` : ""}`}
+              title={`${dirTitle}\n仓库：${repo.name}\n${w.branch ?? `detached ${w.shortHead ?? ""}`}${w.lockReason ? `\n锁定：${w.lockReason}` : ""}${w.workspaces.length ? `\n工作区：${w.workspaces.map((x) => x.name).join("、")}` : ""}`}
             >
               <Icon name="branch" size={14} />
               <div className="side-text">
@@ -481,7 +497,7 @@ function WorktreeSection({ filter, onAdd }: { filter: string; onAdd: (r: Repo) =
               </div>
               {w.locked && <span className="badge warn">锁定</span>}
               {!w.exists && <span className="badge warn">失效</span>}
-              {w.exists && w.workDir && !w.workDirExists && <span className="badge warn" title="工作目录不存在">目录失效</span>}
+              {w.exists && missingDirs.length > 0 && <span className="badge warn" title={`以下工作目录不存在：${missingDirs.join("、")}`}>目录失效</span>}
               {w.workspaces.length > 0 && <span className="wt-mark" title={`属于工作区「${w.workspaces.map((x) => x.name).join("」「")}」`}>WS</span>}
               <TermBadge scope={scope} />
               <UnreadBadge n={unreadIn(sessions, "worktree", w.path)} />
@@ -502,7 +518,7 @@ function WorktreeSection({ filter, onAdd }: { filter: string; onAdd: (r: Repo) =
         <WorkDirDialog
           wt={editingWorkDir.w}
           onClose={() => setEditingWorkDir(null)}
-          onSubmit={(wd) => saveWorkDir(editingWorkDir.repo, editingWorkDir.w, wd)}
+          onSubmit={(workDirs) => saveWorkDirs(editingWorkDir.repo, editingWorkDir.w, workDirs)}
         />
       )}
     </div>
@@ -510,5 +526,9 @@ function WorktreeSection({ filter, onAdd }: { filter: string; onAdd: (r: Repo) =
 }
 
 function wtMatches(w: WorktreeEntry, f: string) {
-  return baseName(w.path).toLowerCase().includes(f) || (w.branch ?? "").toLowerCase().includes(f) || (w.workDir ?? "").toLowerCase().includes(f);
+  return (
+    baseName(w.path).toLowerCase().includes(f) ||
+    (w.branch ?? "").toLowerCase().includes(f) ||
+    (w.workDirs ?? []).some((d) => d.toLowerCase().includes(f))
+  );
 }

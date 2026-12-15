@@ -65,16 +65,17 @@ pub struct WorkspaceItem {
     /// repository folders are only ever detached.
     #[serde(default)]
     pub created_worktree: bool,
-    /// Working directory relative to `path` (`None` means the worktree root itself).
-    /// Inherited from the worktree and kept in sync when the worktree's working directory changes.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub work_dir: Option<String>,
+    /// Working directories relative to `path` (empty means the worktree root itself).
+    /// Inherited from the worktree and kept in sync when the worktree's working directories change.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub work_dirs: Vec<String>,
 }
 
+#[cfg(test)]
 impl WorkspaceItem {
-    /// Effective working directory on disk (`path/work_dir` when set, else `path`).
-    pub fn effective_path(&self) -> String {
-        crate::worktrees::join_work_dir(&self.path, self.work_dir.as_deref())
+    /// Effective working directories on disk (`[path/d, ...]` when set, else `[path]`).
+    pub fn effective_paths(&self) -> Vec<String> {
+        crate::worktrees::join_work_dirs(&self.path, &self.work_dirs)
     }
 }
 
@@ -326,6 +327,32 @@ pub fn default_openers() -> Vec<Opener> {
     vec![o("vscode", "VS Code", "code", &["{path}"])]
 }
 
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum StringOrVec {
+    One(String),
+    Many(Vec<String>),
+}
+
+fn deserialize_worktree_dirs<'de, D>(deserializer: D) -> std::result::Result<BTreeMap<String, Vec<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw = BTreeMap::<String, StringOrVec>::deserialize(deserializer)?;
+    let mut out = BTreeMap::new();
+    for (k, v) in raw {
+        let list = match v {
+            StringOrVec::One(s) => vec![s],
+            StringOrVec::Many(vs) => vs,
+        };
+        let cleaned = crate::worktrees::dedup_clean_work_dirs(list);
+        if !cleaned.is_empty() {
+            out.insert(k, cleaned);
+        }
+    }
+    Ok(out)
+}
+
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Data {
@@ -333,41 +360,43 @@ pub struct Data {
     pub workspaces: Vec<Workspace>,
     pub sessions: Vec<SessionMeta>,
     pub settings: Settings,
-    /// Per-worktree custom working directory (normalised worktree root path -> normalised relative subdir).
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub worktree_dirs: BTreeMap<String, String>,
+    /// Per-worktree custom working directories (normalised worktree root path -> ordered normalised relative subdirs).
+    /// Also deserialises legacy single-string values from older `state.json` files.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "deserialize_worktree_dirs")]
+    pub worktree_dirs: BTreeMap<String, Vec<String>>,
 }
 
 impl Data {
-    /// Custom relative working directory configured for `wt_path`, if any.
-    pub fn worktree_work_dir(&self, wt_path: &str) -> Option<String> {
+    /// Custom relative working directories configured for `wt_path` (empty means root).
+    pub fn worktree_work_dirs(&self, wt_path: &str) -> Vec<String> {
         self.worktree_dirs
             .iter()
             .find(|(k, _)| crate::worktrees::same_path(k, wt_path))
             .map(|(_, v)| v.clone())
-            .filter(|v| !v.is_empty())
+            .unwrap_or_default()
     }
 
-    /// Set or clear (`None` / empty) the custom working directory of `wt_path`.
-    pub fn set_worktree_work_dir(&mut self, wt_path: &str, work_dir: Option<String>) {
+    /// Set or clear (empty) the custom working directories of `wt_path`.
+    pub fn set_worktree_work_dirs(&mut self, wt_path: &str, work_dirs: Vec<String>) {
         self.worktree_dirs.retain(|k, _| !crate::worktrees::same_path(k, wt_path));
-        if let Some(rel) = work_dir.filter(|s| !s.is_empty()) {
-            self.worktree_dirs.insert(crate::proc::norm(wt_path), rel);
+        let cleaned = crate::worktrees::dedup_clean_work_dirs(work_dirs);
+        if !cleaned.is_empty() {
+            self.worktree_dirs.insert(crate::proc::norm(wt_path), cleaned);
         }
     }
 
-    /// Move a worktree's working directory entry from `from` to `to`, returning the value if present.
-    pub fn move_worktree_work_dir(&mut self, from: &str, to: &str) -> Option<String> {
-        let cur = self.worktree_work_dir(from);
+    /// Move a worktree's working directories entry from `from` to `to`, returning the list if present.
+    pub fn move_worktree_work_dirs(&mut self, from: &str, to: &str) -> Vec<String> {
+        let cur = self.worktree_work_dirs(from);
         self.worktree_dirs.retain(|k, _| !crate::worktrees::same_path(k, from) && !crate::worktrees::same_path(k, to));
-        if let Some(rel) = &cur {
-            self.worktree_dirs.insert(crate::proc::norm(to), rel.clone());
+        if !cur.is_empty() {
+            self.worktree_dirs.insert(crate::proc::norm(to), cur.clone());
         }
         cur
     }
 
-    /// Remove any custom working directory entry for `wt_path`.
-    pub fn remove_worktree_work_dir(&mut self, wt_path: &str) -> bool {
+    /// Remove any custom working directories entry for `wt_path`.
+    pub fn remove_worktree_work_dirs(&mut self, wt_path: &str) -> bool {
         let before = self.worktree_dirs.len();
         self.worktree_dirs.retain(|k, _| !crate::worktrees::same_path(k, wt_path));
         self.worktree_dirs.len() != before
@@ -402,11 +431,11 @@ impl Store {
         let dirs = data.worktree_dirs.clone();
         for w in &mut data.workspaces {
             for i in &mut w.items {
-                i.work_dir = dirs
+                i.work_dirs = dirs
                     .iter()
                     .find(|(k, _)| crate::worktrees::same_path(k, &i.path))
                     .map(|(_, v)| v.clone())
-                    .filter(|v| !v.is_empty());
+                    .unwrap_or_default();
             }
         }
         // The built-in ChatGPT opener was removed; drop it from older settings.
@@ -440,6 +469,11 @@ impl Store {
     /// The app-managed folder of a workspace.
     pub fn workspace_dir(&self, ws_id: &str) -> PathBuf {
         self.dir.join("workspaces").join(ws_id)
+    }
+
+    /// Where generated `.code-workspace` files for multi-workdir worktrees are saved.
+    pub fn worktree_workspaces_dir(&self) -> PathBuf {
+        self.dir.join("worktree-workspaces")
     }
 
     pub fn transcript_path(&self, session_id: &str) -> PathBuf {
@@ -577,5 +611,49 @@ mod tests {
         assert!(json.contains("\"extraScopes\""));
         let back: SessionMeta = serde_json::from_str(&json).unwrap();
         assert_eq!(back.extra_scopes, meta.extra_scopes);
+    }
+
+    #[test]
+    fn worktree_dirs_legacy_and_multi_roundtrip() {
+        let dir = std::env::temp_dir().join(format!("orion-store-wd-{}", new_id()));
+        fs::create_dir_all(&dir).unwrap();
+        let legacy = r#"{
+            "repos": [],
+            "workspaces": [{
+                "id": "w1",
+                "name": "ws",
+                "path": "/ws",
+                "createdAt": 1,
+                "items": [{
+                    "repoId": "r1",
+                    "name": "app-pay",
+                    "path": "/wt/one",
+                    "branch": "feat",
+                    "createdBranch": false,
+                    "createdWorktree": false,
+                    "workDir": "services/pay"
+                }]
+            }],
+            "sessions": [],
+            "worktreeDirs": {
+                "/wt/one": "services/pay",
+                "/wt/two": ["apps/web", "packages/shared", "./apps\\web/"]
+            }
+        }"#;
+        fs::write(dir.join("state.json"), legacy).unwrap();
+        let store = Store::load(dir.clone()).unwrap();
+        assert_eq!(store.read(|d| d.worktree_work_dirs("/wt/one")), vec!["services/pay"]);
+        assert_eq!(store.read(|d| d.worktree_work_dirs("/wt/two")), vec!["apps/web", "packages/shared"]);
+        assert_eq!(store.read(|d| d.workspaces[0].items[0].work_dirs.clone()), vec!["services/pay"]);
+
+        // Persist and reload as multi-dir array format.
+        store.write(|d| {
+            d.set_worktree_work_dirs("/wt/one", vec!["services/pay".into(), "packages/shared".into()]);
+            Ok(())
+        }).unwrap();
+        let reloaded = Store::load(dir.clone()).unwrap();
+        assert_eq!(reloaded.read(|d| d.worktree_work_dirs("/wt/one")), vec!["services/pay", "packages/shared"]);
+        assert_eq!(reloaded.read(|d| d.workspaces[0].items[0].work_dirs.clone()), vec!["services/pay", "packages/shared"]);
+        let _ = fs::remove_dir_all(&dir);
     }
 }

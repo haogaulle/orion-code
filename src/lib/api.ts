@@ -34,13 +34,13 @@ export const api = {
 
   /** `path`: any worktree of the repository. */
   worktreeList: (path: string) => invoke<T.WorktreeEntry[]>("worktree_list", { path }),
-  worktreeAdd: (path: string, input: { path: string; branch: string; createBranch: boolean; base?: string | null; workDir?: string | null }) =>
+  worktreeAdd: (path: string, input: { path: string; branch: string; createBranch: boolean; base?: string | null; workDirs?: string[] }) =>
     invoke<string>("worktree_add", { path, input }),
   worktreeAction: (path: string, action: T.WorktreeAction) =>
     invoke<{ message: string; path?: string | null }>("worktree_action", { path, action }),
 
-  openPath: (path: string, target: string, workspaceId?: string) =>
-    invoke<void>("open_path", { path, target, workspaceId: workspaceId ?? null }),
+  openPath: (path: string, target: string, workspaceId?: string, worktreePath?: string) =>
+    invoke<void>("open_path", { path, target, workspaceId: workspaceId ?? null, worktreePath: worktreePath ?? null }),
   /** Open an http(s) / mailto link in the system's default handler. */
   openUrl: (url: string) => invoke<void>("open_url", { url }),
 

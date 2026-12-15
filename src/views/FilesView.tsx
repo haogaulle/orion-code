@@ -1,7 +1,7 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../lib/api";
 import { run, scopeKey, useStore } from "../lib/store";
-import { getBuffer, isWsRoot, joinPath, parentRel, relOf, useFiles, type OpenFile } from "../lib/files";
+import { getBuffer, isVirtualRoot, isWsRoot, isWtRoot, joinPath, parentRel, relOf, useFiles, type OpenFile } from "../lib/files";
 import type { ChangedFile, FsEntry, Scope } from "../lib/types";
 import { baseName, errMsg, STATUS_LETTER } from "../lib/util";
 import { CodeEditor, languageFor } from "../components/CodeEditor";
@@ -69,13 +69,17 @@ function useGitMarks(scope: Scope, root: string) {
 export interface FilesViewProps {
   scope: Scope;
   root: string;
+  /** Optional mount signature for virtual multi-dir roots so changing mounted dirs reloads cleanly. */
+  rootSig?: string;
   rootName: string;
-  /** Top-level folders that are repositories / worktrees of a workspace: folder name → branch. */
+  /** Top-level folders that are repositories / worktrees of a workspace: folder name → branch/label. */
   repoDirs?: Record<string, string>;
+  /** Top-level mounted working directories of a multi-dir worktree: folder name → relative path hint. */
+  dirBadges?: Record<string, string>;
   onTerminal?: (absDir: string, label: string) => void;
 }
 
-export function FilesView({ scope, root, rootName, repoDirs, onTerminal }: FilesViewProps) {
+export function FilesView({ scope, root, rootSig, rootName, repoDirs, dirBadges, onTerminal }: FilesViewProps) {
   const key = scopeKey(scope);
   const files = useFiles((s) => s.scopes[key]);
   const [quick, setQuick] = useState(false);
@@ -85,8 +89,8 @@ export function FilesView({ scope, root, rootName, repoDirs, onTerminal }: Files
   const gitTick = useStore((s) => s.gitTick);
 
   useEffect(() => {
-    useFiles.getState().ensure(key, root);
-  }, [key, root]);
+    useFiles.getState().ensure(key, root, rootSig ?? "");
+  }, [key, root, rootSig]);
 
   // Pick up edits made outside the editor (AI sessions, other editors, git).
   useEffect(() => {
@@ -180,7 +184,7 @@ export function FilesView({ scope, root, rootName, repoDirs, onTerminal }: Files
 
   return (
     <div className="files-view" style={{ gridTemplateColumns: `${treeW}px 5px 1fr` }}>
-      <FileTree scopeKey={key} root={root} rootName={rootName} marks={marks} repoDirs={repoDirs} onTerminal={onTerminal} onQuickOpen={() => setQuick(true)} />
+      <FileTree scopeKey={key} root={root} rootSig={rootSig} rootName={rootName} marks={marks} repoDirs={repoDirs} dirBadges={dirBadges} onTerminal={onTerminal} onQuickOpen={() => setQuick(true)} />
       <div className="files-divider" onMouseDown={dragTree} onDoubleClick={() => setTreeW(260)} />
       <div className="editor-area">
         <EditorTabs scopeKey={key} root={root} files={files.open} active={files.active} onClose={closeTabs} marks={marks.files} />
@@ -199,6 +203,7 @@ export function FilesView({ scope, root, rootName, repoDirs, onTerminal }: Files
       {quick && (
         <QuickOpen
           root={root}
+          rootSig={rootSig}
           onClose={() => setQuick(false)}
           onPick={(rel) => {
             setQuick(false);
@@ -233,17 +238,20 @@ interface TreeCtx {
   sel: string | null;
   marks: Marks;
   repoDirs?: Record<string, string>;
+  dirBadges?: Record<string, string>;
   click: (rel: string, e: FsEntry) => void;
   dbl: (rel: string, e: FsEntry) => void;
   menu: (ev: React.MouseEvent, rel: string, e: FsEntry | null) => void;
 }
 
-function FileTree({ scopeKey: key, root, rootName, marks, repoDirs, onTerminal, onQuickOpen }: {
+function FileTree({ scopeKey: key, root, rootSig, rootName, marks, repoDirs, dirBadges, onTerminal, onQuickOpen }: {
   scopeKey: string;
   root: string;
+  rootSig?: string;
   rootName: string;
   marks: Marks;
   repoDirs?: Record<string, string>;
+  dirBadges?: Record<string, string>;
   onTerminal?: (absDir: string, label: string) => void;
   onQuickOpen: () => void;
 }) {
@@ -273,13 +281,13 @@ function FileTree({ scopeKey: key, root, rootName, marks, repoDirs, onTerminal, 
 
   useEffect(() => {
     setChildren({});
-  }, [root]);
+  }, [root, rootSig]);
 
   useEffect(() => {
     refresh();
     window.addEventListener("focus", refresh);
     return () => window.removeEventListener("focus", refresh);
-  }, [refresh, gitTick]);
+  }, [refresh, gitTick, rootSig]);
 
   // Load folders as they are expanded.
   useEffect(() => {
@@ -344,8 +352,8 @@ function FileTree({ scopeKey: key, root, rootName, marks, repoDirs, onTerminal, 
   const menu = (ev: React.MouseEvent, rel: string, e: FsEntry | null) => {
     const isDir = !e || e.dir;
     const dirRel = isDir ? rel : parentRel(rel);
-    // A workspace's top level lists its members, which live elsewhere: nothing can be made or renamed there.
-    const virt = isWsRoot(root);
+    // A virtual root (workspace or multi-workdir worktree) lists mounted folders at top level: nothing can be made or renamed there.
+    const virt = isVirtualRoot(root);
     const member = virt && !!rel && !rel.includes("/");
     setSel(rel || null);
     const items: MenuItem[] = [];
@@ -383,6 +391,7 @@ function FileTree({ scopeKey: key, root, rootName, marks, repoDirs, onTerminal, 
     sel,
     marks,
     repoDirs,
+    dirBadges,
     click: (rel, e) => {
       setSel(rel);
       if (e.dir) st().toggleDir(key, rel);
@@ -430,10 +439,10 @@ function FileTree({ scopeKey: key, root, rootName, marks, repoDirs, onTerminal, 
   };
 
   // Folder the toolbar's new file / folder buttons create in: the selected folder, or the selected
-  // file's; in a workspace never its top level (a member row stands for its own folder there).
+  // file's; in a virtual root never its top level (a mount row stands for its own folder there).
   const newTarget = () => {
     const d = sel && expanded.has(sel) ? sel : sel ? parentRel(sel) : "";
-    return !d && sel && isWsRoot(root) ? sel.split("/")[0] : d;
+    return !d && sel && isVirtualRoot(root) ? sel.split("/")[0] : d;
   };
 
   const top = children[""];
@@ -448,7 +457,17 @@ function FileTree({ scopeKey: key, root, rootName, marks, repoDirs, onTerminal, 
         <button className="icon-btn" title="全部折叠" onClick={() => st().setExpanded(key, [])}><Icon name="collapse" size={13} /></button>
       </div>
       <div className="tree-body" ref={bodyRef} tabIndex={0} onKeyDown={onKeyDown} onContextMenu={(ev) => menu(ev, "", null)}>
-        {top === undefined ? <Loading /> : typeof top === "string" ? <div className="error-box small">{top}</div> : top.length === 0 ? <div className="muted small pad">{isWsRoot(root) ? "工作区中还没有仓库或工作树" : "空文件夹"}</div> : <TreeLevel ctx={ctx} dir="" depth={0} />}
+        {top === undefined ? (
+          <Loading />
+        ) : typeof top === "string" ? (
+          <div className="error-box small">{top}</div>
+        ) : top.length === 0 ? (
+          <div className="muted small pad">
+            {isWsRoot(root) ? "工作区中还没有仓库或工作树" : isWtRoot(root) ? "没有可用的工作目录" : "空文件夹"}
+          </div>
+        ) : (
+          <TreeLevel ctx={ctx} dir="" depth={0} />
+        )}
       </div>
     </div>
   );
@@ -467,6 +486,8 @@ const TreeLevel = memo(function TreeLevel({ ctx, dir, depth }: { ctx: TreeCtx; d
         const st = e.dir ? undefined : ctx.marks.files.get(ck(rel));
         const dirChanged = e.dir && ctx.marks.dirs.has(ck(rel));
         const branch = depth === 0 && e.dir ? ctx.repoDirs?.[e.name] : undefined;
+        const dirHint = depth === 0 && e.dir ? ctx.dirBadges?.[e.name] : undefined;
+        const badgeText = branch || dirHint;
         return (
           <div key={e.name}>
             <div
@@ -481,7 +502,7 @@ const TreeLevel = memo(function TreeLevel({ ctx, dir, depth }: { ctx: TreeCtx; d
               <span className={`tree-chev ${open ? "open" : ""}`}>{e.dir && <Icon name="chevron" size={11} />}</span>
               <Icon name={branch !== undefined ? "repo" : e.dir ? "folder" : "file"} size={13} className="tree-icon" />
               <span className="tree-name ellipsis">{e.name}</span>
-              {branch && <span className="tree-branch ellipsis">{branch}</span>}
+              {badgeText && <span className="tree-branch ellipsis">{badgeText}</span>}
               {e.symlink && <span className="muted small">↪</span>}
               {st && <span className={`tree-st st-${st}`}>{STATUS_LETTER[st]}</span>}
               {dirChanged && <span className="tree-dot" />}
@@ -678,24 +699,45 @@ function score(q: string, path: string): number | null {
   return j === q.length ? s - p.length / 50 : null;
 }
 
-function QuickOpen({ root, onClose, onPick }: { root: string; onClose: () => void; onPick: (rel: string) => void }) {
-  const [list, setList] = useState<string[] | null>(() => indexCache.get(root)?.list ?? null);
+function QuickOpen({
+  root,
+  rootSig,
+  onClose,
+  onPick,
+}: {
+  root: string;
+  rootSig?: string;
+  onClose: () => void;
+  onPick: (rel: string) => void;
+}) {
+  const cacheKey = rootSig ? `${root}\u0000${rootSig}` : root;
+  const [list, setList] = useState<string[] | null>(() => indexCache.get(cacheKey)?.list ?? null);
   const [err, setErr] = useState("");
   const [q, setQ] = useState("");
   const [i, setI] = useState(0);
   const listRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    const c = indexCache.get(root);
-    if (c && Date.now() - c.at < 15000) return;
+    const c = indexCache.get(cacheKey);
+    if (c && Date.now() - c.at < 15000) {
+      setList(c.list);
+      return;
+    }
+    let stale = false;
     api.fsIndex(root).then(
       (l) => {
-        indexCache.set(root, { at: Date.now(), list: l });
+        if (stale) return;
+        indexCache.set(cacheKey, { at: Date.now(), list: l });
         setList(l);
       },
-      (e) => setErr(errMsg(e)),
+      (e) => {
+        if (!stale) setErr(errMsg(e));
+      },
     );
-  }, [root]);
+    return () => {
+      stale = true;
+    };
+  }, [root, cacheKey]);
 
   const hits = useMemo(() => {
     if (!list) return [];

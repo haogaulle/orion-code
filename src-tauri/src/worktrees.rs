@@ -31,10 +31,15 @@ pub struct WorktreeEntry {
     pub workspaces: Vec<WorkspaceRef>,
     /// Id of the imported repo this worktree belongs to, if the repo is imported.
     pub repo_id: Option<String>,
-    /// Custom working directory relative to this worktree root (`None` means root).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub work_dir: Option<String>,
-    /// Whether the effective working directory (`path` or `path/work_dir`) currently exists.
+    /// Custom working directories relative to this worktree root (empty means root).
+    /// Order matters: the first entry is the primary working directory (AI session cwd).
+    #[serde(default)]
+    pub work_dirs: Vec<String>,
+    /// Configured working directories that currently do not exist on disk
+    /// (empty when all exist or when the worktree itself does not exist).
+    #[serde(default)]
+    pub missing_work_dirs: Vec<String>,
+    /// Whether every configured working directory (or the worktree root when none are set) currently exists.
     pub work_dir_exists: bool,
 }
 
@@ -45,9 +50,9 @@ pub struct AddWorktree {
     pub branch: String,
     pub create_branch: bool,
     pub base: Option<String>,
-    /// Optional working directory relative to the new worktree root.
+    /// Optional working directories relative to the new worktree root.
     #[serde(default)]
-    pub work_dir: Option<String>,
+    pub work_dirs: Vec<String>,
 }
 
 #[derive(Deserialize, Debug)]
@@ -61,8 +66,8 @@ pub enum WorktreeAction {
     Repair,
     /// Add the worktree to a workspace; it stays where it is.
     AddToWorkspace { path: String, workspace_id: String },
-    /// Set, modify, or clear (`None` / empty) the custom working directory of a linked worktree.
-    SetWorkDir { path: String, work_dir: Option<String> },
+    /// Set, modify, reorder, or clear (empty) the custom working directories of a linked worktree.
+    SetWorkDirs { path: String, work_dirs: Vec<String> },
 }
 
 /// Comparable form of a path (resolves symlinks such as macOS `/var` → `/private/var`).
@@ -73,6 +78,10 @@ fn path_key(p: &str) -> String {
 
 pub(crate) fn same_path(a: &str, b: &str) -> bool {
     crate::proc::norm(a) == crate::proc::norm(b) || path_key(a) == path_key(b)
+}
+
+fn rel_cmp_key(rel: &str) -> String {
+    if cfg!(windows) { rel.to_lowercase() } else { rel.to_string() }
 }
 
 /// Normalise a relative directory inside a worktree (`""` for the root), or `None`
@@ -91,6 +100,22 @@ pub fn clean_work_dir(raw: &str) -> Option<String> {
         }
     }
     Some(parts.join("/"))
+}
+
+/// Clean and deduplicate a list of relative work_dir strings (dropping empty/invalid items),
+/// preserving original order.
+pub fn dedup_clean_work_dirs(raws: impl IntoIterator<Item = String>) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut seen = Vec::new();
+    for raw in raws {
+        let Some(c) = clean_work_dir(&raw).filter(|s| !s.is_empty()) else { continue };
+        let key = rel_cmp_key(&c);
+        if !seen.contains(&key) {
+            seen.push(key);
+            out.push(c);
+        }
+    }
+    out
 }
 
 fn looks_absolute(raw: &str) -> bool {
@@ -125,7 +150,7 @@ fn strip_base_prefix(base: &str, target: &str) -> Option<String> {
     None
 }
 
-/// Resolve a user-supplied working directory (relative path, or absolute path inside `base_root`).
+/// Resolve a single user-supplied working directory (relative path, or absolute path inside `base_root`).
 /// Returns `Ok(None)` for the root itself, `Ok(Some(rel))` for a subdirectory.
 pub fn resolve_work_dir_input(base_root: &str, raw: Option<&str>) -> Result<Option<String>> {
     let Some(s) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
@@ -142,6 +167,33 @@ pub fn resolve_work_dir_input(base_root: &str, raw: Option<&str>) -> Result<Opti
     Ok((!cleaned.is_empty()).then_some(cleaned))
 }
 
+/// Resolve and deduplicate a list of user-supplied working directories relative to `base_root`.
+/// Empty result means the worktree root itself.
+pub fn resolve_work_dirs_input(base_root: &str, raws: &[String]) -> Result<Vec<String>> {
+    let mut saw_root = false;
+    let mut out = Vec::new();
+    let mut seen = Vec::new();
+    for raw in raws {
+        if raw.trim().is_empty() {
+            continue;
+        }
+        match resolve_work_dir_input(base_root, Some(raw))? {
+            None => saw_root = true,
+            Some(rel) => {
+                let key = rel_cmp_key(&rel);
+                if !seen.contains(&key) {
+                    seen.push(key);
+                    out.push(rel);
+                }
+            }
+        }
+    }
+    if saw_root && !out.is_empty() {
+        bail!("不能同时选择工作树根目录与子目录；如需使用整个工作树，请清空已选子目录");
+    }
+    Ok(out)
+}
+
 /// Join a worktree root with its optional relative working directory.
 pub fn join_work_dir(wt_root: &str, work_dir: Option<&str>) -> String {
     match work_dir.map(str::trim).filter(|s| !s.is_empty()) {
@@ -150,10 +202,132 @@ pub fn join_work_dir(wt_root: &str, work_dir: Option<&str>) -> String {
     }
 }
 
-/// Effective working directory on disk for `wt_path` according to `store`.
-pub fn effective_path(store: &Store, wt_path: &str) -> String {
-    let wd = store.read(|d| d.worktree_work_dir(wt_path));
-    join_work_dir(wt_path, wd.as_deref())
+/// Join a worktree root with its list of configured relative working directories
+/// (returns `[wt_root]` when `work_dirs` is empty).
+#[cfg(test)]
+pub fn join_work_dirs(wt_root: &str, work_dirs: &[String]) -> Vec<String> {
+    if work_dirs.is_empty() {
+        vec![crate::proc::norm(wt_root)]
+    } else {
+        work_dirs.iter().map(|d| join_work_dir(wt_root, Some(d))).collect()
+    }
+}
+
+/// Primary effective working directory on disk for `wt_path` according to `store`
+/// (the first configured working directory, or `wt_path` itself when none are configured).
+pub fn primary_effective_path(store: &Store, wt_path: &str) -> String {
+    let wds = store.read(|d| d.worktree_work_dirs(wt_path));
+    join_work_dir(wt_path, wds.first().map(String::as_str))
+}
+
+/// Compute unique, readable single-segment labels for a list of normalised relative directories.
+/// Uses leaf folder names when unambiguous, adding parent segments (`parent-leaf`) on collision,
+/// and appending `-2`, `-3`, ... as a final uniqueness guarantee.
+pub fn dir_labels(dirs: &[String]) -> Vec<String> {
+    let segs: Vec<Vec<&str>> = dirs.iter().map(|d| d.split('/').filter(|s| !s.is_empty()).collect()).collect();
+    let mut depth: Vec<usize> = vec![1; segs.len()];
+    let make = |i: usize, d: usize| -> String {
+        let s = &segs[i];
+        let take = d.min(s.len());
+        let start = s.len().saturating_sub(take);
+        let joined = s[start..].join("-");
+        if joined.is_empty() { "dir".into() } else { joined }
+    };
+    loop {
+        let cands: Vec<String> = (0..segs.len()).map(|i| make(i, depth[i]).to_lowercase()).collect();
+        let mut grew = false;
+        for i in 0..segs.len() {
+            if depth[i] < segs[i].len() && cands.iter().enumerate().any(|(j, c)| j != i && c == &cands[i]) {
+                depth[i] += 1;
+                grew = true;
+            }
+        }
+        if !grew {
+            break;
+        }
+    }
+    let mut used: Vec<String> = Vec::with_capacity(segs.len());
+    let mut out = Vec::with_capacity(segs.len());
+    for i in 0..segs.len() {
+        let base = make(i, depth[i]);
+        let name = if !used.iter().any(|u| u.to_lowercase() == base.to_lowercase()) {
+            base
+        } else {
+            (2..)
+                .map(|n| format!("{base}-{n}"))
+                .find(|cand| !used.iter().any(|u| u.to_lowercase() == cand.to_lowercase()))
+                .unwrap()
+        };
+        used.push(name.clone());
+        out.push(name);
+    }
+    out
+}
+
+/// Prefix of the virtual root used by the file tree when a worktree combines 2+ working directories.
+pub const VIRTUAL_ROOT: &str = "orion-wt:";
+
+/// (label, effective working directory) of each existing configured working directory of the
+/// worktree named by `root` (`orion-wt:<wt_path>`).
+pub fn mounts(store: &Store, root: &str) -> Option<Vec<(String, String)>> {
+    let wt_path = root.strip_prefix(VIRTUAL_ROOT)?;
+    let dirs = store.read(|d| d.worktree_work_dirs(wt_path));
+    let existing: Vec<String> = dirs
+        .into_iter()
+        .filter(|rel| Path::new(&join_work_dir(wt_path, Some(rel))).is_dir())
+        .collect();
+    let labels = dir_labels(&existing);
+    Some(
+        labels
+            .into_iter()
+            .zip(existing)
+            .map(|(lbl, rel)| (lbl, join_work_dir(wt_path, Some(&rel))))
+            .collect(),
+    )
+}
+
+/// Deterministic filename for a multi-workdir worktree's generated `.code-workspace` file.
+fn code_workspace_path(store: &Store, wt_path: &str) -> PathBuf {
+    let norm = crate::proc::norm(wt_path);
+    let base = Path::new(&norm).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "worktree".into());
+    let key = path_key(&norm);
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in key.as_bytes() {
+        h ^= *b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    store.worktree_workspaces_dir().join(format!("{}-{:016x}.code-workspace", workspace::slug(&base), h))
+}
+
+/// If `wt_path` has 2+ existing configured working directories, write (or update) a VS Code
+/// `.code-workspace` file listing all of them and return its path.
+pub fn write_code_workspace_file(store: &Store, wt_path: &str) -> Option<PathBuf> {
+    let dirs = store.read(|d| d.worktree_work_dirs(wt_path));
+    let existing: Vec<String> = dirs
+        .into_iter()
+        .filter(|rel| Path::new(&join_work_dir(wt_path, Some(rel))).is_dir())
+        .collect();
+    if existing.len() < 2 {
+        remove_code_workspace_file(store, wt_path);
+        return None;
+    }
+    let labels = dir_labels(&existing);
+    let folders: Vec<serde_json::Value> = labels
+        .into_iter()
+        .zip(existing)
+        .map(|(name, rel)| serde_json::json!({ "name": name, "path": join_work_dir(wt_path, Some(&rel)) }))
+        .collect();
+    let file = code_workspace_path(store, wt_path);
+    if let Some(parent) = file.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let body = serde_json::json!({ "folders": folders, "settings": {} });
+    std::fs::write(&file, serde_json::to_string_pretty(&body).unwrap_or_default()).ok()?;
+    Some(file)
+}
+
+pub fn remove_code_workspace_file(store: &Store, wt_path: &str) {
+    let _ = std::fs::remove_file(code_workspace_path(store, wt_path));
 }
 
 /// Check that `rel` is a directory tree in `start_ref` (when `start_ref` resolves in git).
@@ -169,8 +343,8 @@ pub(crate) fn validate_work_dir_in_ref(repo_path: &Path, start_ref: &str, rel: &
     }
 }
 
-fn find_work_dir(dirs: &BTreeMap<String, String>, wt_path: &str) -> Option<String> {
-    dirs.iter().find(|(k, _)| same_path(k, wt_path)).map(|(_, v)| v.clone()).filter(|v| !v.is_empty())
+fn find_work_dirs(dirs: &BTreeMap<String, Vec<String>>, wt_path: &str) -> Vec<String> {
+    dirs.iter().find(|(k, _)| same_path(k, wt_path)).map(|(_, v)| v.clone()).unwrap_or_default()
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -210,16 +384,25 @@ impl Ctx {
             .map(|info| {
                 let exists = Path::new(&info.path).exists();
                 let is_repo_root = repo.as_ref().is_some_and(|r| same_path(&info.path, &r.path));
-                let work_dir = if is_repo_root { None } else { find_work_dir(&worktree_dirs, &info.path) };
-                let effective = join_work_dir(&info.path, work_dir.as_deref());
-                let work_dir_exists = exists && Path::new(&effective).is_dir();
+                let work_dirs = if is_repo_root { vec![] } else { find_work_dirs(&worktree_dirs, &info.path) };
+                let missing_work_dirs: Vec<String> = if exists {
+                    work_dirs
+                        .iter()
+                        .filter(|rel| !Path::new(&join_work_dir(&info.path, Some(rel))).is_dir())
+                        .cloned()
+                        .collect()
+                } else {
+                    vec![]
+                };
+                let work_dir_exists = exists && missing_work_dirs.is_empty();
                 WorktreeEntry {
                     short_head: info.head.as_ref().map(|h| h.chars().take(8).collect()),
                     exists,
                     is_repo_root,
                     workspaces: workspaces_of(&workspaces, &info.path),
                     repo_id: repo.as_ref().map(|r| r.id.clone()),
-                    work_dir,
+                    work_dirs,
+                    missing_work_dirs,
                     work_dir_exists,
                     info,
                 }
@@ -302,34 +485,38 @@ pub(crate) fn check_target(path: &str) -> Result<PathBuf> {
 pub fn add(store: &Store, path: &str, input: AddWorktree) -> Result<String> {
     let c = Ctx::load(store, path)?;
     let target = check_target(&input.path)?;
-    let work_dir = resolve_work_dir_input(&crate::proc::norm(&c.root), input.work_dir.as_deref())?;
-    if let Some(rel) = &work_dir {
+    let work_dirs = resolve_work_dirs_input(&crate::proc::norm(&c.root), &input.work_dirs)?;
+    if !work_dirs.is_empty() {
         let start_ref = if input.create_branch {
             input.base.as_deref().map(str::trim).filter(|b| !b.is_empty()).unwrap_or("HEAD")
         } else {
             input.branch.trim()
         };
-        validate_work_dir_in_ref(&c.root, start_ref, rel)?;
+        for rel in &work_dirs {
+            validate_work_dir_in_ref(&c.root, start_ref, rel)?;
+        }
     }
     git_add(&c.root, &c.label(), &target, &input.branch, input.create_branch, input.base.as_deref())?;
     let norm_target = crate::proc::norm(&target);
-    if let Some(rel) = work_dir {
-        let eff = join_work_dir(&norm_target, Some(&rel));
-        if !Path::new(&eff).is_dir() {
-            let _ = git::git(&c.root, &["worktree", "remove", "--force", &norm_target]);
-            bail!("新工作树中不存在工作目录: {rel}");
+    if !work_dirs.is_empty() {
+        for rel in &work_dirs {
+            let eff = join_work_dir(&norm_target, Some(rel));
+            if !Path::new(&eff).is_dir() {
+                let _ = git::git(&c.root, &["worktree", "remove", "--force", &norm_target]);
+                bail!("新工作树中不存在工作目录: {rel}");
+            }
         }
         store.write(|d| {
-            d.set_worktree_work_dir(&norm_target, Some(rel));
+            d.set_worktree_work_dirs(&norm_target, work_dirs);
             Ok(())
         })?;
     }
     Ok(norm_target)
 }
 
-/// Point the sessions of the worktree at `from` to its new location `to`, preserving `work_dir`.
-pub(crate) fn retarget_sessions(store: &Store, from: &str, to: &str, work_dir: Option<&str>) -> Result<()> {
-    let cwd = join_work_dir(to, work_dir);
+/// Point the sessions of the worktree at `from` to its new location `to`, preserving `work_dirs`.
+pub(crate) fn retarget_sessions(store: &Store, from: &str, to: &str, work_dirs: &[String]) -> Result<()> {
+    let cwd = join_work_dir(to, work_dirs.first().map(String::as_str));
     store.write(|d| {
         for s in &mut d.sessions {
             if matches!(&s.scope, Scope::Worktree(p) if same_path(p, from)) {
@@ -380,9 +567,10 @@ pub fn run(store: &Store, agents: &Agents, repo_path: &str, action: WorktreeActi
                 git::git(&rp, &["worktree", "prune"])?;
             }
             store.write(|d| {
-                d.remove_worktree_work_dir(&e.info.path);
+                d.remove_worktree_work_dirs(&e.info.path);
                 Ok(())
             })?;
+            remove_code_workspace_file(store, &e.info.path);
             workspace::member_gone(store, &e.info.path)?;
             store.drop_sessions(|s| matches!(s, Scope::Worktree(p) if same_path(p, &e.info.path)))?;
             store.prune_extra_scopes(|s| matches!(s, Scope::Worktree(p) if same_path(p, &e.info.path)))?;
@@ -429,8 +617,9 @@ pub fn run(store: &Store, agents: &Agents, repo_path: &str, action: WorktreeActi
             }
             git::git(&rp, &["worktree", "move", &e.info.path, &target.to_string_lossy()])?;
             let to = crate::proc::norm(&target);
-            let work_dir = store.write(|d| Ok(d.move_worktree_work_dir(&e.info.path, &to)))?;
-            retarget_sessions(store, &e.info.path, &to, work_dir.as_deref())?;
+            let work_dirs = store.write(|d| Ok(d.move_worktree_work_dirs(&e.info.path, &to)))?;
+            remove_code_workspace_file(store, &e.info.path);
+            retarget_sessions(store, &e.info.path, &to, &work_dirs)?;
             workspace::member_moved(store, &e.info.path, &to)?;
             Ok(ActionResult { message: format!("已移动到 {to}"), path: Some(to) })
         }
@@ -442,10 +631,13 @@ pub fn run(store: &Store, agents: &Agents, repo_path: &str, action: WorktreeActi
             if !pruned.is_empty() {
                 store.write(|d| {
                     for p in &pruned {
-                        d.remove_worktree_work_dir(p);
+                        d.remove_worktree_work_dirs(p);
                     }
                     Ok(())
                 })?;
+                for p in &pruned {
+                    remove_code_workspace_file(store, p);
+                }
             }
             let removed = pruned.len();
             done(if removed == 0 { "没有需要清理的工作树".into() } else { format!("已清理 {removed} 个失效工作树") })
@@ -463,7 +655,7 @@ pub fn run(store: &Store, agents: &Agents, repo_path: &str, action: WorktreeActi
             let ws = workspace::add_existing(store, &workspace_id, &repo.id, &e.info.path)?;
             done(format!("已加入工作区「{}」", ws.name))
         }
-        WorktreeAction::SetWorkDir { path, work_dir } => {
+        WorktreeAction::SetWorkDirs { path, work_dirs } => {
             let e = c.entry(&path)?;
             if e.info.is_main || e.is_repo_root {
                 bail!("不能修改主工作树或仓库自身的工作目录");
@@ -480,24 +672,43 @@ pub fn run(store: &Store, agents: &Agents, repo_path: &str, action: WorktreeActi
             if has_running {
                 bail!("该工作树有正在运行的 AI 会话，请等待本轮结束后再修改工作目录");
             }
-            let rel = resolve_work_dir_input(&e.info.path, work_dir.as_deref())?;
-            let effective = join_work_dir(&e.info.path, rel.as_deref());
-            if !Path::new(&effective).is_dir() {
-                bail!("工作目录不存在: {effective}");
+            let rels = resolve_work_dirs_input(&e.info.path, &work_dirs)?;
+            for rel in &rels {
+                let eff = join_work_dir(&e.info.path, Some(rel));
+                if !Path::new(&eff).is_dir() {
+                    bail!("工作目录不存在: {eff}");
+                }
             }
+            let primary_cwd = join_work_dir(&e.info.path, rels.first().map(String::as_str));
             let touched_ws = store.write(|d| {
-                d.set_worktree_work_dir(&e.info.path, rel.clone());
+                d.set_worktree_work_dirs(&e.info.path, rels.clone());
                 for s in &mut d.sessions {
                     if matches!(&s.scope, Scope::Worktree(p) if same_path(p, &e.info.path)) {
-                        s.cwd = effective.clone();
+                        s.cwd = primary_cwd.clone();
                     }
                 }
+                let repo_names: Vec<(String, String)> = d.repos.iter().map(|r| (r.id.clone(), r.name.clone())).collect();
                 let mut touched = Vec::new();
                 for w in &mut d.workspaces {
                     let mut hit = false;
-                    for i in &mut w.items {
-                        if same_path(&i.path, &e.info.path) && i.work_dir != rel {
-                            i.work_dir = rel.clone();
+                    let len = w.items.len();
+                    for idx in 0..len {
+                        if same_path(&w.items[idx].path, &e.info.path) && w.items[idx].work_dirs != rels {
+                            w.items[idx].work_dirs = rels.clone();
+                            let repo_name = repo_names
+                                .iter()
+                                .find(|(id, _)| id == &w.items[idx].repo_id)
+                                .map(|(_, n)| n.as_str())
+                                .unwrap_or(&w.items[idx].name)
+                                .to_string();
+                            let other_names: Vec<String> = w
+                                .items
+                                .iter()
+                                .enumerate()
+                                .filter(|(j, _)| *j != idx)
+                                .map(|(_, item)| item.name.clone())
+                                .collect();
+                            w.items[idx].name = workspace::member_name(&repo_name, &w.items[idx].branch, &rels, false, &other_names);
                             hit = true;
                         }
                     }
@@ -508,9 +719,13 @@ pub fn run(store: &Store, agents: &Agents, repo_path: &str, action: WorktreeActi
                 Ok(touched)
             })?;
             touched_ws.iter().for_each(workspace::write_support_files);
-            match &rel {
-                Some(r) => done(format!("工作目录已设为 {r}")),
-                None => done("已恢复为工作树根目录"),
+            if rels.len() < 2 {
+                remove_code_workspace_file(store, &e.info.path);
+            }
+            match rels.as_slice() {
+                [] => done("已恢复为工作树根目录"),
+                [only] => done(format!("工作目录已设为 {only}")),
+                [first, ..] => done(format!("已配置 {} 个工作目录（主目录：{first}）", rels.len())),
             }
         }
     }
@@ -553,13 +768,13 @@ mod tests {
         let wt = root.join("app-feat");
 
         // add with a new branch
-        let added = add(&store, &repo.path, AddWorktree { path: p(&wt), branch: "feat".into(), create_branch: true, base: Some("main".into()), work_dir: None }).unwrap();
+        let added = add(&store, &repo.path, AddWorktree { path: p(&wt), branch: "feat".into(), create_branch: true, base: Some("main".into()), work_dirs: vec![] }).unwrap();
         let l = list(&store, &repo.path).unwrap();
         assert_eq!(l.len(), 2);
         assert!(l[0].info.is_main && l[0].is_repo_root);
         let e = l.iter().find(|e| same_path(&e.info.path, &added)).unwrap();
         assert_eq!(e.info.branch.as_deref(), Some("feat"));
-        assert!(e.exists && e.work_dir_exists && e.work_dir.is_none() && e.workspaces.is_empty());
+        assert!(e.exists && e.work_dir_exists && e.work_dirs.is_empty() && e.missing_work_dirs.is_empty() && e.workspaces.is_empty());
         assert_eq!(e.repo_id.as_deref(), Some(repo.id.as_str()));
 
         // the main worktree is protected
@@ -618,8 +833,8 @@ mod tests {
 
         // prune a worktree whose directory was deleted by hand
         let gone = root.join("gone");
-        add(&store, &repo.path, AddWorktree { path: p(&gone), branch: "main".into(), create_branch: false, base: None, work_dir: None }).unwrap_err(); // main is checked out
-        add(&store, &repo.path, AddWorktree { path: p(&gone), branch: "tmp".into(), create_branch: true, base: None, work_dir: None }).unwrap();
+        add(&store, &repo.path, AddWorktree { path: p(&gone), branch: "main".into(), create_branch: false, base: None, work_dirs: vec![] }).unwrap_err(); // main is checked out
+        add(&store, &repo.path, AddWorktree { path: p(&gone), branch: "tmp".into(), create_branch: true, base: None, work_dirs: vec![] }).unwrap();
         std::fs::remove_dir_all(&gone).unwrap();
         let l = list(&store, &repo.path).unwrap();
         assert!(l.iter().any(|e| !e.exists && e.info.prunable));
@@ -642,7 +857,7 @@ mod tests {
     fn worktree_sessions_follow_moves_and_removal() {
         let (root, store, repo) = setup();
         let agents = Agents::default();
-        let wt = add(&store, &repo.path, AddWorktree { path: p(&root.join("app-wt")), branch: "wt".into(), create_branch: true, base: None, work_dir: None }).unwrap();
+        let wt = add(&store, &repo.path, AddWorktree { path: p(&root.join("app-wt")), branch: "wt".into(), create_branch: true, base: None, work_dirs: vec![] }).unwrap();
         // a trailing slash is normalised away
         let sid = worktree_session(&store, &format!("{wt}/"));
         let scope_of = |id: &str| store.read(|d| d.sessions.iter().find(|s| s.id == id).map(|s| (s.scope.clone(), s.cwd.clone())));
@@ -665,7 +880,7 @@ mod tests {
         .is_err());
 
         // removing the repo drops the sessions of its remaining worktrees
-        let wt2 = add(&store, &repo.path, AddWorktree { path: p(&root.join("app-wt2")), branch: "wt2".into(), create_branch: true, base: None, work_dir: None }).unwrap();
+        let wt2 = add(&store, &repo.path, AddWorktree { path: p(&root.join("app-wt2")), branch: "wt2".into(), create_branch: true, base: None, work_dirs: vec![] }).unwrap();
         let sid2 = worktree_session(&store, &wt2);
         crate::repos::remove(&store, &repo.id).unwrap();
         assert_eq!(scope_of(&sid2), None);
@@ -677,10 +892,10 @@ mod tests {
     fn workspaces_use_members_in_place() {
         use crate::workspace::{create, delete, remove_item, CreateWorkspace, ItemSpec};
         let (root, store, repo) = setup();
-        let wt = add(&store, &repo.path, AddWorktree { path: p(&root.join("app-wt")), branch: "wt".into(), create_branch: true, base: None, work_dir: None }).unwrap();
+        let wt = add(&store, &repo.path, AddWorktree { path: p(&root.join("app-wt")), branch: "wt".into(), create_branch: true, base: None, work_dirs: vec![] }).unwrap();
         let sid = worktree_session(&store, &wt);
-        let existing = |path: &str, repo_id: &str| ItemSpec { repo_id: repo_id.into(), branch: String::new(), create_branch: false, base: None, existing: Some(path.into()), path: None, work_dir: None };
-        let fresh = |branch: &str| ItemSpec { repo_id: repo.id.clone(), branch: branch.into(), create_branch: true, base: None, existing: None, path: None, work_dir: None };
+        let existing = |path: &str, repo_id: &str| ItemSpec { repo_id: repo_id.into(), branch: String::new(), create_branch: false, base: None, existing: Some(path.into()), path: None, work_dirs: vec![] };
+        let fresh = |branch: &str| ItemSpec { repo_id: repo.id.clone(), branch: branch.into(), create_branch: true, base: None, existing: None, path: None, work_dirs: vec![] };
 
         // a failure later in the list deletes the worktrees made so far and leaves the others alone
         let bad = CreateWorkspace { name: "ws1".into(), items: vec![existing(&wt, &repo.id), fresh("ws1-new"), existing("/nowhere", "missing-repo")] };
@@ -733,7 +948,7 @@ mod tests {
     #[test]
     fn rejects_non_empty_or_relative_targets() {
         let (root, store, repo) = setup();
-        let spec = |path: String| AddWorktree { path, branch: "x".into(), create_branch: true, base: None, work_dir: None };
+        let spec = |path: String| AddWorktree { path, branch: "x".into(), create_branch: true, base: None, work_dirs: vec![] };
         assert!(add(&store, &repo.path, spec("relative/dir".into())).is_err());
         assert!(add(&store, &repo.path, spec(repo.path.clone())).is_err());
         // an empty existing dir is fine
@@ -757,12 +972,12 @@ mod tests {
                 Ok(())
             })
             .unwrap();
-        let wt = add(&store, &repo2.path, AddWorktree { path: p(&root.join("lib-wt")), branch: "wt".into(), create_branch: true, base: None, work_dir: None }).unwrap();
+        let wt = add(&store, &repo2.path, AddWorktree { path: p(&root.join("lib-wt")), branch: "wt".into(), create_branch: true, base: None, work_dirs: vec![] }).unwrap();
         let ws = workspace::create(
             &store,
             workspace::CreateWorkspace {
                 name: "ws".into(),
-                items: vec![workspace::ItemSpec { repo_id: repo2.id.clone(), branch: String::new(), create_branch: false, base: None, existing: Some(repo2.path.clone()), path: None, work_dir: None }],
+                items: vec![workspace::ItemSpec { repo_id: repo2.id.clone(), branch: String::new(), create_branch: false, base: None, existing: Some(repo2.path.clone()), path: None, work_dirs: vec![] }],
             },
         )
         .unwrap();
@@ -803,90 +1018,199 @@ mod tests {
     }
 
     #[test]
-    fn worktree_work_dir_lifecycle_and_workspace_inheritance() {
+    fn dir_labels_disambiguates_collisions() {
+        assert_eq!(dir_labels(&["services/payment".into(), "packages/shared".into()]), vec!["payment", "shared"]);
+        assert_eq!(dir_labels(&["services/api".into(), "apps/api".into()]), vec!["services-api", "apps-api"]);
+        assert_eq!(
+            dir_labels(&["a/b/api".into(), "a/c/api".into(), "packages/shared".into()]),
+            vec!["b-api", "c-api", "shared"]
+        );
+        assert_eq!(dir_labels(&["api".into(), "services/api".into()]), vec!["api", "services-api"]);
+    }
+
+    #[test]
+    fn worktree_multi_work_dirs_lifecycle_and_workspace_inheritance() {
         let (root, store, repo) = setup();
         let agents = Agents::default();
         let repo_dir = PathBuf::from(&repo.path);
-        // Create two subprojects inside the monorepo and commit them.
+        // Create subprojects inside the monorepo and commit them.
         std::fs::create_dir_all(repo_dir.join("services/payment")).unwrap();
         std::fs::create_dir_all(repo_dir.join("services/billing")).unwrap();
+        std::fs::create_dir_all(repo_dir.join("packages/shared")).unwrap();
+        std::fs::create_dir_all(repo_dir.join("apps/payment")).unwrap();
         std::fs::write(repo_dir.join("services/payment/main.rs"), "fn main() {}\n").unwrap();
         std::fs::write(repo_dir.join("services/billing/main.rs"), "fn main() {}\n").unwrap();
+        std::fs::write(repo_dir.join("packages/shared/lib.rs"), "pub fn ok() {}\n").unwrap();
+        std::fs::write(repo_dir.join("apps/payment/index.ts"), "export {};\n").unwrap();
         sh(&repo_dir, &["add", "."]);
-        sh(&repo_dir, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "add services"]);
+        sh(&repo_dir, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "add subprojects"]);
 
-        // Reject invalid or nonexistent work_dir before creating a worktree.
+        // Reject invalid, root+subdir mix, or nonexistent work_dirs before creating a worktree.
         let bad_wt = root.join("bad-wt");
-        assert!(add(&store, &repo.path, AddWorktree { path: p(&bad_wt), branch: "bad".into(), create_branch: true, base: None, work_dir: Some("../escape".into()) }).is_err());
-        assert!(add(&store, &repo.path, AddWorktree { path: p(&bad_wt), branch: "bad".into(), create_branch: true, base: None, work_dir: Some("services/missing".into()) }).is_err());
+        assert!(add(&store, &repo.path, AddWorktree { path: p(&bad_wt), branch: "bad".into(), create_branch: true, base: None, work_dirs: vec!["../escape".into()] }).is_err());
+        assert!(add(&store, &repo.path, AddWorktree { path: p(&bad_wt), branch: "bad".into(), create_branch: true, base: None, work_dirs: vec!["services/payment".into(), "services/missing".into()] }).is_err());
+        assert!(add(&store, &repo.path, AddWorktree { path: p(&bad_wt), branch: "bad".into(), create_branch: true, base: None, work_dirs: vec![".".into(), "services/payment".into()] }).is_err());
         assert!(!bad_wt.exists());
 
-        // Create worktree with an initial work_dir.
+        // Create worktree with multiple initial work_dirs (normalised + deduplicated, order preserved).
         let wt1_path = root.join("wt-pay");
-        let wt1 = add(&store, &repo.path, AddWorktree { path: p(&wt1_path), branch: "feat/pay".into(), create_branch: true, base: None, work_dir: Some("./services\\payment/".into()) }).unwrap();
+        let wt1 = add(
+            &store,
+            &repo.path,
+            AddWorktree {
+                path: p(&wt1_path),
+                branch: "feat/pay".into(),
+                create_branch: true,
+                base: None,
+                work_dirs: vec!["./services\\payment/".into(), "packages/shared".into(), "services/payment".into()],
+            },
+        )
+        .unwrap();
         let e = list(&store, &repo.path).unwrap().into_iter().find(|e| same_path(&e.info.path, &wt1)).unwrap();
-        assert_eq!(e.work_dir.as_deref(), Some("services/payment"));
+        assert_eq!(e.work_dirs, vec!["services/payment", "packages/shared"]);
+        assert!(e.missing_work_dirs.is_empty());
         assert!(e.work_dir_exists);
 
-        // Session created on wt1 keeps scope = Scope::Worktree(wt_root) and cwd = effective_path.
+        // Virtual mounts for the multi-dir worktree and VS Code multi-root workspace file.
+        let wt_mounts = mounts(&store, &format!("{}{}", VIRTUAL_ROOT, wt1)).unwrap();
+        assert_eq!(
+            wt_mounts,
+            vec![
+                ("payment".to_string(), p(&wt1_path.join("services/payment"))),
+                ("shared".to_string(), p(&wt1_path.join("packages/shared"))),
+            ]
+        );
+        let wt_code_ws = write_code_workspace_file(&store, &wt1).unwrap();
+        let wt_code_ws_text = std::fs::read_to_string(&wt_code_ws).unwrap();
+        assert!(wt_code_ws_text.contains(&p(&wt1_path.join("services/payment"))));
+        assert!(wt_code_ws_text.contains(&p(&wt1_path.join("packages/shared"))));
+
+        // Session created on wt1 keeps scope = Scope::Worktree(wt_root) and cwd = first work_dir.
         let sid = worktree_session(&store, &wt1);
         let sess = store.read(|d| d.sessions.iter().find(|s| s.id == sid).cloned()).unwrap();
         assert_eq!(sess.scope, Scope::Worktree(wt1.clone()));
         assert_eq!(sess.cwd, p(&wt1_path.join("services/payment")));
 
-        // Integrating wt1 into a workspace inherits work_dir and mounts/support files point to effective path.
+        // Session targets include both configured working directories under the same git root.
+        let targets = crate::agent::session_targets(&store, &sess);
+        assert_eq!(targets.len(), 2);
+        assert_eq!(targets[0].work_path, p(&wt1_path.join("services/payment")));
+        assert_eq!(targets[1].work_path, p(&wt1_path.join("packages/shared")));
+        assert_eq!(targets[0].git_path, wt1);
+        assert_eq!(targets[1].git_path, wt1);
+
+        // Integrating multi-dir wt1 into a workspace inherits all work_dirs and expands mounts/support files.
         let ws = workspace::create(
             &store,
             workspace::CreateWorkspace {
                 name: "mono-ws".into(),
-                items: vec![workspace::ItemSpec { repo_id: repo.id.clone(), branch: String::new(), create_branch: false, base: None, existing: Some(wt1.clone()), path: None, work_dir: None }],
+                items: vec![workspace::ItemSpec { repo_id: repo.id.clone(), branch: String::new(), create_branch: false, base: None, existing: Some(wt1.clone()), path: None, work_dirs: vec![] }],
             },
         )
         .unwrap();
-        assert_eq!(ws.items[0].name, "app-payment");
+        assert_eq!(ws.items[0].name, "app");
         assert_eq!(ws.items[0].path, wt1);
-        assert_eq!(ws.items[0].work_dir.as_deref(), Some("services/payment"));
-        assert_eq!(ws.items[0].effective_path(), p(&wt1_path.join("services/payment")));
+        assert_eq!(ws.items[0].work_dirs, vec!["services/payment", "packages/shared"]);
+        assert_eq!(
+            ws.items[0].effective_paths(),
+            vec![p(&wt1_path.join("services/payment")), p(&wt1_path.join("packages/shared"))]
+        );
         let agents_md = std::fs::read_to_string(Path::new(&ws.path).join("AGENTS.md")).unwrap();
         assert!(agents_md.contains(&p(&wt1_path.join("services/payment"))), "{agents_md}");
+        assert!(agents_md.contains(&p(&wt1_path.join("packages/shared"))), "{agents_md}");
         let code_ws = std::fs::read_to_string(workspace::code_workspace_file(&ws)).unwrap();
         assert!(code_ws.contains(&p(&wt1_path.join("services/payment"))), "{code_ws}");
-        let mounts = workspace::mounts(&store, &format!("{}{}", workspace::VIRTUAL_ROOT, ws.id)).unwrap();
-        assert_eq!(mounts, vec![("app-payment".to_string(), p(&wt1_path.join("services/payment")))]);
+        assert!(code_ws.contains(&p(&wt1_path.join("packages/shared"))), "{code_ws}");
+        let ws_mounts = workspace::mounts(&store, &format!("{}{}", workspace::VIRTUAL_ROOT, ws.id)).unwrap();
+        assert_eq!(
+            ws_mounts,
+            vec![
+                ("app-payment".to_string(), p(&wt1_path.join("services/payment"))),
+                ("app-shared".to_string(), p(&wt1_path.join("packages/shared"))),
+            ]
+        );
 
-        // Modifying work_dir (accepting an absolute path inside the worktree) syncs sessions and workspaces.
+        // Reordering/modifying work_dirs (including absolute paths and colliding leaf names) syncs sessions & workspaces.
         let billing_abs = p(&wt1_path.join("services/billing"));
-        run(&store, &agents, &repo.path, WorktreeAction::SetWorkDir { path: wt1.clone(), work_dir: Some(billing_abs.clone()) }).unwrap();
-        assert_eq!(store.read(|d| d.worktree_work_dir(&wt1)).as_deref(), Some("services/billing"));
+        run(
+            &store,
+            &agents,
+            &repo.path,
+            WorktreeAction::SetWorkDirs {
+                path: wt1.clone(),
+                work_dirs: vec![billing_abs.clone(), "services/payment".into(), "apps/payment".into()],
+            },
+        )
+        .unwrap();
+        assert_eq!(store.read(|d| d.worktree_work_dirs(&wt1)), vec!["services/billing", "services/payment", "apps/payment"]);
         assert_eq!(store.read(|d| d.sessions.iter().find(|s| s.id == sid).unwrap().cwd.clone()), billing_abs);
-        let ws_item = store.read(|d| d.workspaces.iter().find(|w| w.id == ws.id).unwrap().items[0].clone());
-        assert_eq!(ws_item.work_dir.as_deref(), Some("services/billing"));
+        let ws_mounts2 = workspace::mounts(&store, &format!("{}{}", workspace::VIRTUAL_ROOT, ws.id)).unwrap();
+        assert_eq!(
+            ws_mounts2,
+            vec![
+                ("app-billing".to_string(), billing_abs.clone()),
+                ("app-services-payment".to_string(), p(&wt1_path.join("services/payment"))),
+                ("app-apps-payment".to_string(), p(&wt1_path.join("apps/payment"))),
+            ]
+        );
         assert!(std::fs::read_to_string(Path::new(&ws.path).join("AGENTS.md")).unwrap().contains(&billing_abs));
 
-        // Reject absolute path outside worktree and nonexistent subdir.
-        assert!(run(&store, &agents, &repo.path, WorktreeAction::SetWorkDir { path: wt1.clone(), work_dir: Some(p(&root)) }).is_err());
-        assert!(run(&store, &agents, &repo.path, WorktreeAction::SetWorkDir { path: wt1.clone(), work_dir: Some("services/nope".into()) }).is_err());
-        // Reject changing repo root work_dir.
-        assert!(run(&store, &agents, &repo.path, WorktreeAction::SetWorkDir { path: repo.path.clone(), work_dir: Some("services/billing".into()) }).is_err());
+        // Switching to a single dir updates workspace item name to app-billing and removes multi-dir code-workspace file.
+        run(&store, &agents, &repo.path, WorktreeAction::SetWorkDirs { path: wt1.clone(), work_dirs: vec!["services/billing".into()] }).unwrap();
+        assert_eq!(store.read(|d| d.workspaces.iter().find(|w| w.id == ws.id).unwrap().items[0].name.clone()), "app-billing");
+        assert!(!wt_code_ws.exists());
 
-        // Moving wt1 preserves work_dir and updates session cwd + workspace files to moved/services/billing.
+        // Reject absolute path outside worktree, nonexistent subdir, root+subdir mix, and repo root changes.
+        assert!(run(&store, &agents, &repo.path, WorktreeAction::SetWorkDirs { path: wt1.clone(), work_dirs: vec![p(&root)] }).is_err());
+        assert!(run(&store, &agents, &repo.path, WorktreeAction::SetWorkDirs { path: wt1.clone(), work_dirs: vec!["services/nope".into()] }).is_err());
+        assert!(run(&store, &agents, &repo.path, WorktreeAction::SetWorkDirs { path: wt1.clone(), work_dirs: vec![wt1.clone(), "services/billing".into()] }).is_err());
+        assert!(run(&store, &agents, &repo.path, WorktreeAction::SetWorkDirs { path: repo.path.clone(), work_dirs: vec!["services/billing".into()] }).is_err());
+
+        // Set 2 dirs, delete one on disk -> missing_work_dirs reports only the missing one.
+        run(
+            &store,
+            &agents,
+            &repo.path,
+            WorktreeAction::SetWorkDirs { path: wt1.clone(), work_dirs: vec!["services/billing".into(), "packages/shared".into()] },
+        )
+        .unwrap();
+        std::fs::remove_dir_all(wt1_path.join("packages/shared")).unwrap();
+        let e_partial = list(&store, &repo.path).unwrap().into_iter().find(|e| same_path(&e.info.path, &wt1)).unwrap();
+        assert_eq!(e_partial.missing_work_dirs, vec!["packages/shared"]);
+        assert!(!e_partial.work_dir_exists);
+        // Restore deleted dir for move test.
+        std::fs::create_dir_all(wt1_path.join("packages/shared")).unwrap();
+
+        // Moving wt1 preserves all work_dirs and updates session cwd + workspace files.
         let moved = root.join("wt-pay-moved");
         run(&store, &agents, &repo.path, WorktreeAction::Move { path: wt1.clone(), new_path: p(&moved) }).unwrap();
         let moved_billing = p(&moved.join("services/billing"));
-        assert_eq!(store.read(|d| d.worktree_work_dir(&p(&moved))).as_deref(), Some("services/billing"));
+        let moved_shared = p(&moved.join("packages/shared"));
+        assert_eq!(store.read(|d| d.worktree_work_dirs(&p(&moved))), vec!["services/billing", "packages/shared"]);
         assert_eq!(store.read(|d| d.sessions.iter().find(|s| s.id == sid).unwrap().cwd.clone()), moved_billing);
-        assert!(std::fs::read_to_string(Path::new(&ws.path).join("AGENTS.md")).unwrap().contains(&moved_billing));
+        let moved_agents_md = std::fs::read_to_string(Path::new(&ws.path).join("AGENTS.md")).unwrap();
+        assert!(moved_agents_md.contains(&moved_billing));
+        assert!(moved_agents_md.contains(&moved_shared));
 
-        // Resetting work_dir to None restores root.
-        run(&store, &agents, &repo.path, WorktreeAction::SetWorkDir { path: p(&moved), work_dir: None }).unwrap();
-        assert_eq!(store.read(|d| d.worktree_work_dir(&p(&moved))), None);
+        // Resetting work_dirs to empty restores root.
+        run(&store, &agents, &repo.path, WorktreeAction::SetWorkDirs { path: p(&moved), work_dirs: vec![] }).unwrap();
+        assert!(store.read(|d| d.worktree_work_dirs(&p(&moved))).is_empty());
         assert_eq!(store.read(|d| d.sessions.iter().find(|s| s.id == sid).unwrap().cwd.clone()), p(&moved));
-        assert_eq!(store.read(|d| d.workspaces.iter().find(|w| w.id == ws.id).unwrap().items[0].work_dir.clone()), None);
+        assert!(store.read(|d| d.workspaces.iter().find(|w| w.id == ws.id).unwrap().items[0].work_dirs.is_empty()));
 
-        // Setting work_dir again and removing worktree cleans up worktree_dirs.
-        run(&store, &agents, &repo.path, WorktreeAction::SetWorkDir { path: p(&moved), work_dir: Some("services/payment".into()) }).unwrap();
+        // Setting work_dirs again and removing worktree cleans up worktree_dirs and code-workspace file.
+        run(
+            &store,
+            &agents,
+            &repo.path,
+            WorktreeAction::SetWorkDirs { path: p(&moved), work_dirs: vec!["services/payment".into(), "packages/shared".into()] },
+        )
+        .unwrap();
+        let moved_cws = write_code_workspace_file(&store, &p(&moved)).unwrap();
+        assert!(moved_cws.exists());
         run(&store, &agents, &repo.path, WorktreeAction::Remove { path: p(&moved), force: true, delete_branch: true }).unwrap();
         assert!(store.read(|d| d.worktree_dirs.is_empty()));
+        assert!(!moved_cws.exists());
 
         let _ = std::fs::remove_dir_all(&root);
     }
