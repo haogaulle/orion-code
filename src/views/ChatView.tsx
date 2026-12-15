@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { bot } from "../lib/bot";
-import { useModelList } from "../lib/useModelList";
+import { ModelPicker } from "../components/ModelPicker";
 import { api } from "../lib/api";
 import { run, scopeKey, useStore } from "../lib/store";
 import { errMsg, uid } from "../lib/util";
@@ -31,17 +31,6 @@ const ACCESS_DESC: Record<Access, string> = {
   readonly: "只读取和规划，不修改文件",
   edit: "自动接受文件修改",
   full: "跳过所有确认，可执行任意命令",
-};
-
-/** Shown until (or if) the live model list can't be read. */
-const FALLBACK_MODELS: Record<AgentKind, PickerOption[]> = {
-  claude: [
-    { value: "opus", label: "Opus", desc: "最强，适合复杂任务" },
-    { value: "sonnet", label: "Sonnet", desc: "均衡，日常编码" },
-    { value: "haiku", label: "Haiku", desc: "最快，简单任务" },
-  ],
-  codex: [],
-  antigravity: [],
 };
 
 /** An attachment in the composer: saved (`att`) or still being saved. */
@@ -77,9 +66,6 @@ function pastedName(file: File): string {
   if (!file.name || /^image\.\w+$/i.test(file.name)) return `paste-${stamp}.${ext}`;
   return file.name;
 }
-
-/** Value used in the picker for "no --model flag, use the CLI's own default". */
-const DEFAULT_VALUE = "";
 
 const defaultModelCache: Partial<Record<AgentKind, Promise<string | null>>> = {};
 function useCliDefaultModel(agent: AgentKind) {
@@ -336,27 +322,6 @@ export function ChatView({ session }: { session: SessionMeta }) {
     return best?.activeModel ?? null;
   });
   const cliDefault = configDefault ?? observedDefault;
-  const { list: modelList, loading: modelsLoading, refresh: refreshModels } = useModelList(session.agent);
-  const live: PickerOption[] = (modelList?.models ?? []).map((m) => ({ value: m.id, label: m.label, desc: m.desc && m.desc !== m.id ? m.desc : m.label !== m.id ? m.id : undefined }));
-  const presets = live.length ? live : FALLBACK_MODELS[session.agent];
-  const selected = session.model ?? DEFAULT_VALUE;
-  const modelOptions: PickerOption[] = [
-    { value: DEFAULT_VALUE, label: "默认", desc: cliDefault ? `跟随 CLI 配置 · ${cliDefault}` : "跟随 CLI 配置" },
-    ...presets,
-  ];
-  if (selected && !presets.some((o) => o.value === selected)) modelOptions.push({ value: selected, label: selected, desc: "自定义" });
-  const presetLabel = presets.find((o) => o.value === selected)?.label ?? selected;
-  const modelLabel = session.activeModel || (selected ? presetLabel : cliDefault) || "默认";
-  const modelNote = modelsLoading ? (
-    "正在获取模型列表…"
-  ) : modelList?.error ? (
-    <span className="warn" title={modelList.error}>
-      {live.length ? `部分来源不可用 · ${modelList.source}` : "未能获取模型列表"}：{modelList.error.length > 120 ? modelList.error.slice(0, 120) + "…" : modelList.error}
-    </span>
-  ) : modelList?.source ? (
-    `来源：${modelList.source}`
-  ) : null;
-
   // Every session runs with an explicit level; sessions from before that take
   // the Settings default (the backend stores it on their next turn).
   const settings = useStore((s) => s.settings);
@@ -571,27 +536,13 @@ export function ChatView({ session }: { session: SessionMeta }) {
           <button type="button" className="icon-btn" title="技能与命令（输入 / 调出）" disabled={running} onClick={openSkills}>
             <Icon name="zap" size={15} />
           </button>
-          <Picker
-            icon="spark"
-            label={modelLabel}
-            title={session.activeModel ? `当前模型：${session.activeModel}` : "选择模型"}
-            heading="模型"
-            options={modelOptions}
-            value={selected}
+          <ModelPicker
+            agent={session.agent}
+            model={session.model}
+            activeModel={session.activeModel}
+            cliDefault={cliDefault}
             disabled={running}
-            note={modelNote}
-            searchable={10}
-            onSelect={(v) => patch({ model: v })}
-            footer={[
-              { label: modelsLoading ? "正在刷新…" : "刷新模型列表", onClick: refreshModels },
-              {
-                label: "自定义模型…",
-                onClick: async () => {
-                  const m = await promptDialog({ title: "自定义模型", label: "输入 CLI 支持的模型名称或别名", initial: session.model ?? "" });
-                  if (m && m.trim()) patch({ model: m.trim() });
-                },
-              },
-            ]}
+            onSelect={(model) => patch({ model })}
           />
           <Picker
             icon="gauge"

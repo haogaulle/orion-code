@@ -1,12 +1,13 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { BotAvatar } from "../components/BotAvatar";
+import { Fragment, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { ChatItemView } from "../components/ChatItemView";
+import { ModelPicker } from "../components/ModelPicker";
+import { Picker } from "../components/Picker";
 import { Icon } from "../components/Icon";
 import { AGENT_KINDS, AGENT_LABEL, AGENT_MODEL_KEY } from "../lib/agents";
 import { api } from "../lib/api";
 import { bot, type Board, type Task } from "../lib/bot";
 import { localStorageGet, localStorageSet, run, useStore } from "../lib/store";
 import type { AgentKind, Scope, SessionMeta } from "../lib/types";
-import { useModelList } from "../lib/useModelList";
 import { errMsg } from "../lib/util";
 import { BotTasks, states } from "./BotTasks";
 
@@ -39,7 +40,7 @@ function Progress({ task, label, jump, details }: Pick<Props, "label" | "jump" |
           if (live && text) setAnswer(text.length > 480 ? text.slice(0, 480) + "…" : text);
         })
         .catch(() => {});
-    }, { root: card.current.closest(".bot-log"), rootMargin: "200px" });
+    }, { root: card.current.closest(".chat-scroll"), rootMargin: "200px" });
     observer.observe(card.current);
     return () => {
       live = false;
@@ -109,6 +110,10 @@ function timeline(data: Board) {
   return [...turns.values(), ...events].sort((a, b) => a.at - b.at);
 }
 
+function Thinking() {
+  return <div className="thinking"><span className="spinner" /> 正在分析需求和工作区…</div>;
+}
+
 function setDraft(botDraft: string) {
   useStore.setState({ botDraft });
 }
@@ -120,12 +125,11 @@ export function BotConversation({ data, refresh, showTasks, ...props }: Props) {
     () => AGENT_KINDS.find((a) => a === localStorageGet("bot.agent")) ?? settings?.defaultAgent ?? "codex",
   );
   const [model, setModel] = useState(() => localStorageGet("bot.model." + agent) ?? "");
-  const { list } = useModelList(agent);
   const [edit, setEdit] = useState(false);
   const draft = useStore((s) => s.botDraft);
   const [sending, setSending] = useState("");
   const input = useRef<HTMLTextAreaElement>(null);
-  const log = useRef<HTMLElement>(null);
+  const log = useRef<HTMLDivElement>(null);
   const atBottom = useRef(true);
   const turns = timeline(data);
   const last = data.chat[data.chat.length - 1];
@@ -182,9 +186,9 @@ export function BotConversation({ data, refresh, showTasks, ...props }: Props) {
 
   return (
     <div className="bot-split">
-      <div className="bot-chat">
-        <article
-          className="bot-log"
+      <div className="chat bot-chat">
+        <div
+          className="chat-scroll"
           ref={log}
           role="log"
           aria-label="全局对话消息"
@@ -193,14 +197,13 @@ export function BotConversation({ data, refresh, showTasks, ...props }: Props) {
           }}
         >
           {!turns.length && !sending && (
-            <div className="bot-greeting">
-              <BotAvatar size={56} />
-              <h3>今天想推进什么工作？</h3>
-              <p>
+            <div className="chat-empty">
+              <div className="chat-empty-title">与 <b>Nova</b> 协作</div>
+              <div className="muted">
                 {count
-                  ? "我会在合适的工作区分派任务，跟进每个会话的进度。"
-                  : "还没有工作区。请先在侧栏手动创建工作区，我就可以帮你分派工作。"}
-              </p>
+                  ? "描述需求，Nova 会分派到合适的工作区，并在右侧跟进任务。"
+                  : "请先在侧栏创建工作区，Nova 才能分派任务。"}
+              </div>
               {!!count && (
                 <div className="bot-suggestions">
                   {["哪些会话需要我处理？", "汇总各工作区的任务进度"].map((text) => (
@@ -226,49 +229,40 @@ export function BotConversation({ data, refresh, showTasks, ...props }: Props) {
             </button>
           )}
           {turns.slice(-limit).map((turn) => (
-            <div key={turn.id} className="bot-turn">
-              {turn.message && <div className="bot-bubble">{turn.message}</div>}
-              <div className="bot-reply">
-                <BotAvatar />
-                <div className="grow">
-                  <small>
-                    Nova ·{" "}
-                    {new Date(turn.at).toLocaleString([], { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })}
-                  </small>
-                  <p>{turn.reply ?? "正在分析需求和工作区…"}</p>
-                  {turn.jobs.length > 1 && (
-                    <small>
-                      共 {turn.jobs.length} 个会话 · {turn.jobs.filter((t) => t.state === "done").length} 个已结束
-                    </small>
-                  )}
-                  {turn.jobs.map((task) => (
-                    <Progress key={task.id} task={task} {...props} />
-                  ))}
-                </div>
-              </div>
-            </div>
+            <Fragment key={turn.id}>
+              {turn.message && (
+                <ChatItemView item={{ id: "user-" + turn.id, kind: "user", ts: turn.at, text: turn.message }} />
+              )}
+              {turn.reply === null ? (
+                <Thinking />
+              ) : (
+                <ChatItemView item={{ id: "reply-" + turn.id, kind: "assistant", ts: turn.at, text: turn.reply }} />
+              )}
+              {turn.jobs.length > 1 && (
+                <small>
+                  共 {turn.jobs.length} 个会话 · {turn.jobs.filter((t) => t.state === "done").length} 个已结束
+                </small>
+              )}
+              {turn.jobs.map((task) => (
+                <Progress key={task.id} task={task} {...props} />
+              ))}
+            </Fragment>
           ))}
           {sending && !pending && last?.message !== sending && (
-            <div className="bot-turn">
-              <div className="bot-bubble">{sending}</div>
-              <p>正在分析需求和工作区…</p>
-            </div>
+            <>
+              <ChatItemView item={{ id: "sending", kind: "user", ts: 0, text: sending }} />
+              <Thinking />
+            </>
           )}
-        </article>
-        <form
-          className="bot-start"
-          onSubmit={(e) => {
-            e.preventDefault();
-            void submit();
-          }}
-        >
+        </div>
+        <div className="composer">
           <textarea
             ref={input}
             autoFocus
-            rows={2}
+            rows={3}
             aria-label="给 Nova 发消息"
             maxLength={6000}
-            placeholder="向 Nova 描述需求，或询问任务进度…"
+            placeholder={busy ? "Nova 正在工作，完成后可继续发送…" : "向 Nova 描述需求，Enter 发送，Shift+Enter 换行"}
             title="Enter 发送，Shift + Enter 换行"
             value={draft}
             readOnly={busy}
@@ -280,59 +274,55 @@ export function BotConversation({ data, refresh, showTasks, ...props }: Props) {
               }
             }}
           />
-          <div className="bot-actions">
-            <select
-              aria-label="Nova Agent"
+          <div className="composer-bar">
+            <Picker
+              label={AGENT_LABEL[agent]}
+              title="Nova Agent"
+              heading="Agent"
+              options={AGENT_KINDS.map((a) => ({ value: a, label: AGENT_LABEL[a] }))}
               value={agent}
               disabled={busy}
-              onChange={(e) => {
-                const next = e.target.value as AgentKind;
+              onSelect={(value) => {
+                const next = value as AgentKind;
                 localStorageSet("bot.agent", next);
                 setAgent(next);
                 setModel(localStorageGet("bot.model." + next) ?? "");
               }}
-            >
-              {AGENT_KINDS.map((a) => (
-                <option key={a} value={a}>
-                  {AGENT_LABEL[a]}
-                </option>
-              ))}
-            </select>
-            <input
-              aria-label="Nova 模型"
-              list="bot-models"
-              value={model}
+            />
+            <ModelPicker
+              key={agent}
+              agent={agent}
+              model={model}
+              cliDefault={settings?.[AGENT_MODEL_KEY[agent]]}
               disabled={busy}
-              maxLength={128}
-              placeholder={settings?.[AGENT_MODEL_KEY[agent]] || "默认模型"}
-              title="选择或输入模型 ID，留空跟随 Agent 默认模型"
-              onChange={(e) => {
-                setModel(e.target.value);
-                localStorageSet("bot.model." + agent, e.target.value);
+              onSelect={(value) => {
+                if (value.length > 128) {
+                  useStore.getState().toast("模型名称不能超过 128 个字符", "error");
+                  return;
+                }
+                setModel(value);
+                localStorageSet("bot.model." + agent, value);
               }}
             />
-            <datalist id="bot-models">
-              {list?.models.map((m) => (
-                <option key={m.id} value={m.id}>
-                  {m.label}
-                </option>
-              ))}
-            </datalist>
-            <select
-              aria-label="执行权限"
+            <Picker
+              label={edit ? "可编辑" : "只读/规划"}
+              title="操作权限"
+              heading="操作权限"
+              options={[
+                { value: "readonly", label: "只读/规划", desc: "只读取和规划，不修改文件" },
+                { value: "edit", label: "可编辑", desc: "允许修改工作目录中的文件" },
+              ]}
               value={edit ? "edit" : "readonly"}
               disabled={busy}
-              onChange={(e) => setEdit(e.target.value === "edit")}
-            >
-              <option value="readonly">只读</option>
-              <option value="edit">允许编辑</option>
-            </select>
-            <button className="btn primary" disabled={busy || !draft.trim()}>
-              <Icon name="send" size={14} />
+              onSelect={(value) => setEdit(value === "edit")}
+            />
+            <div className="grow" />
+            <button className="btn primary sm" disabled={busy || !draft.trim()} onClick={submit}>
+              <Icon name="send" size={13} />
               {busy ? "处理中" : "发送"}
             </button>
           </div>
-        </form>
+        </div>
       </div>
       {showTasks && <BotTasks tasks={data.tasks} label={props.label} jump={props.jump} locate={locate} />}
     </div>

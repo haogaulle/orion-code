@@ -31,8 +31,7 @@
 }
 .bot-heading,
 .bot-row,
-.bot-actions,
-.bot-reply {
+.bot-actions {
   display: flex;
   gap: 10px;
   align-items: center;
@@ -84,13 +83,7 @@
   min-height: 0;
 }
 .bot-chat {
-  flex-direction: column;
   container-type: inline-size;
-}
-.bot-page article.bot-log {
-  flex: 1;
-  padding: 12px max(18px, (100% - 800px) / 2);
-  scrollbar-gutter: stable both-edges;
 }
 .bot-suggestions {
   display: flex;
@@ -99,48 +92,8 @@
   gap: 8px;
   margin-top: 14px;
 }
-.bot-greeting {
-  text-align: center;
-  max-width: 380px;
-  margin: 0 auto;
-  min-height: 100%;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-}
-.bot-greeting .bot-avatar {
-  box-shadow: 0 0 0 8px var(--accent-bg);
-  border-radius: 50%;
-  margin: 12px;
-}
-.bot-page .bot-greeting h3 {
-  font-size: 21px;
-  margin-bottom: 0;
-}
-.bot-turn {
-  padding: 10px 0 16px;
-}
-.bot-bubble {
-  background: var(--accent-bg);
-  width: fit-content;
-  max-width: 85%;
-  margin: 0 0 20px auto;
-  padding: 10px 14px;
-  border-radius: 14px 14px 3px 14px;
-  white-space: pre-wrap;
-  line-height: 1.65;
-  font-size: 14px;
-}
-.bot-reply {
-  align-items: flex-start;
-}
-.bot-page .bot-reply p {
-  margin: 5px 0 9px;
-  color: var(--fg);
-  font-size: 14px;
-}
 .bot-progress {
+  overflow-wrap: anywhere;
   background: var(--bg2);
   padding: 12px 14px;
   border-radius: 9px;
@@ -190,14 +143,6 @@
 .bot-page .bot-error {
   color: var(--red);
 }
-.bot-page .bot-start input[list] {
-  flex: 1;
-  min-width: 95px;
-  width: auto;
-}
-.bot-page .bot-start .bot-actions {
-  gap: 7px;
-}
 .bot-page form {
   display: grid;
   gap: 10px;
@@ -212,16 +157,9 @@
 .bot-page form > button {
   justify-self: start;
 }
-.bot-page form.bot-start {
-  margin: 10px auto 18px;
-  width: min(820px, 100% - 36px);
-  padding: 10px 12px;
-  background: var(--bg);
-  box-shadow: 0 3px 12px color-mix(in srgb, var(--fg) 6%, transparent);
-}
-.bot-page input:not([type="checkbox"]),
+:is(.bot-settings, .bot-progress) input:not([type="checkbox"]),
 .bot-page select,
-.bot-page textarea {
+:is(.bot-settings, .bot-progress) textarea {
   border: 1px solid var(--line2);
   background: var(--bg);
   border-radius: 6px;
@@ -233,35 +171,29 @@
   max-width: 46%;
   width: auto;
 }
-.bot-page .bot-start textarea {
-  border: none;
-  outline: none;
-  resize: vertical;
-  max-height: 150px;
-  font-size: 14px;
-  background: transparent;
-}
-.bot-page .bot-start select,
-.bot-page .bot-start input[list] {
-  background: var(--bg2);
-  border-color: var(--line);
-  padding: 5px 8px;
-  height: 31px;
-  font-size: 12px;
+/* Nova's second picker selects the model. Keep it available beside the task list. */
+@container (max-width: 360px) {
+  .bot-chat .composer-bar {
+    flex-wrap: wrap;
+  }
+  .bot-page .bot-chat .composer-bar > .picker {
+    display: block;
+  }
+  .bot-chat .composer-bar > .picker {
+    position: static;
+  }
+  .bot-chat .picker-menu {
+    left: 12px;
+    right: 12px;
+    min-width: 0;
+  }
 }
 @container (max-width: 540px) {
-  .bot-page article.bot-log {
-    padding-inline: 14px;
-    scrollbar-gutter: auto;
-  }
   .bot-progress .bot-actions .grow {
     display: none;
   }
   .bot-progress .bot-actions small {
     width: 100%;
-  }
-  .bot-page .bot-start input[list] {
-    min-width: 70px;
   }
 }
 .bot-page article {
@@ -274,12 +206,12 @@
   width: min(800px, 100%);
   margin: 12px auto;
 }
-.bot-page h3 {
+.bot-page h3:where(:not(.md *)) {
   font-size: 16px;
   margin: 12px 0;
   white-space: pre-wrap;
 }
-.bot-page h4 {
+.bot-page h4:where(:not(.md *)) {
   color: var(--fg2);
   font-size: 12px;
   margin: 18px 6px 8px;
@@ -307,7 +239,7 @@
 .bot-actions {
   flex-wrap: wrap;
 }
-.bot-page p {
+.bot-page p:where(:not(.md *)) {
   color: var(--fg2);
   white-space: pre-wrap;
   line-height: 1.7;
