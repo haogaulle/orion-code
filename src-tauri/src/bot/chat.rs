@@ -223,6 +223,7 @@ async fn route(
                 for (i,item) in plan.jobs.iter().enumerate(){
                     let seq=(i+1) as i64;
                     let ws=workspaces.iter().find(|w|w.id==item.workspace).ok_or("缺少工作区")?;
+                    let (agent,model)=policy.executor(&store,&ws.id,&agent,&model);
                     db.execute("INSERT INTO steps(batch,seq,workspace,spec,goal,edit,agent,model) VALUES(?,?,?,?,?,?,?,?)",params![id,seq,ws.id,serde_json::to_string(ws)?,item.goal,item.edit,agent,model])?;
                     for &need in &item.needs {db.execute("INSERT INTO dependencies VALUES(?,?,?)",params![id,seq,need as i64])?;}
                 }

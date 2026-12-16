@@ -81,7 +81,7 @@ fn number(s: &str, prefix: char) -> Option<i64> {
 }
 
 fn summary(db: &Db, c: &str, task: Option<i64>) -> Result<()> {
-    let mut stmt=db.prepare("SELECT id,goal,state FROM tasks JOIN grants ON task=id WHERE channel=?1 AND (?2 IS NULL OR id=?2) ORDER BY updated DESC LIMIT 20")?;
+    let mut stmt=db.prepare("SELECT id,goal,CASE WHEN state='done' AND EXISTS(SELECT 1 FROM reviews r WHERE r.task=tasks.id AND r.report<>'') THEN 'verified' ELSE state END FROM tasks JOIN grants ON task=id WHERE channel=?1 AND (?2 IS NULL OR id=?2) ORDER BY updated DESC LIMIT 20")?;
     let mut found = false;
     for row in stmt.query_map(params![c, task], |r| {
         Ok((
@@ -98,7 +98,11 @@ fn summary(db: &Db, c: &str, task: Option<i64>) -> Result<()> {
             Some(id),
             &format!(
                 "T{id} · {} · {}",
-                title(&state),
+                if state == "verified" {
+                    "验收通过，报告见桌面"
+                } else {
+                    title(&state)
+                },
                 agent::item::clip(&goal, 180)
             ),
         )?;

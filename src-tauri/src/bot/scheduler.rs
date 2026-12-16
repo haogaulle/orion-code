@@ -2,9 +2,20 @@
 // A crash after the claim leaves an interrupted attempt, never a second launch.
 use super::*;
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Worker {
+    agent: String,
+    #[serde(default)]
+    model: String,
+}
+
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Policy {
+    workers: HashMap<String, Worker>,
+    #[serde(rename = "tokenLimit")]
+    token_limit: i64,
     reviewer: String,
     model: String,
     parallel: i64,
@@ -15,6 +26,17 @@ pub struct Policy {
 }
 impl Policy {
     pub(super) fn validate(&self) -> Result<()> {
+        if !(0..=100_000_000).contains(&self.token_limit)
+            || self.workers.len() > 128
+            || self.workers.iter().any(|(id, w)| {
+                field(id, 256).is_err()
+                    || !agent::is_valid_agent(&w.agent)
+                    || w.model.len() > 256
+                    || w.model.chars().any(char::is_control)
+            })
+        {
+            bail!("工作区执行配置或用量上限无效")
+        }
         if !self.preset.is_empty() {
             changes::preset_args(&self.preset)?;
             field(&self.test_workspace, 256)?;
@@ -28,6 +50,25 @@ impl Policy {
             bail!("请检查验收配置、并发和预算")
         }
         Ok(())
+    }
+    pub(super) fn executor(
+        &self,
+        store: &Store,
+        workspace: &str,
+        agent: &str,
+        model: &str,
+    ) -> (String, String) {
+        match self.workers.get(workspace) {
+            Some(w) => (
+                w.agent.clone(),
+                if w.model.trim().is_empty() {
+                    store.read(|d| d.settings.session_defaults(&w.agent).0)
+                } else {
+                    w.model.trim().to_owned()
+                },
+            ),
+            None => (agent.to_owned(), model.to_owned()),
+        }
     }
     pub(super) fn save(&self, db: &Db, id: i64, n: usize) -> Result<()> {
         let parallel = if self.parallel == 0 { 2 } else { self.parallel };
@@ -43,6 +84,12 @@ impl Policy {
             "INSERT INTO policies(batch,reviewer,model,parallel,budget) VALUES(?,?,?,?,?)",
             params![id, self.reviewer, self.model, parallel, budget],
         )?;
+        if self.token_limit > 0 {
+            db.execute(
+                "INSERT INTO token_limits VALUES(?,?)",
+                params![id, self.token_limit],
+            )?;
+        }
         if !self.preset.is_empty() {
             db.execute(
                 "INSERT INTO test_policies VALUES(?,?,?)",
@@ -67,6 +114,30 @@ pub(super) fn reviewer(db: &Db, id: i64, m: &SessionMeta) -> Result<(String, Str
 }
 
 pub(super) fn control(db: &Db, batch: i64, seq: i64, action: &str) -> Result<()> {
+    if action == "extend" {
+        if db.execute(
+            "UPDATE token_limits SET cap=min(cap*2,100000000) WHERE batch=? AND cap<100000000
+             AND EXISTS(SELECT 1 FROM steps WHERE batch=token_limits.batch AND state='error' AND reason=?)",
+            params![batch,CAP_ERROR],
+        )? != 1
+        {
+            bail!("用量上限无法继续增加")
+        }
+        db.execute("UPDATE steps SET state='pending',reason='' WHERE batch=? AND state='error' AND reason=?",params![batch,CAP_ERROR])?;
+        return Ok(());
+    }
+    if action == "pauseAll" || action == "resumeAll" {
+        let (from, to) = if action == "pauseAll" {
+            ("pending", "paused")
+        } else {
+            ("paused", "pending")
+        };
+        db.execute(
+            "UPDATE steps SET state=? WHERE batch=? AND state=?",
+            params![to, batch, from],
+        )?;
+        return Ok(());
+    }
     let (from, to) = match action {
         "pause" => ("pending", "paused"),
         "resume" => ("paused", "pending"),
@@ -115,9 +186,90 @@ pub(super) fn queue(db: &Db, id: i64, reason: &str) -> Result<()> {
     Ok(())
 }
 
+const CAP_ERROR: &str = "执行会话已达到 Token 上限，请核对用量后提高上限";
+fn check_tokens(db: &Db, store: &Store, batch: i64) -> Result<()> {
+    let cap: Option<u64> = db
+        .query_row("SELECT cap FROM token_limits WHERE batch=?", [batch], |r| {
+            r.get(0)
+        })
+        .optional()?;
+    if let Some(cap) = cap {
+        let mut stmt=db.prepare("SELECT t.sid FROM steps s JOIN tasks t ON t.id=s.task WHERE s.batch=?1 UNION SELECT sid FROM attempts WHERE conversation=?1")?;
+        let ids = stmt
+            .query_map([batch], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<std::collections::HashSet<_>>>()?;
+        let used = store.read(|d| {
+            d.sessions
+                .iter()
+                .filter(|m| ids.contains(&m.id))
+                .fold(0u64, |n, m| {
+                    n.saturating_add(m.input_tokens)
+                        .saturating_add(m.output_tokens)
+                })
+        });
+        if used >= cap {
+            bail!("{CAP_ERROR}")
+        }
+    }
+    Ok(())
+}
+
+#[derive(Default)]
+struct Active {
+    count: usize,
+    paths: Vec<std::path::PathBuf>,
+}
+impl Active {
+    fn load(db: &Db, store: &Store) -> Result<Self> {
+        let mut active = Self::default();
+        for row in list(
+            db,
+            "SELECT sid FROM tasks WHERE state IN ('starting','running','waiting','checking')",
+        )? {
+            active.count += 1;
+            if let Some(m) = store.read(|d| {
+                d.sessions
+                    .iter()
+                    .find(|m| Some(m.id.as_str()) == row["sid"].as_str())
+                    .cloned()
+            }) {
+                active.paths.extend(
+                    agent::session_targets(store, &m)
+                        .into_iter()
+                        .filter_map(|t| std::fs::canonicalize(t.work_path).ok()),
+                );
+            }
+        }
+        Ok(active)
+    }
+    fn overlaps(&self, store: &Store, scope: &Scope) -> bool {
+        !self.paths.is_empty()
+            && agent::scope_targets(store, scope)
+                .into_iter()
+                .filter_map(|t| std::fs::canonicalize(t.work_path).ok())
+                .any(|p| {
+                    self.paths
+                        .iter()
+                        .any(|other| p.starts_with(other) || other.starts_with(&p))
+                })
+    }
+}
+
+pub(super) fn check_slot(db: &Db, store: &Store, scope: &Scope) -> Result<()> {
+    let active = Active::load(db, store)?;
+    if active.count >= 4 || active.overlaps(store, scope) {
+        bail!("并发已满或工作目录正在使用，请稍后再确认")
+    }
+    Ok(())
+}
+
+#[cfg(test)]
 fn ready(db: &Db) -> Result<Option<(i64, i64)>> {
-    Ok(db.query_row(
-    "SELECT s.batch,s.seq FROM steps s JOIN policies p ON p.batch=s.batch
+    available(db, None)
+}
+fn available(db: &Db, store: Option<&Store>) -> Result<Option<(i64, i64)>> {
+    let mut stmt=db.prepare(
+    "SELECT s.batch,s.seq,s.workspace FROM steps s JOIN policies p ON p.batch=s.batch
      WHERE s.state='pending'
      AND NOT EXISTS(SELECT 1 FROM delayed d WHERE d.task=s.task AND d.until_ms>CAST(strftime('%s','now') AS INTEGER)*1000)
      AND (SELECT count(*) FROM tasks WHERE state IN ('starting','running','waiting','checking'))<4
@@ -126,7 +278,25 @@ fn ready(db: &Db) -> Result<Option<(i64, i64)>> {
      AND NOT EXISTS(SELECT 1 FROM dependencies d JOIN steps x ON x.batch=d.batch AND x.seq=d.prerequisite
        WHERE d.batch=s.batch AND d.seq=s.seq AND NOT EXISTS(
          SELECT 1 FROM tasks t JOIN reviews r ON r.task=t.id WHERE t.id=x.task AND r.conversation=x.batch AND t.state='done' AND r.report<>''))
-     ORDER BY s.batch,s.seq LIMIT 1",[],|r|Ok((r.get(0)?,r.get(1)?))).optional()?)
+     ORDER BY s.batch,s.seq")?;
+    let mut rows = stmt.query([])?;
+    let mut active = None;
+    while let Some(r) = rows.next()? {
+        if let Some(store) = store {
+            if active.is_none() {
+                active = Some(Active::load(db, store)?);
+            }
+            if active
+                .as_ref()
+                .unwrap()
+                .overlaps(store, &Scope::Workspace(r.get(2)?))
+            {
+                continue;
+            }
+        }
+        return Ok(Some((r.get(0)?, r.get(1)?)));
+    }
+    Ok(None)
 }
 
 fn prepare_step(db: &Db, store: &Store, batch: i64, seq: i64) -> Result<(SessionMeta, String)> {
@@ -135,6 +305,7 @@ fn prepare_step(db: &Db, store: &Store, batch: i64, seq: i64) -> Result<(Session
         |r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?,r.get::<_,bool>(4)?,r.get::<_,Option<i64>>(5)?,r.get::<_,String>(6)?)))?;
     let ws: crate::store::Workspace = serde_json::from_str(&spec)?;
     chat::check_workspace(store, &ws)?;
+    check_tokens(db, store, batch)?;
     if db.execute(
         "UPDATE policies SET launches=launches+1 WHERE batch=? AND launches<budget",
         [batch],
@@ -183,7 +354,7 @@ fn prepare_step(db: &Db, store: &Store, batch: i64, seq: i64) -> Result<(Session
 }
 
 fn claim(db: &Db, store: &Store) -> Result<Option<(SessionMeta, String)>> {
-    let Some((batch, seq)) = ready(db)? else {
+    let Some((batch, seq)) = available(db, Some(store))? else {
         return Ok(None);
     };
     match transact(db, |db| prepare_step(db, store, batch, seq)) {
@@ -244,9 +415,23 @@ pub(super) fn transient(db: &Db, store: &Store, id: i64, turn: &str) -> Result<b
     Ok(true)
 }
 
-fn monitor(db: &Db) -> Result<Vec<Value>> {
-    let rows=list(db,"SELECT id,turn,state FROM tasks WHERE state IN ('waiting','running') AND turn<>'' AND turn NOT IN (SELECT turn FROM reminders)
+fn monitor(db: &Db, store: &Store) -> Result<Vec<Value>> {
+    let mut rows=list(db,"SELECT id,turn,state,sid FROM tasks WHERE state IN ('waiting','running') AND turn<>'' AND turn NOT IN (SELECT turn FROM reminders)
         AND updated < (CAST(strftime('%s','now') AS INTEGER)*1000 - CASE state WHEN 'waiting' THEN 600000 ELSE 1800000 END)")?;
+    rows.retain(|row| {
+        row["state"] == "waiting"
+            || row["sid"]
+                .as_str()
+                .and_then(|sid| {
+                    std::fs::metadata(store.transcript_path(sid))
+                        .ok()?
+                        .modified()
+                        .ok()?
+                        .elapsed()
+                        .ok()
+                })
+                .is_none_or(|age| age.as_secs() >= 1800)
+    });
     for row in &rows {
         db.execute(
             "INSERT OR IGNORE INTO reminders VALUES(?)",
@@ -282,7 +467,7 @@ pub fn start(app: &AppHandle) {
                 }
             }
             if tick == 0 {
-                if let Ok(rows) = bot.with(monitor) {
+                if let Ok(rows) = bot.with(|db| monitor(db, &app.state::<Store>())) {
                     for row in rows {
                         let _ = app.emit(
                             "bot-progress",
@@ -374,6 +559,43 @@ mod tests {
         Ok(())
     }
     #[test]
+    fn batch_controls_do_not_touch_launched_or_cancelled_work() -> Result<()> {
+        let db = plan()?;
+        control(&db, 1, 3, "stop")?;
+        control(&db, 1, 0, "pauseAll")?;
+        assert!(ready(&db)?.is_none());
+        control(&db, 1, 0, "resumeAll")?;
+        assert_eq!(ready(&db)?, Some((1, 1)));
+        assert_eq!(
+            list(&db, "SELECT state FROM steps WHERE seq=3")?[0]["state"],
+            "stopped"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn workers_can_override_only_their_own_workspace() -> Result<()> {
+        let root = std::env::temp_dir().join(new());
+        let store = Store::load(root.clone())?;
+        let p: Policy = serde_json::from_value(
+            json!({"workers":{"a":{"agent":"claude","model":"custom"}},"tokenLimit":100}),
+        )?;
+        p.validate()?;
+        assert_eq!(
+            p.executor(&store, "a", "codex", "original"),
+            ("claude".into(), "custom".into())
+        );
+        assert_eq!(
+            p.executor(&store, "b", "codex", "original"),
+            ("codex".into(), "original".into())
+        );
+        let invalid: Policy =
+            serde_json::from_value(json!({"workers":{"a":{"agent":"external"}}}))?;
+        assert!(invalid.validate().is_err());
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+    #[test]
     fn actual_claim_is_single_use_and_restores_policy() -> Result<()> {
         let root = std::env::temp_dir().join(new());
         let store = Store::load(root.clone())?;
@@ -394,6 +616,37 @@ mod tests {
         let (m, text) = claim(&db, &store)?.unwrap();
         assert_eq!(m.access, "edit");
         assert!(text.contains(review::VERIFY));
+        db.execute("INSERT INTO token_limits VALUES(1,100)", [])?;
+        store.write(|d| {
+            d.sessions
+                .iter_mut()
+                .find(|s| s.id == m.id)
+                .unwrap()
+                .input_tokens = 125;
+            Ok(())
+        })?;
+        assert_eq!(
+            check_tokens(&db, &store, 1).unwrap_err().to_string(),
+            CAP_ERROR
+        );
+        assert!(control(&db, 1, 0, "extend").is_err());
+        db.execute(
+            "UPDATE steps SET state='error',reason=? WHERE seq=2",
+            [CAP_ERROR],
+        )?;
+        control(&db, 1, 0, "extend")?;
+        assert!(control(&db, 1, 0, "extend").is_err());
+        check_tokens(&db, &store, 1)?;
+        assert_eq!(
+            list(&db, "SELECT state FROM steps WHERE seq=2")?[0]["state"],
+            "pending"
+        );
+        db.execute("UPDATE tasks SET turn='t',state='running',updated=1", [])?;
+        std::fs::write(store.transcript_path(&m.id), "{}")?;
+        assert!(monitor(&db, &store)?.is_empty());
+        db.execute("UPDATE tasks SET state='waiting'", [])?;
+        assert_eq!(monitor(&db, &store)?.len(), 1);
+        assert!(monitor(&db, &store)?.is_empty());
         assert!(claim(&db, &store)?.is_none());
         assert_eq!(
             list(&db, "SELECT launches FROM policies")?[0]["launches"],

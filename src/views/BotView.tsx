@@ -112,12 +112,16 @@ export function BotView() {
   const workspaces = useStore((s) => s.workspaces);
   const worktrees = useStore((s) => s.worktrees);
   const pageSize = useRef(40);
+  const revision = useRef<string | undefined>(undefined);
   const refresh = useCallback(async () => {
     const n = ++seq.current;
     try {
-      const next = await bot<Board>({ op: "snapshot", limit: pageSize.current });
+      const next = await bot<Board | null>({ op: "snapshot", revision: revision.current, limit: pageSize.current });
       if (n === seq.current) {
-        setData(next);
+        if (next) {
+          revision.current = next.revision;
+          setData(next);
+        }
         setError("");
       }
     } catch (e) {

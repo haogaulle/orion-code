@@ -196,11 +196,28 @@ fn approved_new_task_focus_handoff_and_scope_revocation() {
     };
     let (m, p) = transact(&db, |db| prepare(db, &store, cmd())).unwrap();
     assert!(p.contains("inspect"));
+    let display = Bot::open(&root);
+    assert_eq!(
+        snapshot(&db, &display, &store, 1).unwrap()["steps"][0]["im"],
+        1
+    );
+    assert!(scheduler::check_slot(&db, &store, &Scope::Repo("r".into())).is_err());
+    drop(display);
     assert_eq!(m.access, "readonly");
     assert!(transact(&db, |db| prepare(db, &store, cmd())).is_err());
     transition(&db, &m.id, "turn1", "running", true).unwrap();
     transition(&db, &m.id, "turn1", "done", false).unwrap();
     assert!(review::finish(&db, 1, "turn1", true, "verified").unwrap());
+    send(&db, "status-check", "/oc status T1");
+    assert!(
+        list(
+            &db,
+            "SELECT text FROM outbox WHERE text LIKE '%报告见桌面%' AND text NOT LIKE '%verified%'"
+        )
+        .unwrap()
+        .len()
+            > 0
+    );
     send(&db, "4", "/oc use T1");
     send(&db, "5", "next step");
     db.execute("UPDATE tasks SET note='use evidence'", [])
@@ -539,9 +556,48 @@ fn paged_snapshot_pins_active_plans_and_preserves_history() -> Result<()> {
         assert_eq!(board["steps"][0]["state"],"pending");
         assert_eq!(board["attempts"][0]["report"],"accepted");
         assert_eq!(board["more"],true);
+        let rev=board["revision"].as_str();
+        assert!(snapshot_since(db,&bot,&store,1,rev)?.is_null());
+        assert!(!snapshot_since(db,&bot,&store,2,rev)?.is_null());
+        db.execute("UPDATE steps SET state='paused'",[])?;
+        assert_eq!(snapshot_since(db,&bot,&store,1,rev)?["steps"][0]["state"],"paused");
         Ok(())
     })?;
     drop(bot);
+    std::fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[test]
+fn expired_facts_need_source_reconfirmation() -> Result<()> {
+    let (db, store, root) = project()?;
+    knowledge::suggest(&db, &store, 1, "约定：OAuth")?;
+    knowledge::review(&db, &store, 1, true)?;
+    knowledge::suggest(&db, &store, 1, "约定：OAuth")?;
+    assert_eq!(list(&db, "SELECT id FROM knowledge")?.len(), 1);
+    db.execute("UPDATE knowledge SET at=0", [])?;
+    let scope = Scope::Repo("r".into());
+    assert!(knowledge::relevant(&db, &store, &scope, "登录")?.is_empty());
+    knowledge::review(&db, &store, 1, true)?;
+    assert!(knowledge::relevant(&db, &store, &scope, "登录")?.contains("OAuth"));
+    std::fs::remove_dir_all(root)?;
+    Ok(())
+}
+#[test]
+fn busy_directory_preserves_private_request() -> Result<()> {
+    let (db, store, root) = project()?;
+    db.execute("UPDATE tasks SET state='running'", [])?;
+    send(&db, "busy", "/oc new requested");
+    let cmd = || Command::Assign {
+        id: 1,
+        scope: Scope::Repo("r".into()),
+        agent: "codex".into(),
+    };
+    assert!(transact(&db, |db| prepare(db, &store, cmd())).is_err());
+    assert_eq!(list(&db, "SELECT id FROM authorized_requests")?.len(), 1);
+    db.execute("UPDATE tasks SET state='done'", [])?;
+    let (m, _) = transact(&db, |db| prepare(db, &store, cmd()))?;
+    assert_eq!(m.access, "readonly");
     std::fs::remove_dir_all(root)?;
     Ok(())
 }

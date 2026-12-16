@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { Icon } from "../components/Icon";
 import type { Board, Task } from "../lib/bot";
 import { useStore } from "../lib/store";
@@ -33,6 +34,8 @@ type Props = {
 };
 
 export function BotTasks({ tasks, label, jump, locate, board, locateBatch }: Props) {
+  const [page, setPage] = useState(20);
+  const [query, setQuery] = useState("");
   const sessions = useStore((s) => s.sessions);
   const byId = new Map(sessions.map((s) => [s.id, s]));
   const attention: Task[] = [];
@@ -43,9 +46,17 @@ export function BotTasks({ tasks, label, jump, locate, board, locateBatch }: Pro
     if (!plans.has(step.batch)) plans.set(step.batch, []);
     plans.get(step.batch)!.push(step);
   }
+  const membersByBatch = new Map<number, Task[]>();
+  for (const t of tasks) {
+    if (!t.batch) continue;
+    if (!membersByBatch.has(t.batch)) membersByBatch.set(t.batch, []);
+    membersByBatch.get(t.batch)!.push(t);
+  }
+  const names = new Map(board.chat.map((c) => [c.id, c.message]));
+  const deliveries = new Map(board.batches?.map((b) => [b.conversation, b]));
   const groups = Array.from(plans, ([batch, steps]) => {
-    const members = tasks.filter((t) => t.batch === batch);
-    const delivery = board.batches?.find((b) => b.conversation === batch);
+    const members = membersByBatch.get(batch) ?? [];
+    const delivery = deliveries.get(batch);
     const passed = members.filter((t) => t.state === "done" && t.report).length;
     const detached = steps.every((s) => s.state === "detached" || s.state === "stopped");
     const complete = detached || (passed === steps.length && (steps.length === 1 || delivery?.state === "done"));
@@ -55,7 +66,7 @@ export function BotTasks({ tasks, label, jump, locate, board, locateBatch }: Pro
         (s) => ["error", "paused", "stopped"].includes(s.state) || (s.task && !members.some((t) => t.id === s.task)),
       ) ||
       members.some((t) => ["failed", "interrupted", "review", "waiting", "stopped"].includes(t.state));
-    const name = board.chat.find((c) => c.id === batch)?.message || steps[0].goal;
+    const name = names.get(batch) || steps[0].goal;
     return { batch, members, passed, complete, needs, name, detached, total: steps.length };
   })
     .reverse()
@@ -69,6 +80,9 @@ export function BotTasks({ tasks, label, jump, locate, board, locateBatch }: Pro
     else if (task.state === "checking" || task.state === "running" || task.state === "starting") active.push(task);
     else attention.push(task);
   }
+  const matches = (s: string) => s.toLowerCase().includes(query.trim().toLowerCase());
+  const archived = closed.filter((g) => matches(g.name) || g.members.some((t) => matches("T" + t.id + " " + t.goal)));
+  const past = ended.filter((t) => matches("T" + t.id + " " + t.goal));
   function row(task: Task) {
     const session = byId.get(task.sid);
     const scope = session ? label(session.scope) : "正在同步会话…";
@@ -143,8 +157,24 @@ export function BotTasks({ tasks, label, jump, locate, board, locateBatch }: Pro
         {!!(ended.length + closed.length) && (
           <details>
             <summary>已结束 · {ended.length + closed.length}</summary>
-            {closed.map(group)}
-            <ul>{ended.map(row)}</ul>
+            <input
+              type="search"
+              aria-label="搜索已结束任务"
+              placeholder="搜索需求或任务编号"
+              value={query}
+              onChange={(e) => {
+                setQuery(e.target.value);
+                setPage(20);
+              }}
+            />
+            {archived.slice(0, page).map(group)}
+            <ul>{past.slice(0, Math.max(0, page - archived.length)).map(row)}</ul>
+            {!archived.length && !past.length && <small>未找到匹配任务</small>}
+            {archived.length + past.length > page && (
+              <button className="btn sm ghost" onClick={() => setPage(page + 20)}>
+                显示更多已结束任务
+              </button>
+            )}
           </details>
         )}
       </div>

@@ -18,10 +18,19 @@ export function NovaPolicy({
   disabled: boolean;
 }) {
   const workspaces = useStore((s) => s.workspaces);
+  const [workspace, selectWorkspace] = useState("");
+  const worker = value.workers?.[workspace];
+  function setWorker(agent: string, model = "") {
+    const workers = { ...value.workers };
+    if (agent) workers[workspace] = { agent, model };
+    else delete workers[workspace];
+    change({ ...value, workers });
+  }
   return (
     <details className="nova-policy">
       <summary>
-        执行设置 · 并发 {value.parallel} · {value.reviewer ? "独立验收模型" : "同模型验收"}
+        执行设置 · 并发 {value.parallel} · {value.reviewer ? "指定验收模型" : "自动验收"}
+        {!!Object.keys(value.workers ?? {}).length && " · 自定义分派 " + Object.keys(value.workers ?? {}).length}
       </summary>
       <fieldset disabled={disabled}>
         <label>
@@ -63,6 +72,57 @@ export function NovaPolicy({
             ))}
           </select>
         </label>
+        <label>
+          执行 Token 上限
+          <select
+            value={value.tokenLimit ?? 0}
+            onChange={(e) => change({ ...value, tokenLimit: Number(e.target.value) })}
+          >
+            <option value={0}>不限制</option>
+            {[50000, 100000, 500000, 1000000].map((n) => (
+              <option key={n} value={n}>
+                {n.toLocaleString()}
+              </option>
+            ))}
+          </select>
+        </label>
+        <small>每次启动前检查执行会话已报告的累计用量。并行或正在运行的步骤可能超出上限。</small>
+        <label>
+          按工作区分派
+          <select value={workspace} onChange={(e) => selectWorkspace(e.target.value)}>
+            <option value="">选择工作区</option>
+            {workspaces.map((w) => (
+              <option key={w.id} value={w.id}>
+                {w.name}
+                {value.workers?.[w.id] ? " · " + value.workers[w.id].agent : ""}
+              </option>
+            ))}
+          </select>
+        </label>
+        {workspace && (
+          <label>
+            执行 Agent
+            <select aria-label="执行 Agent" value={worker?.agent ?? ""} onChange={(e) => setWorker(e.target.value)}>
+              <option value="">跟随本次对话</option>
+              {AGENT_KINDS.map((a) => (
+                <option value={a} key={a}>
+                  {AGENT_LABEL[a]}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+        {worker && (
+          <label>
+            执行模型
+            <input
+              value={worker.model}
+              placeholder="该 Agent 的默认模型"
+              maxLength={128}
+              onChange={(e) => setWorker(worker.agent, e.target.value)}
+            />
+          </label>
+        )}
         {edit && (
           <label>
             本次独立复测
@@ -113,8 +173,8 @@ export function NovaPlan({ board, batch, refresh }: { board: Board; batch: numbe
   const policy = board.policies?.find((p) => p.batch === batch);
   if (!steps.length && !attempts.length && !conclusions.length) return null;
   const sessionIds = new Set([
-    ...(board.history ?? []).filter((h) => steps.some((s) => s.task === h.task)).map((h) => h.sid),
     ...attempts.map((a) => a.sid),
+    ...board.tasks.filter((t) => t.batch === batch).map((t) => t.sid),
   ]);
   const measured = sessions.filter((m) => sessionIds.has(m.id));
   const tokens = measured.reduce((n, m) => n + m.inputTokens + m.outputTokens, 0);
@@ -146,6 +206,17 @@ export function NovaPlan({ board, batch, refresh }: { board: Board; batch: numbe
           {tokens > 0 && " · 会话累计 " + tokens.toLocaleString() + " tokens"}
           {cost > 0 && " · 已报告 $" + cost.toFixed(2)}
         </small>
+      )}
+      {policy && steps.length > 0 && (
+        <div className="bot-actions">
+          {!!policy.tokenLimit && <small>上限 {policy.tokenLimit.toLocaleString()} tokens</small>}
+          {!!policy.tokenLimit &&
+            policy.tokenLimit < 100000000 &&
+            steps.some((s) => s.state === "error" && s.reason.includes("Token")) &&
+            action(steps[0], "extend", "上限翻倍并重试")}
+          {steps.filter((s) => s.state === "pending").length > 1 && action(steps[0], "pauseAll", "暂停全部排队步骤")}
+          {steps.filter((s) => s.state === "paused").length > 1 && action(steps[0], "resumeAll", "继续全部暂停步骤")}
+        </div>
       )}
       {steps.map((s) => {
         const task = board.tasks.find((t) => t.id === s.task && t.batch === batch);
@@ -180,6 +251,7 @@ export function NovaPlan({ board, batch, refresh }: { board: Board; batch: numbe
             <div className="bot-actions">
               <small>
                 {s.edit ? "可编辑" : "只读"}
+                {s.agent && " · " + s.agent + (s.model ? " / " + s.model : "")}
                 {needs.length > 0 && " · 依赖 " + needs.join("、")}
                 {s.corrections > 0 && " · 跨区纠偏"}
               </small>
@@ -191,7 +263,8 @@ export function NovaPlan({ board, batch, refresh }: { board: Board; batch: numbe
               )}
               {s.state === "paused" && action(s, "resume", "继续")}
               {s.state === "error" && action(s, "retry", "重试启动")}
-              {s.state === "sent" &&
+              {!s.im &&
+                s.state === "sent" &&
                 task &&
                 ["failed", "interrupted", "review"].includes(task.state) &&
                 (task.retries ?? 0) < 2 &&

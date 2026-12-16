@@ -4,14 +4,17 @@ import type { Scope } from "../lib/types";
 
 type Controls = { data: Board; act: (cmd: BotCommand) => Promise<void> };
 export function Knowledge({ data, act, label, open }: { label: (s: Scope) => string; open: (sid: string) => void } & Controls) {
-  const status = { pending: "待确认", active: "生效中", superseded: "已被替代" };
+  const [query, setQuery] = useState("");
+  const status = { expired: "已过期", pending: "待确认", active: "生效中", superseded: "已被替代" };
   return (
     <>
       <h3>项目知识</h3>
       <p>
         在仓库或工作区任务的交接记录中另起一行写「架构：…」「约定：…」或「测试：…」。保存后在此审核。确认会替代同项目同名旧版本，手动项目偏好优先。
       </p>
-      {data.knowledge.map((k) => (
+      <p>已确认的知识保留 90 天有效期，到期后停止引用。搜索范围含历史版本。</p>
+      <input aria-label="搜索项目知识" placeholder="搜索项目、内容或状态" value={query} onChange={e => setQuery(e.target.value)} />
+      {data.knowledge.filter(k => [k.name, k.value, status[k.state], label(JSON.parse(k.scope))].join(" ").toLowerCase().includes(query.trim().toLowerCase())).map((k) => (
         <section key={k.id}>
           <div className="bot-row">
             <b>{k.name}</b>
@@ -19,14 +22,15 @@ export function Knowledge({ data, act, label, open }: { label: (s: Scope) => str
               {status[k.state]} · {label(JSON.parse(k.scope))}
             </small>
           </div>
+          {k.previous && <small>将替代原值 · {k.previous}</small>}
           <p>{k.value}</p>
           <div className="bot-actions">
             <button className="btn sm ghost" onClick={() => open(k.sid)}>
               来源 T{k.task} · {new Date(k.at).toLocaleDateString()}
             </button>
-            {k.state === "pending" && (
+            {(k.state === "pending" || k.state === "expired") && (
               <button className="btn sm primary" onClick={() => act({ op: "knowledge", id: k.id, accept: true })}>
-                确认采用
+                {k.state === "expired" ? "重新确认 90 天" : k.previous ? "确认替代" : "确认采用"}
               </button>
             )}
             <button className="btn sm" onClick={() => act({ op: "knowledge", id: k.id, accept: false })}>

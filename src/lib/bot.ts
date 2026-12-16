@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import type { Scope } from "./types";
 
 export type BotCommand =
-  | { op: "snapshot"; limit?: number }
+  | { op: "snapshot"; revision?: string; limit?: number }
   | { op: "step"; batch: number; seq: number; action: string }
   | { op: "chat"; message: string; agent: string; model: string; edit: boolean; policy: Policy }
   | { op: "knowledge"; id: number; accept: boolean }
@@ -34,6 +34,8 @@ export interface Task {
   report?: string | null;
 }
 export type Policy = {
+  workers?: Record<string, { agent: string; model: string }>;
+  tokenLimit?: number;
   reviewer: string;
   model: string;
   parallel: number;
@@ -50,11 +52,15 @@ export type Step = {
   task: number | null;
   state: string;
   reason: string;
+  agent?: string;
+  model?: string;
+  im?: number;
   corrections: number;
   needs: string | null;
 };
 export interface Board {
   more?: boolean;
+  revision?: string;
   steps?: Step[];
   policies?: (Policy & { batch: number; launches: number })[];
   attempts?: {
@@ -93,7 +99,8 @@ export interface Board {
     scope: string;
     name: string;
     value: string;
-    state: "pending" | "active" | "superseded";
+    state: "pending" | "active" | "superseded" | "expired";
+    previous?: string;
     at: number;
   }[];
   tasks: Task[];

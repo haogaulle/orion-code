@@ -216,6 +216,16 @@ END;
 CREATE INDEX IF NOT EXISTS step_queue ON steps(state,batch,seq);
 CREATE INDEX IF NOT EXISTS reviews_batch ON reviews(conversation);
 CREATE INDEX IF NOT EXISTS task_state ON tasks(state,updated);
-PRAGMA user_version=7;
+CREATE TABLE IF NOT EXISTS private_batches (
+ batch INTEGER PRIMARY KEY REFERENCES review_batches ON DELETE CASCADE
+);
+INSERT OR IGNORE INTO private_batches SELECT b.conversation FROM review_batches b JOIN conversations c ON c.id=b.conversation
+ WHERE c.reply='已在桌面确认私聊请求，按只读权限执行并验收。' AND NOT EXISTS(SELECT 1 FROM steps WHERE batch=b.conversation);
+CREATE TABLE IF NOT EXISTS token_limits (
+ batch INTEGER PRIMARY KEY REFERENCES policies ON DELETE CASCADE, cap INTEGER NOT NULL CHECK(cap BETWEEN 1 AND 100000000)
+);
+CREATE INDEX IF NOT EXISTS facts_by_context ON knowledge(context,state,name);
+CREATE INDEX IF NOT EXISTS attempts_by_batch ON attempts(conversation,at);
+PRAGMA user_version=8;
 UPDATE tasks SET state='interrupted' WHERE state='checking';
 COMMIT;

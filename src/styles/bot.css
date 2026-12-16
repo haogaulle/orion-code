@@ -414,3 +414,5 @@
 .nova-group { margin-bottom: 8px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 9px; }
 .nova-group summary span { font-weight: 600; }
 .nova-group small { display: block; }
+.nova-policy fieldset { max-height: 32vh; overflow-y: auto; overflow-x: hidden; }
+.nova-policy label { min-width: 0; max-width: 100%; }

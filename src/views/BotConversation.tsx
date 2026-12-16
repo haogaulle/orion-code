@@ -138,6 +138,7 @@ function Delivery({
   conversation: number;
   batches: Board["batches"];
 }) {
+  const [copied, setCopied] = useState("");
   const batch = batches?.find((b) => b.conversation === conversation);
   if (!batch) return null;
   const planned = jobs.filter((t) => t.batch === conversation);
@@ -172,6 +173,28 @@ function Delivery({
         通过 {passed}/{batch.expected} · 进行中 {pending} · 待核对或未跟进 {remaining}
       </span>
       {allPassed && batch.summary && <p>{batch.summary}</p>}
+      {complete && (
+        <button
+          className="btn sm ghost"
+          onClick={async () => {
+            const report = [
+              data.chat.find((c) => c.id === conversation)?.message,
+              batch.summary,
+              ...planned.map((t) => "## T" + t.id + " · " + t.goal + "\n" + t.report),
+            ]
+              .filter(Boolean)
+              .join("\n\n");
+            try {
+              await navigator.clipboard.writeText(report);
+              setCopied("已复制");
+            } catch {
+              setCopied("复制失败，请手动复制");
+            }
+          }}
+        >
+          {copied || "复制交付报告"}
+        </button>
+      )}
       {complete && <small>下方报告仅覆盖本次分派。提交与推送需另行审批。</small>}
     </div>
   );

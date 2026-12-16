@@ -37,7 +37,7 @@ pub struct Bot {
 }
 
 fn initialize(db: Db) -> Result<Db> {
-    if db.pragma_query_value(None, "user_version", |r| r.get::<_, i32>(0))? > 7 {
+    if db.pragma_query_value(None, "user_version", |r| r.get::<_, i32>(0))? > 8 {
         bail!("Nova 数据库版本较新，请升级 OC");
     }
     db.execute_batch(include_str!("schema.sql"))?;
@@ -309,8 +309,14 @@ fn audit(db: &Db, store: &Store) -> Result<()> {
             ))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
+    let sessions = store.read(|d| {
+        d.sessions
+            .iter()
+            .map(|s| s.id.clone())
+            .collect::<std::collections::HashSet<_>>()
+    });
     for (id, sid, expected, managed) in rows {
-        if !store.read(|d| d.sessions.iter().any(|s| s.id == sid)) {
+        if !sessions.contains(&sid) {
             db.execute("DELETE FROM tasks WHERE id=?", [id])?;
         } else if managed && !valid(store, &sid, &expected) {
             revoke(db, id)?;
@@ -343,17 +349,46 @@ fn list(db: &Db, sql: &str) -> Result<Vec<Value>> {
     Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
 }
 
+#[cfg(test)]
 fn snapshot(db: &Db, bot: &Bot, store: &Store, limit: usize) -> Result<Value> {
+    snapshot_since(db, bot, store, limit, None)
+}
+
+fn snapshot_since(
+    db: &Db,
+    bot: &Bot,
+    store: &Store,
+    limit: usize,
+    since: Option<&str>,
+) -> Result<Value> {
     audit(db, store)?;
+    let status = bot.status.lock().clone();
+    let tray = bot.tray.load(std::sync::atomic::Ordering::Relaxed);
+    let cutoff = now_ms() - knowledge::TTL;
+    let expired: i64 = db.query_row(
+        "SELECT count(*) FROM knowledge WHERE state='active' AND at<=?",
+        [cutoff],
+        |r| r.get(0),
+    )?;
+    let revision = serde_json::to_string(&(db.total_changes(), limit, &status, tray, expired))?;
+    if since == Some(revision.as_str()) {
+        return Ok(Value::Null);
+    }
     let visible=format!("SELECT id FROM conversations WHERE id IN (SELECT id FROM conversations ORDER BY id DESC LIMIT {limit})
+        OR id IN (SELECT conversation FROM reviews r JOIN tasks t ON r.task=t.id WHERE t.state NOT IN ('done','stopped'))
         OR id IN (SELECT batch FROM steps s LEFT JOIN tasks t ON s.task=t.id WHERE s.state IN ('pending','paused','error') OR t.state IN ('checking','waiting','running','queued','starting','failed','review','interrupted'))");
     Ok(json!({
+        "revision":revision,
         "chat":list(db,&format!("SELECT * FROM conversations WHERE id IN ({visible}) ORDER BY id"))?,
         "more":db.query_row("SELECT count(*)>? FROM conversations",[limit as i64],|r|r.get::<_,bool>(0))?,
-        "steps":list(db,"SELECT batch,seq,workspace,goal,edit,task,state,reason,corrections,(SELECT group_concat(prerequisite) FROM dependencies d WHERE d.batch=s.batch AND d.seq=s.seq) AS needs FROM steps s ORDER BY batch,seq")?,
+        "steps":list(db,"SELECT batch,seq,workspace,goal,edit,task,state,reason,corrections,agent,model,0 AS im,(SELECT group_concat(prerequisite) FROM dependencies d WHERE d.batch=s.batch AND d.seq=s.seq) AS needs FROM steps s
+        UNION ALL SELECT r.conversation,1,'私聊',c.message,0,t.id,'sent','',0,r.agent,r.model,1,NULL FROM reviews r
+        JOIN tasks t ON t.id=r.task JOIN conversations c ON c.id=r.conversation
+        JOIN private_batches pb ON pb.batch=r.conversation
+        ORDER BY batch,seq")?,
         "attempts":list(db,&format!("SELECT * FROM attempts WHERE conversation IN ({visible}) ORDER BY at DESC"))?,
         "conclusions":list(db,&format!("SELECT * FROM conclusions WHERE conversation IN ({visible}) ORDER BY at DESC"))?,
-        "policies":list(db,"SELECT * FROM policies")?,
+        "policies":list(db,"SELECT p.*,cap AS tokenLimit FROM policies p LEFT JOIN token_limits USING(batch)")?,
         "batches":list(db,"SELECT conversation,expected,state,summary FROM review_batches LEFT JOIN deliveries USING(conversation)")?,
         "links":list(db,"SELECT * FROM conversation_tasks ORDER BY task")?,
         "branches":list(db,"SELECT id,task,path,source,branch,repo,base FROM branches ORDER BY id DESC")?,
@@ -361,15 +396,16 @@ fn snapshot(db: &Db, bot: &Bot, store: &Store, limit: usize) -> Result<Value> {
         "quiet":list(db,"SELECT * FROM quiet")?,
         "auto":list(db,"SELECT channel FROM autoconnect")?,
         "background":resident::enabled(db)?,
-        "tray":bot.tray.load(std::sync::atomic::Ordering::Relaxed),
-        "knowledge":list(db,"SELECT id,task,sid,scope,name,value,state,at FROM knowledge ORDER BY at DESC")?,
+        "tray":tray,
+        "knowledge":list(db,&format!("SELECT id,task,sid,scope,name,value,CASE WHEN state='active' AND at<={cutoff} THEN 'expired' ELSE state END AS state,at,
+        (SELECT a.value FROM knowledge a WHERE a.context=k.context AND a.name=k.name AND a.state='active' AND k.state='pending') AS previous FROM knowledge k ORDER BY at DESC"))?,
         "tasks":list(db,"SELECT id,sid,goal,note,state,updated,managed,conversation AS batch,retries,report FROM tasks LEFT JOIN reviews ON task=id ORDER BY updated DESC")?,
         "history":list(db,"SELECT * FROM history ORDER BY at DESC LIMIT 300")?,
         "memory":list(db,"SELECT * FROM memory ORDER BY updated DESC")?,
         "channels":list(db,"SELECT id,exe,script,peer,approved,code,expires,(SELECT count(*) FROM outbox WHERE channel=installs.id AND state='unknown') AS uncertain FROM installs")?,
         "grants":list(db,"SELECT * FROM grants")?,
         "requests":list(db,"SELECT * FROM authorized_requests ORDER BY at")?,
-        "status":bot.status.lock().clone()
+        "status":status
     }))
 }
 
@@ -377,6 +413,7 @@ fn snapshot(db: &Db, bot: &Bot, store: &Store, limit: usize) -> Result<Value> {
 #[serde(tag = "op", rename_all = "camelCase")]
 pub enum Command {
     Snapshot {
+        revision: Option<String>,
         limit: Option<usize>,
     },
     Chat {
@@ -504,7 +541,15 @@ fn local(app: &AppHandle, bot: &Bot, db: &Db, cmd: Command) -> Result<Value> {
     use Command::*;
     let store = app.state::<Store>();
     match cmd {
-        Snapshot { limit } => return snapshot(db, bot, &store, limit.unwrap_or(40).max(1)),
+        Snapshot { limit, revision } => {
+            return snapshot_since(
+                db,
+                bot,
+                &store,
+                limit.unwrap_or(40).max(1),
+                revision.as_deref(),
+            )
+        }
         Step { batch, seq, action } => scheduler::control(db, batch, seq, &action)?,
         Knowledge { id, accept } => knowledge::review(db, &store, id, accept)?,
         Background { enabled } => {
@@ -739,6 +784,9 @@ fn prepare_job(
         }
         _ => bail!("无效的任务指令"),
     };
+    if job.is_none() {
+        scheduler::check_slot(db, store, &scope)?;
+    }
     let prefs = preferences(db, &scope)? + &knowledge::relevant(db, store, &scope, &goal)?;
     let m = agent::create(
         store,
@@ -798,6 +846,7 @@ fn prepare_job(
             db.execute("INSERT INTO conversations(message,reply,at) VALUES(?,'已在桌面确认私聊请求，按只读权限执行并验收。',?)",params![request,now_ms()])?;
             let batch = db.last_insert_rowid();
             db.execute("INSERT INTO review_batches VALUES(?,1)", [batch])?;
+            db.execute("INSERT INTO private_batches VALUES(?)", [batch])?;
             db.execute(
                 "INSERT INTO conversation_tasks VALUES(?,?)",
                 params![batch, task],
