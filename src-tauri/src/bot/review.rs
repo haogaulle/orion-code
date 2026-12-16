@@ -1,4 +1,4 @@
-//! A review is tied to one completed turn. Only desktop dispatch can opt in.
+//! A review is tied to one completed turn. Every new Nova desktop assignment enters review.
 use super::*;
 
 pub(super) const VERIFY: &str = "\n逐项核对验收条件，用工具验证并在最终回复中说明结论、文件、实际验证结果与未覆盖项。修改后执行相关测试或检查，无法验证时明确说明。";
@@ -473,6 +473,22 @@ mod tests {
         assert!(decide("OK", &[], 0, false).is_err());
     }
 
+    #[test]
+    fn review_is_not_a_client_option() {
+        for legacy in [None, Some(false), Some(true)] {
+            let mut cmd =
+                json!({"op":"chat","message":"inspect","agent":"codex","model":"","edit":false});
+            if let Some(value) = legacy {
+                cmd["review"] = json!(value);
+            }
+            assert!(matches!(
+                serde_json::from_value::<Command>(cmd),
+                Ok(Command::Chat { .. })
+            ));
+        }
+        assert!(serde_json::from_value::<Command>(json!({"op":"cancelReview","id":1})).is_err());
+    }
+
     fn pending() -> Result<Db> {
         let db = initialize(Db::open_in_memory()?)?;
         db.execute_batch(
@@ -547,7 +563,6 @@ mod tests {
             conversation: 1,
             model: "test-model".into(),
             edit: false,
-            review: true,
         };
         let (first, text) = transact(&db, |db| prepare_job(db, &store, cmd, Some(&job)))?;
         assert!(text.contains(VERIFY));

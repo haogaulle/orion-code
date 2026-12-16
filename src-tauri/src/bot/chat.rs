@@ -8,7 +8,6 @@ pub(super) struct Job {
     pub conversation: i64,
     pub model: String,
     pub edit: bool,
-    pub review: bool,
 }
 
 #[derive(Deserialize)]
@@ -165,7 +164,6 @@ async fn route(
     agent: String,
     model: String,
     edit: bool,
-    review: bool,
 ) -> Result<String> {
     let store = app.state::<Store>();
     let (workspaces, bin, default) = store.read(|d| {
@@ -185,7 +183,7 @@ async fn route(
     let plan = parse(&answer, &workspaces, edit)?;
     bot.with(|db| {
         transact(db, |db| {
-            if review && !plan.jobs.is_empty() {
+            if !plan.jobs.is_empty() {
                 db.execute(
                     "INSERT INTO review_batches VALUES(?,?)",
                     params![id, plan.jobs.len() as i64],
@@ -210,7 +208,6 @@ async fn route(
             conversation: id,
             model: model.clone(),
             edit: item.edit,
-            review,
         };
         let prepared = bot.with(|db| {
             transact(db, |db| {
@@ -246,7 +243,6 @@ pub(super) async fn send(
     agent: String,
     model: String,
     edit: bool,
-    review: bool,
 ) -> Result<()> {
     let message = field(&message, 6000)?;
     if !agent::is_valid_agent(&agent) || model.len() > 256 || model.chars().any(char::is_control) {
@@ -262,7 +258,7 @@ pub(super) async fn send(
         }
         Ok(db.last_insert_rowid())
     })?;
-    let reply = route(app, bot, id, message, agent, model, edit, review)
+    let reply = route(app, bot, id, message, agent, model, edit)
         .await
         .unwrap_or_else(|e| format!("调度失败：{e}"));
     bot.with(|db| {
@@ -335,6 +331,10 @@ mod tests {
         )?;
         let raw = r#"{"reply":"分别执行","jobs":[{"workspace":"web","goal":"改页面","edit":true},{"workspace":"api","goal":"核对接口"}]}"#;
         let plan = parse(raw, &workspaces, true)?;
+        db.execute(
+            "INSERT INTO review_batches VALUES(1,?)",
+            [plan.jobs.len() as i64],
+        )?;
         for (i, item) in plan.jobs.into_iter().enumerate() {
             check_workspace(&store, &workspaces[i])?;
             let cmd = Command::Start {
@@ -346,9 +346,9 @@ mod tests {
                 conversation: 1,
                 model: "my-model".into(),
                 edit: item.edit,
-                review: false,
             };
             let (meta, text) = transact(&db, |db| prepare_job(db, &store, cmd, Some(&job)))?;
+            assert!(text.contains(review::VERIFY));
             assert_eq!(meta.agent, "codex");
             assert_eq!(meta.model.as_deref(), Some("my-model"));
             assert_eq!(meta.access, if i == 0 { "edit" } else { "readonly" });
@@ -363,10 +363,11 @@ mod tests {
         assert_eq!(
             rows,
             vec![
-                json!({"managed":0,"state":"done","conversation":1}),
+                json!({"managed":0,"state":"checking","conversation":1}),
                 json!({"managed":1,"state":"running","conversation":1})
             ]
         );
+        assert_eq!(list(&db, "SELECT task FROM reviews")?.len(), 2);
         let context = prompt(&db, &store, &workspaces, "进展如何", false)?;
         assert!(
             context.contains("api") && context.contains("running") && !context.contains("web-only")

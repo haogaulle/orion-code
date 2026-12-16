@@ -3,8 +3,7 @@ import type { Scope } from "./types";
 
 export type BotCommand =
   | { op: "snapshot" }
-  | { op: "chat"; message: string; agent: string; model: string; edit: boolean; review?: boolean }
-  | { op: "cancelReview"; id: number }
+  | { op: "chat"; message: string; agent: string; model: string; edit: boolean }
   | { op: "knowledge"; id: number; accept: boolean }
   | { op: "quiet"; channel: string; start: number; end: number }
   | { op: "auto"; channel: string; enabled: boolean }

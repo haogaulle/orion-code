@@ -20,7 +20,7 @@ type Props = {
   refresh: () => Promise<void>;
 };
 
-function Progress({ task, label, jump, details, refresh }: Pick<Props, "refresh" | "label" | "jump" | "details"> & { task: Task }) {
+function Progress({ task, label, jump, details }: Pick<Props, "label" | "jump" | "details"> & { task: Task }) {
   const session = useStore((s) => s.sessions.find((m) => m.id === task.sid));
   const [expanded, setExpanded] = useState(false);
   const [answer, setAnswer] = useState("");
@@ -60,12 +60,6 @@ function Progress({ task, label, jump, details, refresh }: Pick<Props, "refresh"
         <div className="bot-acceptance">
           <div className="bot-row">
             <strong>{task.state === "done" ? "交付报告" : task.state === "review" ? "需人工核对" : "自主验收"} · 返工 {task.retries}/2</strong>
-            {["starting", "running", "waiting", "checking"].includes(task.state) && (
-              <button className="btn sm ghost" title="停用后不再自动验收或返工，已启动的会话继续运行"
-                onClick={() => run(async () => { await bot({ op: "cancelReview", id: task.id }); await refresh(); })}>
-                停用自动跟进
-              </button>
-            )}
           </div>
           {task.report && <p>{task.report}</p>}
         </div>
@@ -161,7 +155,6 @@ export function BotConversation({ data, refresh, showTasks, ...props }: Props) {
     () => AGENT_KINDS.find((a) => a === localStorageGet("bot.agent")) ?? settings?.defaultAgent ?? "codex",
   );
   const [model, setModel] = useState(() => localStorageGet("bot.model." + agent) ?? "");
-  const [review, setReview] = useState(false);
   const [edit, setEdit] = useState(false);
   const draft = useStore((s) => s.botDraft);
   const [sending, setSending] = useState("");
@@ -210,7 +203,7 @@ export function BotConversation({ data, refresh, showTasks, ...props }: Props) {
     setSending(message);
     setDraft("");
     try {
-      await bot({ op: "chat", message, agent, model: model.trim(), edit, review });
+      await bot({ op: "chat", message, agent, model: model.trim(), edit });
     } catch (e) {
       if (!useStore.getState().botDraft) setDraft(message);
       useStore.getState().toast(errMsg(e), "error");
@@ -282,7 +275,7 @@ export function BotConversation({ data, refresh, showTasks, ...props }: Props) {
                 </small>
               )}
               {turn.jobs.map((task) => (
-                <Progress key={task.id} task={task} refresh={refresh} {...props} />
+                <Progress key={task.id} task={task} {...props} />
               ))}
             </Fragment>
           ))}
@@ -312,11 +305,6 @@ export function BotConversation({ data, refresh, showTasks, ...props }: Props) {
               }
             }}
           />
-          <label className="bot-auto-review">
-            <input type="checkbox" checked={review} disabled={busy} onChange={(event) => setReview(event.target.checked)} />
-            自主验收
-            <small>{review ? "同一 Agent 复核回复和工具输出，按原权限最多返工 2 次，会额外消耗额度" : "开启后可自动返工"}</small>
-          </label>
           <div className="composer-bar">
             <Picker
               label={AGENT_LABEL[agent]}

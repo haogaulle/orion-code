@@ -356,11 +356,6 @@ pub enum Command {
         agent: String,
         model: String,
         edit: bool,
-        #[serde(default)]
-        review: bool,
-    },
-    CancelReview {
-        id: i64,
     },
     Knowledge {
         id: i64,
@@ -475,14 +470,6 @@ fn local(app: &AppHandle, bot: &Bot, db: &Db, cmd: Command) -> Result<Value> {
     let store = app.state::<Store>();
     match cmd {
         Snapshot => return snapshot(db, bot, &store),
-        CancelReview { id } => {
-            db.execute(
-                "UPDATE tasks SET state='review',updated=? WHERE id=? AND state='checking'",
-                params![now_ms(), id],
-            )?;
-            db.execute("DELETE FROM reviews WHERE task=? AND EXISTS(
-                SELECT 1 FROM tasks WHERE id=task AND state IN ('waiting','review','running','starting'))", [id])?;
-        }
         Knowledge { id, accept } => knowledge::review(db, &store, id, accept)?,
         Background { enabled } => {
             if enabled && !bot.tray.load(std::sync::atomic::Ordering::Relaxed) {
@@ -761,11 +748,11 @@ fn prepare_job(
                     "INSERT INTO conversation_tasks VALUES(?,?)",
                     params![job.conversation, task],
                 )?;
-                if job.review {
-                    db.execute("INSERT INTO reviews(task,conversation,agent,model,access) VALUES(?,?,?,?,?)",
-                        params![task,job.conversation,m.agent,m.model,m.access])?;
-                    prompt.push_str(review::VERIFY);
-                }
+                db.execute(
+                    "INSERT INTO reviews(task,conversation,agent,model,access) VALUES(?,?,?,?,?)",
+                    params![task, job.conversation, m.agent, m.model, m.access],
+                )?;
+                prompt.push_str(review::VERIFY);
             }
             (task, false)
         };
@@ -796,9 +783,8 @@ pub async fn bot_command(app: AppHandle, cmd: Command) -> Result<Value> {
             agent,
             model,
             edit,
-            review,
         } => {
-            chat::send(&app, &bot, message, agent, model, edit, review).await?;
+            chat::send(&app, &bot, message, agent, model, edit).await?;
             Ok(Value::Null)
         }
         Command::Connect { channel } => {

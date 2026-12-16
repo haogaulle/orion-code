@@ -382,7 +382,7 @@
   overflow-wrap: anywhere;
 }
 
-.bot-auto-review, .bot-delivery {
+.bot-delivery {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
@@ -390,9 +390,7 @@
   font-size: 12px;
   padding: 5px 0;
 }
-.bot-auto-review { cursor: pointer; }
-.bot-auto-review input { accent-color: var(--accent); margin: 0; }
-.bot-auto-review small, .bot-delivery small { color: var(--muted); }
+.bot-delivery small { color: var(--muted); }
 .bot-acceptance {
   margin: 8px 0;
   padding: 4px 10px;
