@@ -2,10 +2,13 @@
 pub mod changes;
 mod channel;
 mod chat;
+mod evidence;
 mod knowledge;
 mod protocol;
 pub mod resident;
 mod review;
+mod scheduler;
+pub use scheduler::start;
 
 use crate::{
     agent::{
@@ -34,7 +37,7 @@ pub struct Bot {
 }
 
 fn initialize(db: Db) -> Result<Db> {
-    if db.pragma_query_value(None, "user_version", |r| r.get::<_, i32>(0))? > 6 {
+    if db.pragma_query_value(None, "user_version", |r| r.get::<_, i32>(0))? > 7 {
         bail!("Nova 数据库版本较新，请升级 OC");
     }
     db.execute_batch(include_str!("schema.sql"))?;
@@ -82,6 +85,7 @@ fn revoke(db: &Db, task: i64) -> Result<()> {
 
 fn title(state: &str) -> &'static str {
     match state {
+        "queued" => "排队中",
         "checking" => "验收中",
         "running" => "执行中",
         "starting" => "启动中",
@@ -154,6 +158,21 @@ pub fn record(app: &AppHandle, sid: &str, turn: &str, state: &str, managed: bool
     let bot = app.state::<Bot>();
     match bot.with(|db| transition(db, sid, turn, state, managed)) {
         Ok(Some(id)) if state != "running" => {
+            if state == "failed"
+                && bot
+                    .with(|db| {
+                        transact(db, |db| {
+                            scheduler::transient(db, &app.state::<Store>(), id, turn)
+                        })
+                    })
+                    .unwrap_or(false)
+            {
+                let _ = app.emit(
+                    "bot-progress",
+                    format!("Nova · T{id} 临时网络故障，30 秒后重试只读任务"),
+                );
+                return;
+            }
             if state == "done" && review::schedule(app, id, turn) {
                 return;
             }
@@ -324,10 +343,17 @@ fn list(db: &Db, sql: &str) -> Result<Vec<Value>> {
     Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
 }
 
-fn snapshot(db: &Db, bot: &Bot, store: &Store) -> Result<Value> {
+fn snapshot(db: &Db, bot: &Bot, store: &Store, limit: usize) -> Result<Value> {
     audit(db, store)?;
+    let visible=format!("SELECT id FROM conversations WHERE id IN (SELECT id FROM conversations ORDER BY id DESC LIMIT {limit})
+        OR id IN (SELECT batch FROM steps s LEFT JOIN tasks t ON s.task=t.id WHERE s.state IN ('pending','paused','error') OR t.state IN ('checking','waiting','running','queued','starting','failed','review','interrupted'))");
     Ok(json!({
-        "chat":list(db,"SELECT * FROM conversations ORDER BY id")?,
+        "chat":list(db,&format!("SELECT * FROM conversations WHERE id IN ({visible}) ORDER BY id"))?,
+        "more":db.query_row("SELECT count(*)>? FROM conversations",[limit as i64],|r|r.get::<_,bool>(0))?,
+        "steps":list(db,"SELECT batch,seq,workspace,goal,edit,task,state,reason,corrections,(SELECT group_concat(prerequisite) FROM dependencies d WHERE d.batch=s.batch AND d.seq=s.seq) AS needs FROM steps s ORDER BY batch,seq")?,
+        "attempts":list(db,&format!("SELECT * FROM attempts WHERE conversation IN ({visible}) ORDER BY at DESC"))?,
+        "conclusions":list(db,&format!("SELECT * FROM conclusions WHERE conversation IN ({visible}) ORDER BY at DESC"))?,
+        "policies":list(db,"SELECT * FROM policies")?,
         "batches":list(db,"SELECT conversation,expected,state,summary FROM review_batches LEFT JOIN deliveries USING(conversation)")?,
         "links":list(db,"SELECT * FROM conversation_tasks ORDER BY task")?,
         "branches":list(db,"SELECT id,task,path,source,branch,repo,base FROM branches ORDER BY id DESC")?,
@@ -350,12 +376,21 @@ fn snapshot(db: &Db, bot: &Bot, store: &Store) -> Result<Value> {
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "camelCase")]
 pub enum Command {
-    Snapshot,
+    Snapshot {
+        limit: Option<usize>,
+    },
     Chat {
         message: String,
         agent: String,
         model: String,
         edit: bool,
+        #[serde(default)]
+        policy: scheduler::Policy,
+    },
+    Step {
+        batch: i64,
+        seq: i64,
+        action: String,
     },
     Knowledge {
         id: i64,
@@ -469,7 +504,8 @@ fn local(app: &AppHandle, bot: &Bot, db: &Db, cmd: Command) -> Result<Value> {
     use Command::*;
     let store = app.state::<Store>();
     match cmd {
-        Snapshot => return snapshot(db, bot, &store),
+        Snapshot { limit } => return snapshot(db, bot, &store, limit.unwrap_or(40).max(1)),
+        Step { batch, seq, action } => scheduler::control(db, batch, seq, &action)?,
         Knowledge { id, accept } => knowledge::review(db, &store, id, accept)?,
         Background { enabled } => {
             if enabled && !bot.tray.load(std::sync::atomic::Ordering::Relaxed) {
@@ -693,7 +729,7 @@ fn prepare_job(
             audit(db, store)?;
             let (task,sid,goal,note,prompt,old,channel)=db.query_row(
              "SELECT t.id,t.sid,t.goal,t.note,r.prompt,t.roots,r.channel FROM authorized_requests r JOIN tasks t ON t.id=r.task
-              WHERE r.id=? AND r.at>? AND t.managed=1 AND NOT EXISTS(SELECT 1 FROM operations o WHERE o.task=t.id AND o.state='running') AND t.state NOT IN ('running','starting','waiting','checking')",
+              WHERE r.id=? AND r.at>? AND t.managed=1 AND NOT EXISTS(SELECT 1 FROM operations o WHERE o.task=t.id AND o.state='running') AND t.state NOT IN ('running','starting','waiting','checking','queued')",
              params![id,now_ms()-86_400_000],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?,r.get::<_,String>(4)?,r.get::<_,String>(5)?,r.get::<_,String>(6)?))).optional()?.ok_or("任务忙、授权变化或请求已失效")?;
             let m = store
                 .read(|d| d.sessions.iter().find(|s| s.id == sid).cloned())
@@ -703,7 +739,7 @@ fn prepare_job(
         }
         _ => bail!("无效的任务指令"),
     };
-    let prefs = preferences(db, &scope)? + &knowledge::recall(db, store, &scope)?;
+    let prefs = preferences(db, &scope)? + &knowledge::relevant(db, store, &scope, &goal)?;
     let m = agent::create(
         store,
         agent::CreateSession {
@@ -757,6 +793,20 @@ fn prepare_job(
             (task, false)
         };
         if let Some((id, c)) = assign {
+            let request: String =
+                db.query_row("SELECT prompt FROM requests WHERE id=?", [id], |r| r.get(0))?;
+            db.execute("INSERT INTO conversations(message,reply,at) VALUES(?,'已在桌面确认私聊请求，按只读权限执行并验收。',?)",params![request,now_ms()])?;
+            let batch = db.last_insert_rowid();
+            db.execute("INSERT INTO review_batches VALUES(?,1)", [batch])?;
+            db.execute(
+                "INSERT INTO conversation_tasks VALUES(?,?)",
+                params![batch, task],
+            )?;
+            db.execute(
+                "INSERT INTO reviews(task,conversation,agent,model,access) VALUES(?,?,?,?,?)",
+                params![task, batch, m.agent, m.model, m.access],
+            )?;
+            prompt.push_str(review::VERIFY);
             if !continuation {
                 db.execute("INSERT INTO grants VALUES(?,?)", params![c, task])?;
             }
@@ -783,8 +833,9 @@ pub async fn bot_command(app: AppHandle, cmd: Command) -> Result<Value> {
             agent,
             model,
             edit,
+            policy,
         } => {
-            chat::send(&app, &bot, message, agent, model, edit).await?;
+            chat::send(&app, &bot, message, agent, model, edit, policy).await?;
             Ok(Value::Null)
         }
         Command::Connect { channel } => {

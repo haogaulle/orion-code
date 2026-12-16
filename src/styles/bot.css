@@ -399,3 +399,18 @@
 }
 .bot-delivery p { flex-basis: 100%; margin: 0; line-height: 1.6; }
 .bot-delivery p, .bot-acceptance p { white-space: pre-wrap; overflow-wrap: anywhere; }
+
+.nova-policy, .nova-group, .nova-plan { font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; }
+.nova-policy { padding: 3px 0 6px; color: var(--fg2); }
+.nova-policy summary, .nova-group summary, .nova-plan summary { cursor: pointer; }
+.nova-policy fieldset { display: flex; flex-wrap: wrap; gap: 8px; border: 0; padding: 6px 0; margin: 0; min-width: 0; }
+.nova-policy label { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.nova-policy select, .nova-policy input { max-width: 100%; border-radius: 6px; border: 1px solid var(--line); padding: 4px; background: var(--bg2); color: var(--fg); }
+.nova-plan { background: var(--bg2); border: 1px solid var(--line); padding: 10px 14px; border-radius: 10px; margin: 8px 0; }
+.nova-plan small, .nova-group small { color: var(--fg2); }
+.nova-plan p { white-space: pre-wrap; }
+.nova-step { padding: 8px 0; border-top: 1px solid var(--line); margin-top: 6px; }
+.nova-step .bot-row span { color: var(--accent); }
+.nova-group { margin-bottom: 8px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 9px; }
+.nova-group summary span { font-weight: 600; }
+.nova-group small { display: block; }

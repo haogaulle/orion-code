@@ -219,6 +219,7 @@ pub fn run() {
             app.manage(Arc::new(agent::Agents::default()));
             app.manage(Arc::new(terminal::Terminals::default()));
             bot::resident::start(app.handle(), &dir)?;
+            bot::start(app.handle());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

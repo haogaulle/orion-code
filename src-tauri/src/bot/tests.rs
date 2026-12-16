@@ -200,6 +200,7 @@ fn approved_new_task_focus_handoff_and_scope_revocation() {
     assert!(transact(&db, |db| prepare(db, &store, cmd())).is_err());
     transition(&db, &m.id, "turn1", "running", true).unwrap();
     transition(&db, &m.id, "turn1", "done", false).unwrap();
+    assert!(review::finish(&db, 1, "turn1", true, "verified").unwrap());
     send(&db, "4", "/oc use T1");
     send(&db, "5", "next step");
     db.execute("UPDATE tasks SET note='use evidence'", [])
@@ -520,5 +521,27 @@ fn upgrade_never_redirects_room_requests_or_messages_to_direct_chat() -> Result<
         vec![json!({"text":"direct"})]
     );
     assert!(list(&db, "PRAGMA foreign_key_check")?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn paged_snapshot_pins_active_plans_and_preserves_history() -> Result<()> {
+    let root = std::env::temp_dir().join(new());
+    let store = Store::load(root.clone())?;
+    let bot = Bot::open(&root);
+    bot.with(|db|{
+        db.execute_batch("INSERT INTO conversations VALUES(1,'first','one',1),(2,'second','two',2),(3,'latest','three',3);
+            INSERT INTO review_batches VALUES(1,1);
+            INSERT INTO steps(batch,seq,workspace,goal,edit) VALUES(1,1,'web','test',0);
+            INSERT INTO attempts VALUES(1,55,'t','sid','test','done','accepted',0);")?;
+        let board=snapshot(db,&bot,&store,1)?;
+        assert_eq!(board["chat"].as_array().unwrap().len(),2);
+        assert_eq!(board["steps"][0]["state"],"pending");
+        assert_eq!(board["attempts"][0]["report"],"accepted");
+        assert_eq!(board["more"],true);
+        Ok(())
+    })?;
+    drop(bot);
+    std::fs::remove_dir_all(root)?;
     Ok(())
 }

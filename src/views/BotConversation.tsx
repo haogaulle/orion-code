@@ -1,3 +1,4 @@
+import { NovaPlan, NovaPolicy, defaultPolicy } from "./NovaPlan";
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { ChatItemView } from "../components/ChatItemView";
 import { ModelPicker } from "../components/ModelPicker";
@@ -13,6 +14,7 @@ import { BotTasks, taskLabel } from "./BotTasks";
 
 type Props = {
   data: Board;
+  more: () => void;
   showTasks: boolean;
   label: (scope: Scope) => string;
   jump: (session: SessionMeta) => void;
@@ -30,17 +32,20 @@ function Progress({ task, label, jump, details }: Pick<Props, "label" | "jump" |
     if (task.state !== "done" || !card.current) return;
     // Locating an old task can mount many cards. Only read transcripts near the viewport.
     let live = true;
-    const observer = new IntersectionObserver(([entry]) => {
-      if (!live || !entry.isIntersecting) return;
-      observer.disconnect();
-      api
-        .sessionDetail(task.sid)
-        .then(({ items }) => {
-          const text = items.reverse().find((i) => i.kind === "assistant" && i.text)?.text;
-          if (live && text) setAnswer(text.length > 480 ? text.slice(0, 480) + "…" : text);
-        })
-        .catch(() => {});
-    }, { root: card.current.closest(".chat-scroll"), rootMargin: "200px" });
+    const observer = new IntersectionObserver(
+      ([entry]) => {
+        if (!live || !entry.isIntersecting) return;
+        observer.disconnect();
+        api
+          .sessionDetail(task.sid)
+          .then(({ items }) => {
+            const text = items.reverse().find((i) => i.kind === "assistant" && i.text)?.text;
+            if (live && text) setAnswer(text.length > 480 ? text.slice(0, 480) + "…" : text);
+          })
+          .catch(() => {});
+      },
+      { root: card.current.closest(".chat-scroll"), rootMargin: "200px" },
+    );
     observer.observe(card.current);
     return () => {
       live = false;
@@ -59,7 +64,10 @@ function Progress({ task, label, jump, details }: Pick<Props, "label" | "jump" |
       {!!task.batch && (
         <div className="bot-acceptance">
           <div className="bot-row">
-            <strong>{task.state === "done" ? "交付报告" : task.state === "review" ? "需人工核对" : "自主验收"} · 返工 {task.retries}/2</strong>
+            <strong>
+              {task.state === "done" ? "交付报告" : task.state === "review" ? "需人工核对" : "自主验收"} · 返工{" "}
+              {task.retries}/2
+            </strong>
           </div>
           {task.report && <p>{task.report}</p>}
         </div>
@@ -101,7 +109,8 @@ function timeline(data: Board) {
   for (const link of data.links) {
     const task = tasks.get(link.task);
     const turn = turns.get(link.conversation);
-    if (task && turn) {
+    if (task && !turn && task.batch === link.conversation) linked.add(task.id);
+    if (task && turn && (!data.batches?.some((b) => b.conversation === turn.id) || task.batch === turn.id)) {
       turn.jobs.push(task);
       linked.add(task.id);
     }
@@ -118,22 +127,50 @@ function timeline(data: Board) {
   return [...turns.values(), ...events].sort((a, b) => a.at - b.at);
 }
 
-function Delivery({ jobs, conversation, batches }: { jobs: Task[]; conversation: number; batches: Board["batches"] }) {
+function Delivery({
+  jobs,
+  conversation,
+  batches,
+  data,
+}: {
+  data: Board;
+  jobs: Task[];
+  conversation: number;
+  batches: Board["batches"];
+}) {
   const batch = batches?.find((b) => b.conversation === conversation);
   if (!batch) return null;
   const planned = jobs.filter((t) => t.batch === conversation);
   const passed = planned.filter((t) => t.state === "done" && t.report).length;
-  const pending = planned.filter((t) => ["starting", "running", "waiting", "checking"].includes(t.state)).length;
+  const queued = data.steps?.filter((s) => s.batch === conversation && !s.task && s.state === "pending").length ?? 0;
+  const detached = data.attempts?.some((a) => a.conversation === conversation && !planned.some((t) => t.id === a.task));
+  if (detached)
+    return (
+      <div className="bot-delivery">
+        <strong>原任务已移交或停止跟进</strong>
+        <small>原验收结论保存在下方历史中。</small>
+      </div>
+    );
+  const pending =
+    queued + planned.filter((t) => ["queued", "starting", "running", "waiting", "checking"].includes(t.state)).length;
   const remaining = batch.expected - passed - pending;
   const allPassed = passed === batch.expected;
   const complete = allPassed && (batch.expected === 1 || batch.state === "done");
-  const title = complete ? "本次分派全部验收通过" : allPassed
-    ? batch.state === "review" ? "交付需人工核对" : "正在核对跨工作区结果"
-    : remaining ? "有任务需核对" : "正在跟进";
+  const title = complete
+    ? "本次分派全部验收通过"
+    : allPassed
+      ? batch.state === "review"
+        ? "交付需人工核对"
+        : "正在核对跨工作区结果"
+      : remaining
+        ? "有任务需核对"
+        : "正在跟进";
   return (
     <div className="bot-delivery" role="status">
       <strong>{title}</strong>
-      <span>通过 {passed}/{batch.expected} · 进行中 {pending} · 待核对或未跟进 {remaining}</span>
+      <span>
+        通过 {passed}/{batch.expected} · 进行中 {pending} · 待核对或未跟进 {remaining}
+      </span>
       {allPassed && batch.summary && <p>{batch.summary}</p>}
       {complete && <small>下方报告仅覆盖本次分派。提交与推送需另行审批。</small>}
     </div>
@@ -141,20 +178,25 @@ function Delivery({ jobs, conversation, batches }: { jobs: Task[]; conversation:
 }
 
 function Thinking() {
-  return <div className="thinking"><span className="spinner" /> 正在分析需求和工作区…</div>;
+  return (
+    <div className="thinking">
+      <span className="spinner" /> 正在分析需求和工作区…
+    </div>
+  );
 }
 
 function setDraft(botDraft: string) {
   useStore.setState({ botDraft });
 }
 
-export function BotConversation({ data, refresh, showTasks, ...props }: Props) {
+export function BotConversation({ data, refresh, more, showTasks, ...props }: Props) {
   const settings = useStore((s) => s.settings);
   const count = useStore((s) => s.workspaces.length);
   const [agent, setAgent] = useState<AgentKind>(
     () => AGENT_KINDS.find((a) => a === localStorageGet("bot.agent")) ?? settings?.defaultAgent ?? "codex",
   );
   const [model, setModel] = useState(() => localStorageGet("bot.model." + agent) ?? "");
+  const [policy, setPolicy] = useState(defaultPolicy);
   const [edit, setEdit] = useState(false);
   const draft = useStore((s) => s.botDraft);
   const [sending, setSending] = useState("");
@@ -167,7 +209,27 @@ export function BotConversation({ data, refresh, showTasks, ...props }: Props) {
   const busy = !!sending || pending;
   const [limit, setLimit] = useState(20);
   const [target, setTarget] = useState<{ id: number }>();
+  const [pendingBatch, setPendingBatch] = useState<number>();
+  useLayoutEffect(() => {
+    if (!pendingBatch) return;
+    const index = turns.findIndex((t) => t.id === pendingBatch);
+    if (index < 0 && data.more) {
+      more();
+      return;
+    }
+    if (index >= 0 && limit < turns.length - index) {
+      setLimit(turns.length - index);
+      return;
+    }
+    log.current?.querySelector<HTMLElement>(`[data-batch="${pendingBatch}"]`)?.scrollIntoView({ block: "center" });
+    setPendingBatch(undefined);
+  }, [pendingBatch, data, limit]);
   function locate(id: number) {
+    const task = data.tasks.find((t) => t.id === id);
+    if (task?.batch && !turns.some((turn) => turn.jobs.some((t) => t.id === id))) {
+      setPendingBatch(task.batch);
+      return;
+    }
     // A task may appear in several progress replies, including outside the current page.
     for (let i = turns.length - 1; i >= 0; i--) {
       if (turns[i].jobs.some((t) => t.id === id)) {
@@ -200,10 +262,22 @@ export function BotConversation({ data, refresh, showTasks, ...props }: Props) {
   async function submit() {
     const message = draft.trim();
     if (!message || busy) return;
+    if (edit && policy.preset && !policy.testWorkspace) {
+      useStore.getState().toast("请在执行设置中指定可信工作区", "error");
+      return;
+    }
     setSending(message);
     setDraft("");
     try {
-      await bot({ op: "chat", message, agent, model: model.trim(), edit });
+      await bot({
+        op: "chat",
+        message,
+        agent,
+        model: model.trim(),
+        edit,
+        policy: edit ? policy : { ...policy, preset: "", testWorkspace: "" },
+      });
+      setPolicy((p) => ({ ...p, preset: "", testWorkspace: "" }));
     } catch (e) {
       if (!useStore.getState().botDraft) setDraft(message);
       useStore.getState().toast(errMsg(e), "error");
@@ -228,7 +302,9 @@ export function BotConversation({ data, refresh, showTasks, ...props }: Props) {
         >
           {!turns.length && !sending && (
             <div className="chat-empty">
-              <div className="chat-empty-title">与 <b>Nova</b> 协作</div>
+              <div className="chat-empty-title">
+                与 <b>Nova</b> 协作
+              </div>
               <div className="muted">
                 {count
                   ? "描述需求，Nova 会分派到合适的工作区，并在右侧跟进任务。"
@@ -253,8 +329,14 @@ export function BotConversation({ data, refresh, showTasks, ...props }: Props) {
               )}
             </div>
           )}
-          {turns.length > limit && (
-            <button className="btn ghost sm" onClick={() => setLimit(limit + 20)}>
+          {(turns.length > limit || data.more) && (
+            <button
+              className="btn ghost sm"
+              onClick={() => {
+                if (limit >= turns.length) more();
+                setLimit(limit + 40);
+              }}
+            >
               查看更早的消息
             </button>
           )}
@@ -268,7 +350,8 @@ export function BotConversation({ data, refresh, showTasks, ...props }: Props) {
               ) : (
                 <ChatItemView item={{ id: "reply-" + turn.id, kind: "assistant", ts: turn.at, text: turn.reply }} />
               )}
-              <Delivery jobs={turn.jobs} conversation={turn.id} batches={data.batches} />
+              <NovaPlan board={data} batch={turn.id} refresh={refresh} />
+              <Delivery data={data} jobs={turn.jobs} conversation={turn.id} batches={data.batches} />
               {turn.jobs.length > 1 && !data.batches?.some((b) => b.conversation === turn.id) && (
                 <small>
                   共 {turn.jobs.length} 个会话 · {turn.jobs.filter((t) => t.state === "done").length} 个已结束
@@ -305,6 +388,7 @@ export function BotConversation({ data, refresh, showTasks, ...props }: Props) {
               }
             }}
           />
+          <NovaPolicy edit={edit} value={policy} change={setPolicy} disabled={busy} />
           <div className="composer-bar">
             <Picker
               label={AGENT_LABEL[agent]}
@@ -355,7 +439,16 @@ export function BotConversation({ data, refresh, showTasks, ...props }: Props) {
           </div>
         </div>
       </div>
-      {showTasks && <BotTasks tasks={data.tasks} label={props.label} jump={props.jump} locate={locate} />}
+      {showTasks && (
+        <BotTasks
+          board={data}
+          locateBatch={setPendingBatch}
+          tasks={data.tasks}
+          label={props.label}
+          jump={props.jump}
+          locate={locate}
+        />
+      )}
     </div>
   );
 }

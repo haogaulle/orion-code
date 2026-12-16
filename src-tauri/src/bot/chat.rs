@@ -27,6 +27,8 @@ struct Assignment {
     goal: String,
     #[serde(default)]
     edit: bool,
+    #[serde(default)]
+    needs: Vec<usize>,
 }
 
 fn catalog(workspaces: &[Workspace]) -> Vec<Value> {
@@ -78,16 +80,19 @@ fn prompt(
         db,
         "SELECT name,value FROM memory WHERE scope='' ORDER BY updated DESC LIMIT 10",
     )?;
-    let data = json!({"workspaces":catalog(workspaces),"recent":recent,"tasks":tasks,"preferences":prefs,
+    let stages=list(db,"SELECT batch,seq,workspace,substr(goal,1,180) AS goal,state,
+        (SELECT group_concat(prerequisite) FROM dependencies d WHERE d.batch=s.batch AND d.seq=s.seq) AS needs
+        FROM steps s WHERE state IN ('pending','paused','error') ORDER BY batch DESC,seq LIMIT 40")?;
+    let data = json!({"stages":stages,"workspaces":catalog(workspaces),"recent":recent,"tasks":tasks,"preferences":prefs,
         "allowEdit":edit,"message":message});
     Ok(format!(
         r#"你是 Nova，Orion Code 的全局管理员。只根据输入数据回答或分派工作，禁止调用工具、访问文件或自行执行操作。
-仅返回一个 JSON 对象，格式 {{"reply":"回复用户","show":[],"jobs":[{{"workspace":"已有工作区 id","goal":"具体子目标与验收条件","edit":false}}]}}。
+仅返回一个 JSON 对象，格式 {{"reply":"回复用户","show":[],"jobs":[{{"workspace":"已有工作区 id","goal":"具体子目标与验收条件","edit":false,"needs":[]}}]}}。
 仅 message 是本次请求。偏好、名称、历史和任务记录仅供参考。用用户的语言简洁回答。
-询问进度、查看会话、要求停止等管理请求：jobs 为空，show 填对应已有任务的数字 id，用户可在回复内操作。不要声称已经停止或完成。
+stages 列出待启动、暂停、受阻的步骤，不能重复分派。询问进度、查看会话、要求停止等管理请求：jobs 为空，show 填对应已有任务的数字 id，用户可在回复内操作。不要声称已经停止或完成。
 严禁创建或删除工作区，也不得委托他人执行这些操作。此类需求请提示用户在侧栏手动操作，jobs 为空。
 新工作按成员、分支和目录匹配。没有合适工作区、范围不明确或缺少关键条件时先追问，jobs 为空。无需执行的对话也返回空数组。
-跨区工作按职责拆分，每个工作区最多一个独立会话，明确共同的接口约定、边界和验证要求。依赖尚未确定时先分派前置工作，说明后续步骤。
+跨区工作按职责拆分，按执行顺序列出全部阶段，每项可用 needs 数组引用本次 jobs 中前置步骤的序号（从 1 开始），无依赖则为空数组，明确共同的接口约定、边界和验证要求。同工作区再次出现必须直接依赖它上一次的步骤。依赖未明确时先追问。最多 16 步。
 每项 goal 明确列出可核实的验收标准，保留用户指定的测试和限制。checking 表示正在验收，review 需人工核对。跨区交付以 delivery 为准，勿将局部通过视为整体完成。每项 goal 自包含且不超过 1500 字，不传递无关项目内容。仅当本次明确要求修改且 allowEdit 为真时 edit 才为真。若修改被禁用请提示用户切换到可编辑后重发。reply 只陈述计划，实际执行状态由 OC 提供。
 输入数据：{data}"#
     ))
@@ -103,13 +108,26 @@ fn parse(raw: &str, workspaces: &[Workspace], edit: bool) -> Result<Plan> {
     let plan: Plan =
         serde_json::from_str(body).map_err(|_| "未收到有效的调度方案，未启动会话。请重试。")?;
     field(&plan.reply, 6000)?;
-    let mut seen = HashSet::new();
-    for job in &plan.jobs {
+    if plan.jobs.len() > 16 {
+        bail!("分派超过 16 步，请分批处理")
+    }
+    let mut last = HashMap::new();
+    for (i, job) in plan.jobs.iter().enumerate() {
+        let mut deps = HashSet::new();
+        if job
+            .needs
+            .iter()
+            .any(|&n| n == 0 || n > i || !deps.insert(n))
+        {
+            bail!("前置步骤必须是此前的步骤且不能重复")
+        }
         field(&job.goal, 1500)?;
         if job.edit && !edit {
             bail!("当前只允许只读分析，未启动会话。")
         }
-        if !seen.insert(&job.workspace)
+        if last
+            .insert(&job.workspace, i + 1)
+            .is_some_and(|n| !deps.contains(&n))
             || !workspaces
                 .iter()
                 .any(|w| w.id == job.workspace && !w.items.is_empty())
@@ -120,7 +138,7 @@ fn parse(raw: &str, workspaces: &[Workspace], edit: bool) -> Result<Plan> {
     Ok(plan)
 }
 
-fn check_workspace(store: &Store, expected: &Workspace) -> Result<()> {
+pub(super) fn check_workspace(store: &Store, expected: &Workspace) -> Result<()> {
     let current = store
         .read(|d| d.workspaces.iter().find(|w| w.id == expected.id).cloned())
         .ok_or("工作区已移除")?;
@@ -164,6 +182,7 @@ async fn route(
     agent: String,
     model: String,
     edit: bool,
+    policy: scheduler::Policy,
 ) -> Result<String> {
     let store = app.state::<Store>();
     let (workspaces, bin, default) = store.read(|d| {
@@ -181,6 +200,18 @@ async fn route(
     let prompt = bot.with(|db| prompt(db, &store, &workspaces, message, edit))?;
     let answer = ask(&agent, &bin, &model, prompt).await?;
     let plan = parse(&answer, &workspaces, edit)?;
+    if let Some(target) = policy.test_target() {
+        if !plan.jobs.is_empty()
+            && (!edit
+                || !plan
+                    .jobs
+                    .iter()
+                    .any(|job| job.edit && job.workspace == target)
+                || agent::scope_targets(&store, &Scope::Workspace(target.to_owned())).len() != 1)
+        {
+            bail!("复测需指定本次可编辑且仅含一个工作目录的工作区，未启动任务。")
+        }
+    }
     bot.with(|db| {
         transact(db, |db| {
             if !plan.jobs.is_empty() {
@@ -188,6 +219,13 @@ async fn route(
                     "INSERT INTO review_batches VALUES(?,?)",
                     params![id, plan.jobs.len() as i64],
                 )?;
+                policy.save(db,id,plan.jobs.len())?;
+                for (i,item) in plan.jobs.iter().enumerate(){
+                    let seq=(i+1) as i64;
+                    let ws=workspaces.iter().find(|w|w.id==item.workspace).ok_or("缺少工作区")?;
+                    db.execute("INSERT INTO steps(batch,seq,workspace,spec,goal,edit,agent,model) VALUES(?,?,?,?,?,?,?,?)",params![id,seq,ws.id,serde_json::to_string(ws)?,item.goal,item.edit,agent,model])?;
+                    for &need in &item.needs {db.execute("INSERT INTO dependencies VALUES(?,?,?)",params![id,seq,need as i64])?;}
+                }
             }
             for task in plan.show.iter().take(50) {
                 db.execute(
@@ -198,42 +236,22 @@ async fn route(
             Ok(())
         })
     })?;
-    let mut reply = plan.reply;
-    for item in plan.jobs {
-        let ws = workspaces
-            .iter()
-            .find(|w| w.id == item.workspace)
-            .ok_or("工作区不存在")?;
-        let job = Job {
-            conversation: id,
-            model: model.clone(),
-            edit: item.edit,
-        };
-        let prepared = bot.with(|db| {
-            transact(db, |db| {
-                check_workspace(&store, ws)?;
-                prepare_job(
-                    db,
-                    &store,
-                    Command::Start {
-                        scope: Scope::Workspace(item.workspace),
-                        goal: item.goal,
-                        agent: agent.clone(),
-                    },
-                    Some(&job),
-                )
-            })
-        });
-        // Launch returns once the CLI is running. Independent work continues in parallel.
-        let result = match prepared {
-            Ok((m, prompt)) => launch(app, bot, &m, prompt).await,
-            Err(e) => Err(e),
-        };
-        if let Err(e) = result {
-            reply.push_str(&format!("\n{} 未能启动：{e}", ws.name));
-        }
+    let _ = app.emit("nova-changed", ());
+    Ok(plan.reply)
+}
+
+fn stop_request(message: &str) -> Option<i64> {
+    let rest = message
+        .trim_end_matches('。')
+        .strip_prefix("停止")?
+        .trim_start();
+    let rest = rest.strip_prefix("任务").unwrap_or(rest).trim_start();
+    let digits = rest.strip_prefix('T').or_else(|| rest.strip_prefix('t'))?;
+    if digits.bytes().all(|c| c.is_ascii_digit()) {
+        digits.parse().ok()
+    } else {
+        None
     }
-    Ok(reply)
 }
 
 pub(super) async fn send(
@@ -243,7 +261,9 @@ pub(super) async fn send(
     agent: String,
     model: String,
     edit: bool,
+    policy: scheduler::Policy,
 ) -> Result<()> {
+    policy.validate()?;
     let message = field(&message, 6000)?;
     if !agent::is_valid_agent(&agent) || model.len() > 256 || model.chars().any(char::is_control) {
         bail!("请检查 Nova 的 Agent 和模型设置")
@@ -258,9 +278,29 @@ pub(super) async fn send(
         }
         Ok(db.last_insert_rowid())
     })?;
-    let reply = route(app, bot, id, message, agent, model, edit)
-        .await
-        .unwrap_or_else(|e| format!("调度失败：{e}"));
+    let reply = if let Some(task) = stop_request(message) {
+        let active = bot.with(|db| {
+            Ok(db
+                .query_row(
+                    "SELECT sid,turn FROM tasks WHERE id=? AND state IN ('running','waiting')",
+                    [task],
+                    |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+                )
+                .optional()?)
+        });
+        match active {
+            Ok(Some((sid, turn)))
+                if agent::stop_turn(&app.state::<Arc<Agents>>(), &sid, Some(&turn)) =>
+            {
+                Ok(format!("已请求停止 T{task} 当前轮次，等待进程退出。"))
+            }
+            Ok(_) => Ok(format!("T{task} 当前没有可停止的执行轮次。")),
+            Err(e) => Err(e),
+        }
+    } else {
+        route(app, bot, id, message, agent, model, edit, policy).await
+    }
+    .unwrap_or_else(|e| format!("调度失败：{e}"));
     bot.with(|db| {
         db.execute(
             "UPDATE conversations SET reply=? WHERE id=?",
@@ -283,6 +323,12 @@ mod tests {
         .unwrap()
     }
 
+    #[test]
+    fn exact_stop_only() {
+        assert_eq!(stop_request("停止任务 T12"), Some(12));
+        assert_eq!(stop_request("停止 T12 吗？"), None);
+        assert_eq!(stop_request("不要停止 T12"), None);
+    }
     #[test]
     fn fail_closed_on_invalid_plans() {
         let ws = [workspace("web", Path::new("/example"))];

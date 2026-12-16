@@ -2,8 +2,9 @@ import { invoke } from "@tauri-apps/api/core";
 import type { Scope } from "./types";
 
 export type BotCommand =
-  | { op: "snapshot" }
-  | { op: "chat"; message: string; agent: string; model: string; edit: boolean }
+  | { op: "snapshot"; limit?: number }
+  | { op: "step"; batch: number; seq: number; action: string }
+  | { op: "chat"; message: string; agent: string; model: string; edit: boolean; policy: Policy }
   | { op: "knowledge"; id: number; accept: boolean }
   | { op: "quiet"; channel: string; start: number; end: number }
   | { op: "auto"; channel: string; enabled: boolean }
@@ -32,7 +33,41 @@ export interface Task {
   retries?: number | null;
   report?: string | null;
 }
+export type Policy = {
+  reviewer: string;
+  model: string;
+  parallel: number;
+  budget: number;
+  preset?: string;
+  testWorkspace?: string;
+};
+export type Step = {
+  batch: number;
+  seq: number;
+  workspace: string;
+  goal: string;
+  edit: number;
+  task: number | null;
+  state: string;
+  reason: string;
+  corrections: number;
+  needs: string | null;
+};
 export interface Board {
+  more?: boolean;
+  steps?: Step[];
+  policies?: (Policy & { batch: number; launches: number })[];
+  attempts?: {
+    conversation: number;
+    task: number;
+    turn: string;
+    sid: string;
+    goal: string;
+    outcome: string;
+    report: string;
+    at: number;
+  }[];
+  conclusions?: { conversation: number; revision: number; state: string; summary: string; at: number }[];
   batches?: { conversation: number; expected: number; state?: string | null; summary?: string | null }[];
   chat: { id: number; message: string; reply: string | null; at: number }[];
   links: { conversation: number; task: number }[];

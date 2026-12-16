@@ -1,10 +1,11 @@
 import { Icon } from "../components/Icon";
-import type { Task } from "../lib/bot";
+import type { Board, Task } from "../lib/bot";
 import { useStore } from "../lib/store";
 import type { Scope, SessionMeta } from "../lib/types";
 import { timeAgo } from "../lib/util";
 
 export const states: Record<string, string> = {
+  queued: "排队中",
   checking: "验收中",
   waiting: "等你回答",
   interrupted: "已中断",
@@ -24,19 +25,46 @@ export function taskLabel(task: Task) {
 
 type Props = {
   tasks: Task[];
+  board: Board;
+  locateBatch: (batch: number) => void;
   label: (scope: Scope) => string;
   jump: (session: SessionMeta) => void;
   locate: (id: number) => void;
 };
 
-export function BotTasks({ tasks, label, jump, locate }: Props) {
+export function BotTasks({ tasks, label, jump, locate, board, locateBatch }: Props) {
   const sessions = useStore((s) => s.sessions);
   const byId = new Map(sessions.map((s) => [s.id, s]));
   const attention: Task[] = [];
   const active: Task[] = [];
   const ended: Task[] = [];
+  const plans = new Map<number, NonNullable<Board["steps"]>>();
+  for (const step of board.steps ?? []) {
+    if (!plans.has(step.batch)) plans.set(step.batch, []);
+    plans.get(step.batch)!.push(step);
+  }
+  const groups = Array.from(plans, ([batch, steps]) => {
+    const members = tasks.filter((t) => t.batch === batch);
+    const delivery = board.batches?.find((b) => b.conversation === batch);
+    const passed = members.filter((t) => t.state === "done" && t.report).length;
+    const detached = steps.every((s) => s.state === "detached" || s.state === "stopped");
+    const complete = detached || (passed === steps.length && (steps.length === 1 || delivery?.state === "done"));
+    const needs =
+      delivery?.state === "review" ||
+      steps.some(
+        (s) => ["error", "paused", "stopped"].includes(s.state) || (s.task && !members.some((t) => t.id === s.task)),
+      ) ||
+      members.some((t) => ["failed", "interrupted", "review", "waiting", "stopped"].includes(t.state));
+    const name = board.chat.find((c) => c.id === batch)?.message || steps[0].goal;
+    return { batch, members, passed, complete, needs, name, detached, total: steps.length };
+  })
+    .reverse()
+    .sort((a, b) => Number(b.needs) - Number(a.needs));
+  const open = groups.filter((g) => !g.complete);
+  const closed = groups.filter((g) => g.complete);
   // The snapshot is newest first. Keep that order within each group.
   for (const task of tasks) {
+    if (task.batch && plans.has(task.batch)) continue;
     if (task.state === "done" || task.state === "stopped") ended.push(task);
     else if (task.state === "checking" || task.state === "running" || task.state === "starting") active.push(task);
     else attention.push(task);
@@ -52,7 +80,9 @@ export function BotTasks({ tasks, label, jump, locate }: Props) {
             <small>{timeAgo(task.updated)}</small>
           </span>
           <span className="bot-goal">{task.goal}</span>
-          <small className="ellipsis" title={scope}>T{task.id} · {scope}</small>
+          <small className="ellipsis" title={scope}>
+            T{task.id} · {scope}
+          </small>
         </button>
         <button
           className="icon-btn"
@@ -66,14 +96,31 @@ export function BotTasks({ tasks, label, jump, locate }: Props) {
     );
   }
 
+  function group(g: (typeof groups)[number]) {
+    return (
+      <details key={g.batch} className="nova-group">
+        <summary>
+          <span>{g.name}</span>
+          <small>
+            {g.detached ? "已结束跟进" : g.complete ? "已交付" : g.needs ? "需核对" : "进行中"} · {g.passed}/{g.total}
+          </small>
+        </summary>
+        <button className="btn sm ghost" onClick={() => locateBatch(g.batch)}>
+          查看计划与验收
+        </button>
+        <ul>{g.members.map(row)}</ul>
+      </details>
+    );
+  }
   return (
     <aside className="bot-tasks" aria-label="跟进任务">
       <div className="bot-task-heading row">
         <Icon name="workspace" />
         跟进任务
-        <span className="badge">{attention.length + active.length}</span>
+        <span className="badge">{open.length + attention.length + active.length}</span>
       </div>
       <div className="bot-task-scroll">
+        {open.map(group)}
         {!!attention.length && (
           <>
             <h4>需要处理</h4>
@@ -86,16 +133,17 @@ export function BotTasks({ tasks, label, jump, locate }: Props) {
             <ul>{active.map(row)}</ul>
           </>
         )}
-        {!attention.length && !active.length && (
+        {!open.length && !attention.length && !active.length && (
           <div className="bot-tasks-empty">
-            <Icon name={ended.length ? "check" : "chat"} size={22} />
-            <b>{ended.length ? "所有任务已结束" : "暂无跟进任务"}</b>
-            {!ended.length && <span>向 Nova 描述需求，或在已有会话中点击「交给 Nova」。</span>}
+            <Icon name={ended.length + closed.length ? "check" : "chat"} size={22} />
+            <b>{ended.length + closed.length ? "所有任务已结束" : "暂无跟进任务"}</b>
+            {!ended.length && !closed.length && <span>向 Nova 描述需求，或在已有会话中点击「交给 Nova」。</span>}
           </div>
         )}
-        {!!ended.length && (
+        {!!(ended.length + closed.length) && (
           <details>
-            <summary>已结束 · {ended.length}</summary>
+            <summary>已结束 · {ended.length + closed.length}</summary>
+            {closed.map(group)}
             <ul>{ended.map(row)}</ul>
           </details>
         )}

@@ -1,4 +1,4 @@
-//! Candidate facts come from user-saved handoffs. They remain inert until reviewed.
+//! Handoff and execution candidates remain inert until reviewed.
 use super::*;
 use sha2::{Digest, Sha256};
 
@@ -44,6 +44,8 @@ fn extract(note: &str) -> Vec<(String, String)> {
             "规范",
             "偏好",
             "项目",
+            "决策",
+            "经验",
             "测试",
             "构建",
             "依赖",
@@ -81,11 +83,15 @@ fn scope_key(store: &Store, scope: &Scope) -> Result<String> {
 }
 
 pub(super) fn collect(db: &Db, store: &Store, task: i64, note: &str) -> Result<()> {
-    let sid: String = db.query_row("SELECT sid FROM tasks WHERE id=?", [task], |r| r.get(0))?;
     db.execute(
         "DELETE FROM knowledge WHERE task=? AND state='pending'",
         [task],
     )?;
+    suggest(db, store, task, note)
+}
+
+pub(super) fn suggest(db: &Db, store: &Store, task: i64, note: &str) -> Result<()> {
+    let sid: String = db.query_row("SELECT sid FROM tasks WHERE id=?", [task], |r| r.get(0))?;
     let Some(m) = store.read(|d| d.sessions.iter().find(|s| s.id == sid).cloned()) else {
         return Ok(());
     };
@@ -162,10 +168,13 @@ pub(super) fn prune(db: &Db, store: &Store) -> Result<()> {
 }
 
 pub(super) fn recall(db: &Db, store: &Store, scope: &Scope) -> Result<String> {
+    relevant(db, store, scope, "")
+}
+pub(super) fn relevant(db: &Db, store: &Store, scope: &Scope, goal: &str) -> Result<String> {
     prune(db, store)?;
     let mut stmt=db.prepare("SELECT k.name,k.value,k.task FROM knowledge k
         WHERE k.scope=? AND k.context=? AND k.state='active' AND NOT EXISTS
-        (SELECT 1 FROM memory m WHERE m.scope=k.scope AND m.name=k.name) ORDER BY k.at DESC LIMIT 8")?;
+        (SELECT 1 FROM memory m WHERE m.scope=k.scope AND m.name=k.name) ORDER BY k.at DESC LIMIT 80")?;
     let rows = stmt.query_map(
         params![serde_json::to_string(scope)?, scope_key(store, scope)?],
         |r| {
@@ -177,8 +186,28 @@ pub(super) fn recall(db: &Db, store: &Store, scope: &Scope) -> Result<String> {
             ))
         },
     )?;
+    let mut rows = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+    if !goal.is_empty() {
+        let chars = goal.to_lowercase().chars().take(500).collect::<Vec<_>>();
+        let pairs = chars
+            .windows(2)
+            .filter(|w| w.iter().all(|c| c.is_alphanumeric()))
+            .map(|w| w.iter().collect::<String>())
+            .collect::<std::collections::HashSet<_>>();
+        rows.sort_by_cached_key(|row| {
+            let row = row.to_lowercase();
+            std::cmp::Reverse(
+                pairs
+                    .iter()
+                    .filter(|pair| row.contains(pair.as_str()))
+                    .count(),
+            )
+        });
+    }
     Ok(rows
-        .collect::<rusqlite::Result<String>>()?
+        .into_iter()
+        .take(8)
+        .collect::<String>()
         .chars()
         .take(1600)
         .collect())

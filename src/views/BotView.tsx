@@ -1,3 +1,4 @@
+import { listen } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../lib/api";
 import { bot, type Board, type BotCommand, type Task } from "../lib/bot";
@@ -110,10 +111,11 @@ export function BotView() {
   const repos = useStore((s) => s.repos);
   const workspaces = useStore((s) => s.workspaces);
   const worktrees = useStore((s) => s.worktrees);
+  const pageSize = useRef(40);
   const refresh = useCallback(async () => {
     const n = ++seq.current;
     try {
-      const next = await bot<Board>({ op: "snapshot" });
+      const next = await bot<Board>({ op: "snapshot", limit: pageSize.current });
       if (n === seq.current) {
         setData(next);
         setError("");
@@ -124,10 +126,13 @@ export function BotView() {
   }, []);
   useEffect(() => {
     void refresh();
-    const timer = setInterval(() => {
-      if (!document.hidden) void refresh();
-    }, 2500);
+    const update = () => { if (!document.hidden) void refresh(); };
+    const unlisten = listen("nova-changed", update).catch(() => undefined);
+    document.addEventListener("visibilitychange", update);
+    const timer = setInterval(update, 15000);
     return () => {
+      void unlisten.then(fn => { if (typeof fn === "function") fn(); });
+      document.removeEventListener("visibilitychange", update);
       clearInterval(timer);
       seq.current++;
     };
@@ -175,7 +180,7 @@ export function BotView() {
               (
                 await confirmDialog({
                   title: "停止跟进 T" + task.id + "？",
-                  message: "删除跟进记录、交接和授权。全局对话、原会话和运行中的进程会保留。",
+                  message: "删除跟进记录、交接和授权。全局对话、历史验收报告、原会话和运行中的进程会保留。",
                 })
               ).ok
             )
@@ -332,7 +337,7 @@ export function BotView() {
         {error && <div role="alert" className="error-box small">{error}</div>}
         {!data && !error && <p className="pad">正在加载对话…</p>}
         {data && tab === "对话" && (
-          <BotConversation data={data} refresh={refresh} details={details} jump={jump} label={label} showTasks={showTasks} />
+          <BotConversation more={() => { pageSize.current += 40; void refresh(); }} data={data} refresh={refresh} details={details} jump={jump} label={label} showTasks={showTasks} />
         )}
         {data && tab === "记忆" && (
           <article className="bot-settings">

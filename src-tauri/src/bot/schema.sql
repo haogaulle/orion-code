@@ -148,12 +148,74 @@ INSERT OR IGNORE INTO deliveries(conversation)
   WHERE r.conversation=b.conversation AND t.state='done' AND r.report<>'');
 UPDATE deliveries SET state='review',summary='汇总验收已中断，请核对各项结果。' WHERE state='checking';
 -- A manual follow-up, including IM handoff, ends the original authorization.
-CREATE TRIGGER IF NOT EXISTS end_review AFTER UPDATE OF turn,sid ON tasks
-WHEN (NEW.turn<>OLD.turn AND OLD.turn<>'' AND NEW.sid=OLD.sid)
+DROP TRIGGER IF EXISTS end_review;
+CREATE TRIGGER end_review AFTER UPDATE OF turn,sid ON tasks
+WHEN (NEW.turn<>OLD.turn AND (OLD.turn<>'' OR OLD.state<>'starting') AND NEW.sid=OLD.sid)
  OR (NEW.sid<>OLD.sid AND OLD.state<>'checking')
 BEGIN
  DELETE FROM reviews WHERE task=NEW.id;
 END;
+-- Retain historical outcomes independently of live session/task references.
+CREATE TABLE IF NOT EXISTS attempts (
+ conversation INTEGER REFERENCES conversations ON DELETE CASCADE, task INTEGER, turn TEXT,
+ sid TEXT, goal TEXT, outcome TEXT, report TEXT, at INTEGER,
+ PRIMARY KEY(conversation,task,turn,outcome)
+);
+INSERT OR IGNORE INTO attempts
+ SELECT conversation,task,turn,sid,goal,state,report,updated FROM reviews JOIN tasks ON task=id
+ WHERE state IN ('done','review') AND report<>'';
+CREATE TABLE IF NOT EXISTS conclusions (
+ conversation INTEGER REFERENCES conversations ON DELETE CASCADE, revision INTEGER, state TEXT, summary TEXT, at INTEGER,
+ PRIMARY KEY(conversation,revision)
+);
+INSERT OR IGNORE INTO conclusions SELECT conversation,1,state,summary,CAST(strftime('%s','now') AS INTEGER)*1000
+ FROM deliveries WHERE state IN ('done','review') AND summary<>'';
+CREATE TRIGGER IF NOT EXISTS save_delivery AFTER UPDATE OF state ON deliveries
+ WHEN NEW.state IN ('done','review') AND OLD.state='checking' BEGIN
+ INSERT INTO conclusions SELECT NEW.conversation,coalesce(max(revision),0)+1,NEW.state,NEW.summary,CAST(strftime('%s','now') AS INTEGER)*1000
+ FROM conclusions WHERE conversation=NEW.conversation;
+END;
+CREATE TABLE IF NOT EXISTS steps (
+ batch INTEGER REFERENCES review_batches ON DELETE CASCADE, seq INTEGER, workspace TEXT, spec TEXT,
+ goal TEXT, edit INTEGER, agent TEXT, model TEXT, task INTEGER UNIQUE,
+ state TEXT DEFAULT 'pending', reason TEXT DEFAULT '', corrections INTEGER DEFAULT 0,
+ PRIMARY KEY(batch,seq)
+);
+CREATE TABLE IF NOT EXISTS dependencies (
+ batch INTEGER, seq INTEGER, prerequisite INTEGER CHECK(prerequisite<seq),
+ PRIMARY KEY(batch,seq,prerequisite),
+ FOREIGN KEY(batch,seq) REFERENCES steps ON DELETE CASCADE,
+ FOREIGN KEY(batch,prerequisite) REFERENCES steps ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS policies (
+ batch INTEGER PRIMARY KEY REFERENCES review_batches ON DELETE CASCADE,
+ reviewer TEXT, model TEXT, parallel INTEGER, budget INTEGER, launches INTEGER DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS test_policies (
+ batch INTEGER PRIMARY KEY REFERENCES policies ON DELETE CASCADE, workspace TEXT NOT NULL, preset TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS handoffs (
+ task INTEGER PRIMARY KEY REFERENCES reviews ON DELETE CASCADE, contract TEXT NOT NULL
+);
+CREATE TRIGGER IF NOT EXISTS detach_step AFTER DELETE ON reviews BEGIN
+ UPDATE steps SET state='detached', reason='原会话已移交或停止跟进' WHERE task=OLD.task;
+END;
+CREATE TABLE IF NOT EXISTS delayed (
+ task INTEGER PRIMARY KEY REFERENCES reviews ON DELETE CASCADE, until_ms INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS reminders (turn TEXT PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS resume_checks (task INTEGER PRIMARY KEY REFERENCES tasks ON DELETE CASCADE, turn TEXT);
+INSERT OR REPLACE INTO resume_checks SELECT id,turn FROM tasks WHERE state='checking';
+UPDATE steps SET state='paused',reason='重启后请核对现场再继续。'||reason WHERE state='pending' AND edit=1;
+CREATE TRIGGER IF NOT EXISTS record_end AFTER UPDATE OF state ON tasks
+ WHEN NEW.state IN ('failed','stopped','interrupted') AND OLD.state<>NEW.state BEGIN
+ INSERT OR IGNORE INTO attempts SELECT conversation,task,NEW.turn,NEW.sid,NEW.goal,NEW.state,
+ CASE NEW.state WHEN 'failed' THEN '执行失败，请打开原会话核对' WHEN 'stopped' THEN '已停止' ELSE '执行中断' END,NEW.updated
+ FROM reviews WHERE task=NEW.id;
+END;
+CREATE INDEX IF NOT EXISTS step_queue ON steps(state,batch,seq);
+CREATE INDEX IF NOT EXISTS reviews_batch ON reviews(conversation);
+CREATE INDEX IF NOT EXISTS task_state ON tasks(state,updated);
+PRAGMA user_version=7;
 UPDATE tasks SET state='interrupted' WHERE state='checking';
-PRAGMA user_version=6;
 COMMIT;

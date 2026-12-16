@@ -80,7 +80,7 @@ fn identity(p: &Path) -> Result<String> {
     ))?)
 }
 fn context(db: &Db, store: &Store, task: i64) -> Result<(SessionMeta, String)> {
-    let (sid,turn)=db.query_row("SELECT sid,turn FROM tasks WHERE id=? AND state NOT IN ('running','starting','waiting','checking')",[task],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?))).optional()?.ok_or("请先结束当前任务轮次")?;
+    let (sid,turn)=db.query_row("SELECT sid,turn FROM tasks WHERE id=? AND state NOT IN ('running','starting','waiting','checking','queued')",[task],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?))).optional()?.ok_or("请先结束当前任务轮次")?;
     let session = store
         .read(|d| d.sessions.iter().find(|s| s.id == sid).cloned())
         .ok_or("会话已移除")?;
@@ -167,7 +167,7 @@ fn linked(db: &Db, store: &Store, task: i64, path: &str) -> Result<Target> {
     Ok(t)
 }
 
-fn preset_args(name: &str) -> Result<(&'static str, &'static [&'static str])> {
+pub(super) fn preset_args(name: &str) -> Result<(&'static str, &'static [&'static str])> {
     match name {
         "rust" => Ok(("cargo", &["test", "--locked"])),
         "node" => Ok(("npm", &["test"])),
@@ -329,7 +329,7 @@ fn review(store: &Store, t: &Target, a: &Action) -> Result<(String, String)> {
     Ok((digest, detail))
 }
 
-fn test_run(p: &Path, name: &str) -> Result<String> {
+pub(super) fn test_run(p: &Path, name: &str) -> Result<String> {
     let (exe, args) = preset_args(name)?;
     let mut cmd = proc::command(exe);
     cmd.current_dir(p)
@@ -554,7 +554,7 @@ fn execute(bot: &Bot, store: &Store, id: &str) -> Result<String> {
     }
     bot.with(|db| {
         db.execute(
-            "INSERT INTO operations SELECT ?,?,?,?,?,'running','',? FROM tasks WHERE id=? AND sid=? AND turn=? AND state NOT IN ('running','starting','waiting','checking')",
+            "INSERT INTO operations SELECT ?,?,?,?,?,'running','',? FROM tasks WHERE id=? AND sid=? AND turn=? AND state NOT IN ('running','starting','waiting','checking','queued')",
             params![id, t.task, t.path, a.label(), ticket.fingerprint, now_ms(),t.task,t.sid,t.turn],
         )?;
         if db.changes()!=1 {bail!("任务轮次已变化，请重新预览")}
