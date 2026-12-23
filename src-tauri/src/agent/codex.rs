@@ -11,6 +11,7 @@ use std::collections::HashMap;
 /// Everything one turn needs to tell the server.
 #[derive(Clone, Debug, Default)]
 pub struct CodexTurn {
+    pub managed_skills: bool,
     pub cwd: String,
     pub prompt: String,
     /// Image attachments, passed natively.
@@ -47,6 +48,7 @@ fn only_our_unstable_features(text: &str) -> bool {
 const INIT: i64 = 0;
 const THREAD: i64 = 1;
 const TURN: i64 = 2;
+const SKILLS: i64 = 3;
 /// Ids from here on are steering requests.
 const STEER: i64 = 10;
 
@@ -122,6 +124,11 @@ impl CodexParser {
         }
     }
 
+    fn start_thread(&self, params: Value, out: &mut Vec<Out>) {
+        let method = if self.cfg.thread_id.is_some() { "thread/resume" } else { "thread/start" };
+        out.push(request(THREAD, method, params));
+    }
+
     fn thread_params(&self) -> Value {
         let mut p = json!({
             "cwd": self.cfg.cwd,
@@ -193,6 +200,7 @@ impl CodexParser {
             }
             let what = match id {
                 INIT => "初始化 Codex app-server 失败",
+                SKILLS => "无法获取 Codex 原生技能列表",
                 THREAD if self.cfg.thread_id.is_some() => "续接 Codex 会话失败",
                 THREAD => "创建 Codex 会话失败",
                 TURN => "开始本轮对话失败",
@@ -205,8 +213,29 @@ impl CodexParser {
         match id {
             INIT => {
                 out.push(Out::Send(json!({"method": "initialized"}).to_string()));
-                let method = if self.cfg.thread_id.is_some() { "thread/resume" } else { "thread/start" };
-                out.push(request(THREAD, method, self.thread_params()));
+                if self.cfg.managed_skills {
+                    out.push(request(SKILLS, "skills/list", json!({"cwds": [&self.cfg.cwd]})));
+                } else {
+                    self.start_thread(self.thread_params(), out);
+                }
+            }
+            SKILLS => {
+                // Override this thread only. skills/config/write would change the user's CLI.
+                let Some(entries) = result.pointer("/data/0/skills").and_then(Value::as_array) else {
+                    self.fail("Codex 未返回技能列表".into(), out);
+                    return;
+                };
+                let mut disabled = Vec::new();
+                for entry in entries {
+                    let Some(path) = entry["path"].as_str() else {
+                        self.fail("Codex 未返回技能路径".into(), out);
+                        return;
+                    };
+                    disabled.push(json!({"path": path, "enabled": false}));
+                }
+                let mut params = self.thread_params();
+                params["config"] = json!({"skills.config": disabled});
+                self.start_thread(params, out);
             }
             THREAD => {
                 let Some(tid) = result.pointer("/thread/id").and_then(Value::as_str).map(String::from) else {
@@ -589,6 +618,7 @@ mod tests {
 
     fn cfg() -> CodexTurn {
         CodexTurn {
+            managed_skills: false,
             cwd: "/ws".into(),
             prompt: "do it".into(),
             images: vec!["/a.png".into()],
@@ -598,6 +628,22 @@ mod tests {
             service_tier: Some("fast".into()),
             sandbox: "workspace-write".into(),
             writable_roots: vec!["/m".into()],
+        }
+    }
+
+    #[test]
+    fn managed_skills_disable_native_paths_for_start_and_resume() {
+        for thread_id in [None, Some("old".into())] {
+            let method = if thread_id.is_some() { "thread/resume" } else { "thread/start" };
+            let mut p = CodexParser::new(CodexTurn { managed_skills: true, thread_id, ..cfg() });
+            let init = sent(&p.feed(r#"{"id":0,"result":{}}"#));
+            assert_eq!(init[1]["method"], "skills/list");
+            assert_eq!(init[1]["params"]["cwds"], json!(["/ws"]));
+            let reply = json!({"id": SKILLS, "result": {"data": [{"skills": [{"path": "/local/SKILL.md"}]}]}});
+            let messages = sent(&p.feed(&reply.to_string()));
+            assert_eq!(messages.len(), 1);
+            assert_eq!(messages[0]["method"], method);
+            assert_eq!(messages[0]["params"]["config"]["skills.config"], json!([{"path": "/local/SKILL.md", "enabled": false}]));
         }
     }
 

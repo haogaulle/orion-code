@@ -81,6 +81,7 @@ export const api = {
     invoke<T.Attachment>("attachment_save", { sessionId, name, mime, data }),
   attachmentInfo: (paths: string[]) => invoke<T.Attachment[]>("attachment_info", { paths }),
   attachmentPreview: (path: string) => invoke<string>("attachment_preview", { path }),
+  openSkillLibrary: () => invoke<void>("open_skill_library"),
   skillList: (sessionId: string) => invoke<T.Skill[]>("skill_list", { sessionId }),
   sessionStop: (id: string) => invoke<boolean>("session_stop", { id }),
   sessionAnswer: (id: string, requestId: string, answers: Record<string, string[]>) => invoke<void>("session_answer", { id, requestId, answers }),

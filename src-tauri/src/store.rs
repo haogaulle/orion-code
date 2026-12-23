@@ -204,6 +204,7 @@ pub struct Settings {
     pub antigravity_fast: bool,
     pub openers: Vec<Opener>,
     pub motion: MotionSettings,
+    pub managed_skills: bool,
     /// Extra folders scanned for skills / prompt commands.
     pub skill_dirs: Vec<String>,
     /// Agent that writes AI commit messages: "" (follow `default_agent`) | "claude" | "codex" | "antigravity".
@@ -295,6 +296,7 @@ impl Default for Settings {
             antigravity_fast: false,
             openers: default_openers(),
             motion: MotionSettings::default(),
+            managed_skills: false,
             skill_dirs: vec![],
             commit_agent: String::new(),
             commit_model: String::new(),
@@ -466,6 +468,10 @@ impl Store {
         Ok(())
     }
 
+    pub fn skill_library(&self) -> PathBuf {
+        self.dir.join("skill-library")
+    }
+
     /// The app-managed folder of a workspace.
     pub fn workspace_dir(&self, ws_id: &str) -> PathBuf {
         self.dir.join("workspaces").join(ws_id)
@@ -568,6 +574,18 @@ mod tests {
         assert_eq!(normalize_theme("system"), "system");
         assert_eq!(normalize_theme(""), "system");
         assert_eq!(normalize_theme("sepia"), "system");
+    }
+
+    #[test]
+    fn managed_skills_opt_in_preserves_custom_dirs() {
+        let mut settings: Settings = serde_json::from_str(r#"{"skillDirs":["~/original"]}"#).unwrap();
+        assert!(!settings.managed_skills);
+        settings.managed_skills = true;
+        let saved = serde_json::to_value(settings).unwrap();
+        assert_eq!(saved["managedSkills"], true);
+        let restored: Settings = serde_json::from_value(saved).unwrap();
+        assert!(restored.managed_skills);
+        assert_eq!(restored.skill_dirs, ["~/original"]);
     }
 
     #[test]

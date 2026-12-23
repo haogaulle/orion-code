@@ -129,6 +129,7 @@ export interface Settings {
   antigravityFast: boolean;
   openers: Opener[];
   motion: MotionSettings;
+  managedSkills: boolean;
   /** Extra folders scanned for skills / prompt commands. */
   skillDirs: string[];
   /** Agent for AI commit messages; "" follows `defaultAgent`. */
@@ -234,7 +235,7 @@ export interface Skill {
   path: string;
   dir: string;
   kind: "skill" | "command";
-  scope: "project" | "user" | "plugin" | "custom";
+  scope: "project" | "user" | "plugin" | "custom" | "managed";
   /** Where it was found, e.g. ".claude/skills". */
   source: string;
 }

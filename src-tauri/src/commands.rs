@@ -379,6 +379,15 @@ pub async fn attachment_preview(path: String) -> Result<String> {
 }
 
 #[tauri::command]
+pub fn open_skill_library(store: S<'_>) -> Result<()> {
+    let root = store.skill_library();
+    for subdir in ["skills", "commands"] {
+        crate::store::ensure_dir(&root.join(subdir))?;
+    }
+    open::reveal(&crate::proc::norm(root))
+}
+
+#[tauri::command]
 pub async fn skill_list(app: AppHandle, session_id: String) -> Result<Vec<agent::skills::Skill>> {
     blocking(move || agent::session_skills(&store(&app), &session_id)).await
 }

@@ -445,19 +445,38 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
       </div>
 
       <h4 className="section-title">技能目录</h4>
-      <div className="hint">
-        会话中输入 <code>/</code> 可调用技能（<code>&lt;目录&gt;/&lt;名称&gt;/SKILL.md</code>）和提示词命令（<code>&lt;目录&gt;/&lt;名称&gt;.md</code>）。已自动扫描：项目及其上级目录中的
-        <code>.claude/skills</code>、<code>.claude/commands</code>、<code>.agents/skills</code>、<code>.codex/skills</code>、<code>.github/skills</code>、<code>.github/prompts</code>、<code>.cursor/skills</code>、<code>.opencode/skill</code>、<code>.gemini/commands</code>；用户目录下的
-        <code>~/.claude/skills</code>、<code>~/.claude/commands</code>、<code>~/.agents/skills</code>、<code>~/.codex/skills</code>、<code>~/.codex/prompts</code>、<code>~/.copilot/skills</code>、<code>~/.cursor/skills</code>、<code>~/.config/opencode/skill</code>、<code>~/.gemini/commands</code>、<code>~/.gemini/config/skills</code> 及已安装的 Claude / Antigravity 插件。下方可补充其他目录（每行一个，支持 <code>~</code>）。
-      </div>
-      <textarea
-        className="input mono"
-        rows={3}
-        style={{ width: "100%", resize: "vertical", marginTop: 6 }}
-        placeholder={"~/my-skills\n/opt/team/skills"}
-        value={(s.skillDirs ?? []).join("\n")}
-        onChange={(e) => setS({ ...s, skillDirs: e.target.value.split("\n") })}
-      />
+      <label className="check-row">
+        <input type="checkbox" checked={s.managedSkills} onChange={(e) => setS({ ...s, managedSkills: e.target.checked })} />
+        <span>
+          由 OC 独立管理技能
+          <span className="hint">开启后，所有会话的 / 菜单和命令展开只使用 OC 技能库。关闭后恢复原有来源，两边的文件都保留。</span>
+        </span>
+      </label>
+      {s.managedSkills ? (
+        <>
+          <div className="hint">
+            将技能放入 <code>skills/名称/SKILL.md</code>，提示词命令放入 <code>commands/名称.md</code>。
+            保存设置后，从下一轮对话开始生效。部分 CLI 仍可能自行加载本机技能。
+          </div>
+          <button className="btn sm" onClick={() => run(() => api.openSkillLibrary())}>打开 OC 技能库</button>
+        </>
+      ) : (
+        <>
+          <div className="hint">
+            会话中输入 <code>/</code> 可调用技能（<code>&lt;目录&gt;/&lt;名称&gt;/SKILL.md</code>）和提示词命令（<code>&lt;目录&gt;/&lt;名称&gt;.md</code>）。已自动扫描：项目及其上级目录中的
+            <code>.claude/skills</code>、<code>.claude/commands</code>、<code>.agents/skills</code>、<code>.codex/skills</code>、<code>.github/skills</code>、<code>.github/prompts</code>、<code>.cursor/skills</code>、<code>.opencode/skill</code>、<code>.gemini/commands</code>；用户目录下的
+            <code>~/.claude/skills</code>、<code>~/.claude/commands</code>、<code>~/.agents/skills</code>、<code>~/.codex/skills</code>、<code>~/.codex/prompts</code>、<code>~/.copilot/skills</code>、<code>~/.cursor/skills</code>、<code>~/.config/opencode/skill</code>、<code>~/.gemini/commands</code>、<code>~/.gemini/config/skills</code> 及已安装的 Claude / Antigravity 插件。下方可补充其他目录（每行一个，支持 <code>~</code>）。
+          </div>
+          <textarea
+            className="input mono"
+            rows={3}
+            style={{ width: "100%", resize: "vertical", marginTop: 6 }}
+            placeholder={"~/my-skills\n/opt/team/skills"}
+            value={(s.skillDirs ?? []).join("\n")}
+            onChange={(e) => setS({ ...s, skillDirs: e.target.value.split("\n") })}
+          />
+        </>
+      )}
 
       <h4 className="section-title row">
         <span className="grow">打开方式</span>

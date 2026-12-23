@@ -2,7 +2,7 @@ import { useEffect, useRef } from "react";
 import type { Skill } from "../lib/types";
 import { Loading } from "./Loading";
 
-export const SCOPE_LABEL: Record<Skill["scope"], string> = { project: "项目", user: "用户", plugin: "插件", custom: "自定义" };
+export const SCOPE_LABEL: Record<Skill["scope"], string> = { project: "项目", user: "用户", plugin: "插件", custom: "自定义", managed: "OC" };
 
 /** Skills matching what was typed after `/`: name prefix first, then name/description contains. */
 export function filterSkills(skills: Skill[], query: string): Skill[] {
@@ -55,7 +55,7 @@ export function SkillMenu({
         {skills !== null && shown.length === 0 && (
           <div className="skill-empty muted small">
             {skills.length === 0
-              ? "未找到技能。支持 .claude/skills、.agents/skills、.codex/skills、.github/skills、.cursor/skills、.gemini/skills 等目录（项目内与用户目录），以及 Claude / Antigravity 插件和设置中的自定义目录。"
+              ? "未找到技能。请在「设置 → 技能目录」中检查当前来源，添加技能后点击刷新。"
               : "没有匹配的技能"}
           </div>
         )}
