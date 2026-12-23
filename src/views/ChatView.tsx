@@ -248,10 +248,14 @@ export function ChatView({ session }: { session: SessionMeta }) {
   }, [addPaths]);
 
   // ---------- skills ----------
-  const [skills, setSkills] = useState<Skill[] | null>(() => skillCache.get(session.id)?.list ?? null);
+  const settings = useStore((s) => s.settings);
+  const skillKey = JSON.stringify([session.id, settings?.managedSkills, settings?.skillDirs]);
+  const currentSkillKey = useRef(skillKey);
+  currentSkillKey.current = skillKey;
+  const [skills, setSkills] = useState<Skill[] | null>(() => skillCache.get(skillKey)?.list ?? null);
   const loadSkills = useCallback((force = false) => {
-    const sessionId = sid.current;
-    const c = skillCache.get(sessionId);
+    const sessionId = session.id;
+    const c = skillCache.get(skillKey);
     if (c && !force && Date.now() - c.at < 30_000) {
       setSkills(c.list);
       return;
@@ -260,11 +264,14 @@ export function ChatView({ session }: { session: SessionMeta }) {
     api
       .skillList(sessionId)
       .then((list) => {
-        skillCache.set(sessionId, { at: Date.now(), list });
-        if (sid.current === sessionId) setSkills(list);
+        skillCache.set(skillKey, { at: Date.now(), list });
+        if (currentSkillKey.current === skillKey) setSkills(list);
       })
-      .catch(() => sid.current === sessionId && setSkills((s) => s ?? []));
-  }, []);
+      .catch(() => currentSkillKey.current === skillKey && setSkills((s) => s ?? []));
+  }, [session.id, skillKey]);
+  useEffect(() => {
+    setSkills(skillCache.get(skillKey)?.list ?? null);
+  }, [skillKey]);
   const [caret, setCaret] = useState(0);
   const [menuClosed, setMenuClosed] = useState(false);
   const [active, setActive] = useState(0);
@@ -320,7 +327,6 @@ export function ChatView({ session }: { session: SessionMeta }) {
     setText(draft ?? "");
     setAttsState(draftAtts.get(session.id) ?? []);
     setMenuClosed(false);
-    setSkills(skillCache.get(session.id)?.list ?? null);
   }, [session.id]);
 
   const uploading = atts.some((a) => !a.att);
@@ -383,7 +389,6 @@ export function ChatView({ session }: { session: SessionMeta }) {
 
   // Every session runs with an explicit level; sessions from before that take
   // the Settings default (the backend stores it on their next turn).
-  const settings = useStore((s) => s.settings);
   const effort = session.effort || defaultEffortOf(settings, session.agent);
   const { list: effortList, loading: effortsLoading, refresh: refreshEfforts } = useEffortList(session.agent, session.model ?? "");
   const levels = effortList?.levels ?? [];
@@ -453,7 +458,7 @@ export function ChatView({ session }: { session: SessionMeta }) {
           session={session}
           onClose={() => setAddingDirs(false)}
           onAdded={() => {
-            skillCache.delete(session.id);
+            skillCache.delete(skillKey);
             setSkills(null);
           }}
         />

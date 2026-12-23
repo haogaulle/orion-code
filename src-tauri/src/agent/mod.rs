@@ -351,6 +351,7 @@ fn emit_meta(app: &AppHandle, meta: &SessionMeta) {
 /// What a turn hands the CLI besides the prompt text.
 #[derive(Default)]
 struct TurnExtras {
+    managed_skills: bool,
     /// Folders outside the working directory the agent should be allowed to read.
     read_dirs: Vec<String>,
     /// Members of a workspace: the agent works across them as if they were
@@ -369,6 +370,9 @@ fn build_command(meta: &SessionMeta, bin: &str, extras: &TurnExtras) -> tokio::p
     let effort = meta.effort.as_deref().and_then(valid_effort);
     match meta.agent.as_str() {
         "claude" => {
+            if extras.managed_skills {
+                cmd.arg("--disable-slash-commands");
+            }
             let mode = match meta.access.as_str() {
                 "readonly" => "plan",
                 "full" => "bypassPermissions",
@@ -445,6 +449,7 @@ fn codex_turn(meta: &SessionMeta, prompt: String, extras: &TurnExtras) -> codex:
         _ => "workspace-write",
     };
     codex::CodexTurn {
+        managed_skills: extras.managed_skills,
         cwd: meta.cwd.clone(),
         prompt,
         images: extras.images.clone(),
@@ -474,10 +479,13 @@ fn codex_service_tier(fast: Option<bool>, config_sets_tier: bool) -> Option<&'st
 /// Skills and prompt commands visible to a session.
 pub fn session_skills(store: &Store, session_id: &str) -> Result<Vec<skills::Skill>> {
     let meta = store.read(|d| d.sessions.iter().find(|s| s.id == session_id).cloned()).ok_or("会话不存在")?;
-    Ok(scope_skills(store, &meta))
+    Ok(scope_skills(store, &meta, store.read(|d| d.settings.managed_skills)))
 }
 
-fn scope_skills(store: &Store, meta: &SessionMeta) -> Vec<skills::Skill> {
+fn scope_skills(store: &Store, meta: &SessionMeta, managed: bool) -> Vec<skills::Skill> {
+    if managed {
+        return skills::managed(&store.skill_library());
+    }
     let mut bases = vec![meta.cwd.clone()];
     bases.extend(session_targets(store, meta).into_iter().map(|t| t.work_path));
     let extra = store.read(|d| d.settings.skill_dirs.clone());
@@ -558,15 +566,26 @@ pub async fn send(app: AppHandle, session_id: String, text: String, attachments:
     }
     // A leading `/name` invokes a skill or prompt command.
     let mut prompt = text.trim().to_string();
-    if prompt.starts_with('/') {
+    let managed = store.read(|d| d.settings.managed_skills);
+    extras.managed_skills = managed;
+    if managed || prompt.starts_with('/') {
         let m = meta.clone();
         let st = app.clone();
-        let found = tauri::async_runtime::spawn_blocking(move || scope_skills(&st.state::<Store>(), &m)).await.unwrap_or_default();
+        let found = crate::error::blocking(move || Ok(scope_skills(&st.state::<Store>(), &m, managed))).await?;
         if let Some((expanded, skill)) = skills::expand(&prompt, &found) {
             prompt = expanded;
-            if !inside(&skill.dir, &meta.cwd) && !extras.work_dirs.iter().any(|d| inside(&skill.dir, d)) {
+            if !managed && !inside(&skill.dir, &meta.cwd) && !extras.work_dirs.iter().any(|d| inside(&skill.dir, d)) {
                 extras.read_dirs.push(skill.dir.clone());
             }
+        }
+        if managed {
+            if found.iter().any(|s| s.kind == "skill") {
+                extras.read_dirs.push(crate::proc::norm(store.skill_library().join("skills")));
+            }
+            if prompt.is_empty() && !attachments.is_empty() {
+                prompt = "Please look at the attached files.".into();
+            }
+            prompt = skills::managed_prompt(&found, &prompt);
         }
     }
     if !attachments.is_empty() {
@@ -926,7 +945,7 @@ mod tests {
             waiting: false,
             extra_scopes: vec![],
         };
-        let extras = TurnExtras { work_dirs: vec!["/a".into(), "/b".into()], read_dirs: vec!["/skill".into()], images: vec![] };
+        let mut extras = TurnExtras { managed_skills: false, work_dirs: vec!["/a".into(), "/b".into()], read_dirs: vec!["/skill".into()], images: vec![] };
         let cmd = build_command(&meta, "claude", &extras);
         let a = args(&cmd);
         let dirs: Vec<_> = a.windows(2).filter(|w| w[0] == "--add-dir").map(|w| w[1].as_str()).collect();
@@ -935,9 +954,14 @@ mod tests {
         assert!(a.windows(2).any(|w| w[0] == "--input-format" && w[1] == "stream-json"));
         assert!(cmd.as_std().get_envs().any(|(k, v)| k == "CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD" && v.is_some()));
 
+        assert!(!a.iter().any(|x| x == "--disable-slash-commands"));
+        extras.managed_skills = true;
+        assert!(args(&build_command(&meta, "claude", &extras)).iter().any(|x| x == "--disable-slash-commands"));
+
         meta.agent = "codex".into();
         assert_eq!(args(&build_command(&meta, "codex", &extras)).last().map(String::as_str), Some("app-server"));
         let t = codex_turn(&meta, "p".into(), &extras);
+        assert!(t.managed_skills);
         assert_eq!((t.sandbox.as_str(), t.writable_roots.clone(), t.thread_id.as_deref()), ("workspace-write", vec!["/a".to_string(), "/b".to_string()], Some("abc")));
         meta.access = "readonly".into();
         let t = codex_turn(&meta, "p".into(), &extras);

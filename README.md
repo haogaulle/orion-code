@@ -88,7 +88,7 @@
       <h3>🧩 跨 Agent 通用技能（Skills）</h3>
       <ul>
         <li>输入 <code>/</code> 或点击 ⚡ 秒唤技能与提示词命令列表</li>
-        <li>自动扫描 Claude、Codex、Cursor、Copilot、OpenCode、Gemini 等生态目录</li>
+        <li>可在设置中启用 OC 独立技能库，默认扫描本机与项目目录</li>
         <li>发送阶段由 Orion Code 统一展开，<b>一份 <code>SKILL.md</code> 三大 Agent 互通</b></li>
         <li>支持项目 / 用户 / 自定义 / 插件四级优先级与参数占位符替换</li>
       </ul>

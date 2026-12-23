@@ -20,7 +20,7 @@ pub struct Skill {
     pub dir: String,
     /// "skill" | "command"
     pub kind: String,
-    /// "project" | "user" | "plugin" | "custom"
+    /// "project" | "user" | "plugin" | "custom" | "managed"
     pub scope: String,
     /// Where it was found, e.g. ".claude/skills".
     pub source: String,
@@ -75,6 +75,22 @@ fn user_dirs(home: &Path) -> Vec<(PathBuf, String, Kind)> {
         out.push((PathBuf::from("/etc/codex/skills"), "/etc/codex/skills".into(), Kind::Skill));
     }
     out
+}
+
+/// Independent library. An empty library must never fall back to host discovery.
+pub fn managed(root: &Path) -> Vec<Skill> {
+    let mut items = scan(&root.join("skills"), Kind::Skill, "managed", "skills", None);
+    items.extend(scan(&root.join("commands"), Kind::Command, "managed", "commands", None));
+    let mut seen = HashSet::new();
+    items.retain(|s| seen.insert(s.name.clone()));
+    items
+}
+
+pub fn managed_prompt(items: &[Skill], prompt: &str) -> String {
+    let catalog: Vec<_> = items.iter().filter(|s| s.kind == "skill")
+        .map(|s| serde_json::json!({"name": s.name, "description": s.description, "path": s.path}))
+        .collect();
+    format!("Orion Code manages skills for this turn. Use only skills in this list, ignoring any other skill catalogs or native slash commands. Read the listed SKILL.md before using a matching skill. Available skills: {}\n\n{}", serde_json::Value::Array(catalog), prompt)
 }
 
 /// Every skill visible from `bases` (the session's working folders), most
@@ -539,6 +555,29 @@ mod tests {
         assert_eq!(fill_template("Review {{args}}", "x"), "Review x");
         assert_eq!(fill_template("Review", "x"), "Review\n\nx");
         assert_eq!(fill_template("Cost $5", ""), "Cost");
+    }
+
+    #[test]
+    fn managed_library_is_independent_and_skills_win_name_collisions() {
+        let root = std::env::temp_dir().join(format!("orion-managed-{}", crate::store::new_id()));
+        fs::create_dir_all(root.join(".agents/skills/local")).unwrap();
+        fs::write(root.join(".agents/skills/local/SKILL.md"), "Local").unwrap();
+        assert!(managed(&root).is_empty());
+        fs::create_dir_all(root.join("skills/pdf")).unwrap();
+        fs::write(root.join("skills/pdf/SKILL.md"), "Read PDFs").unwrap();
+        fs::create_dir_all(root.join("commands")).unwrap();
+        fs::write(root.join("commands/pdf.md"), "Duplicate").unwrap();
+        fs::write(root.join("commands/fix.md"), "Fix $1").unwrap();
+        let items = managed(&root);
+        assert_eq!(items.len(), 2);
+        assert!(items.iter().all(|s| s.scope == "managed"));
+        assert!(expand("/local", &items).is_none());
+        assert_eq!(expand("/pdf", &items).unwrap().1.kind, "skill");
+        assert_eq!(expand("/fix bug", &items).unwrap().0, "Fix bug");
+        let prompt = managed_prompt(&items, "help");
+        assert!(prompt.contains("skills/pdf/SKILL.md") && prompt.ends_with("help"));
+        assert!(!prompt.contains("fix.md"));
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

@@ -245,6 +245,7 @@ pub fn run() {
             commands::attachment_save,
             commands::attachment_info,
             commands::attachment_preview,
+            commands::open_skill_library,
             commands::skill_list,
             commands::session_stop,
             commands::session_answer,
